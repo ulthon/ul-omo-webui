@@ -247,12 +247,21 @@ export interface CompactionSummary {
   timestamp: string;
   tokensBefore: number;
   tokensAfter: number | null;
+  /** 压缩时已发出的用户消息数（第几回合；按整个会话文件数） */
+  turn: number;
+  /** 压缩前的 assistant 消息数（已调用模型次数） */
+  modelCalls: number;
+  /** 距上一次压缩的回合数 / 模型调用数（首次压缩即累计值） */
+  turnsSincePrev: number;
+  modelCallsSincePrev: number;
 }
 
 export interface CompactionSummaries {
   sessionId: string;
   /** 文件序（旧→新） */
   items: CompactionSummary[];
+  /** 会话内思考 token 累计（读会话文件；引擎 usage 接口不合计思考，统计页签「其中思考」行由本值供数） */
+  reasoningTokens: number;
 }
 
 export interface DraftInfo {

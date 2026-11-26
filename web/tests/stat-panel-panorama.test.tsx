@@ -133,7 +133,7 @@ function seedMessages(entries: WireEntry[]): void {
 
 beforeEach(() => {
   vi.setSystemTime(FIXED_NOW);
-  getCompactionsMock.mockResolvedValue({ sessionId: S, items: [] });
+  getCompactionsMock.mockResolvedValue({ sessionId: S, items: [], reasoningTokens: 0 });
 });
 
 afterEach(async () => {
