@@ -695,12 +695,14 @@ export function createSessionRoutes(deps: ApiDeps & { titleGen?: TitleGenService
   }));
 
   // 压缩记录回读（2026-11-25 统计页签「上下文压缩」分区）：会话统计 RPC 不带压缩
-  // 计数，压缩事实只落在会话文件 compaction 条目——本端点磁盘流式精筛只回每次压缩的
-  // 时间与压缩前后水位（KB 级）。文件不在（未落盘/别名）或网关无直读面返回空列表，
-  // 不经引擎不拉起（与 model-changes 同一路数）。
+  // 计数也不合计思考，这些事实只落在会话文件 compaction 条目与消息用量上——本端点磁盘
+  // 流式精筛回每次压缩的时间、压缩前后水位、轮数，以及会话内思考 token 累计（KB 级）。
+  // 文件不在（未落盘/别名）或网关无直读面返回空列表，不经引擎不拉起（与 model-changes
+  // 同一路数）。
   app.get("/api/sessions/:id/compactions", route(async (c: Context) => {
     const id = requireParam(c, "id");
     let items: CompactionSummaryRow[] = [];
+    let reasoningTokens = 0;
     const sessionPath = deps.engines.sessionPath ? await deps.engines.sessionPath(id) : null;
     if (sessionPath) {
       let stat: { size: number } | null = null;
@@ -710,10 +712,12 @@ export function createSessionRoutes(deps: ApiDeps & { titleGen?: TitleGenService
         stat = null;
       }
       if (stat && stat.size > 0) {
-        items = await readCompactionSummaries(sessionPath);
+        const scan = await readCompactionSummaries(sessionPath);
+        items = scan.items;
+        reasoningTokens = scan.reasoningTokens;
       }
     }
-    return c.json({ sessionId: id, items });
+    return c.json({ sessionId: id, items, reasoningTokens });
   }));
 
   // 发送 prompt（body: text 必填、images 可选、model 可选 "provider/model"、

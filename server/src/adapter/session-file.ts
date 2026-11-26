@@ -244,12 +244,27 @@ export async function readModelChangeEntries(sessionPath: string): Promise<Engin
  *  上下文水位（CompactionEntry.tokensBefore，真实值）；tokensAfter 为压缩后首条有效
  *  assistant 回复的请求上下文 token（引擎 calculateContextTokens 同口径：provider 报的
  *  contextUsage 优先，否则 totalTokens 或四项之和；中止/出错回复跳过——引擎
- *  _measureContextTokens 同款判定），压缩后尚无回复回 null。 */
+ *  _measureContextTokens 同款判定），压缩后尚无回复回 null。轮数按整个会话文件数
+ *  （2026-11-26 用户定）：turn = 压缩时已发出的用户消息数（第几回合）、modelCalls =
+ *  压缩前的 assistant 消息数（已调用模型次数）；*SincePrev = 距上一次压缩（首次压缩
+ *  即累计值，前端只在第二次起展示）。 */
 export interface CompactionSummaryRow {
   id: string;
   timestamp: string;
   tokensBefore: number;
   tokensAfter: number | null;
+  turn: number;
+  modelCalls: number;
+  turnsSincePrev: number;
+  modelCallsSincePrev: number;
+}
+
+/** 压缩记录扫描结果：items 文件序（旧→新）；reasoningTokens 为会话文件内思考 token
+ *  累计（assistant/toolResult 消息与 usage/compaction 条目的 usage.reasoning 之和，引擎
+ *  getSessionStats 累加范围同款——该接口不合计思考，统计页签「其中思考」行由本值供数） */
+export interface CompactionScan {
+  items: CompactionSummaryRow[];
+  reasoningTokens: number;
 }
 
 /** 流式逐行扫描助手：分块顺序读 + StringDecoder 拼接（多字节字符跨块不坏）+ 行边界
@@ -296,38 +311,75 @@ function contextTokensOf(message: unknown): number {
   return total || num(usage.input) + num(usage.output) + num(usage.cacheRead) + num(usage.cacheWrite);
 }
 
+/** 条目的思考 token（引擎 getSessionStats 累加范围同款：assistant/toolResult 消息、usage 与
+ *  compaction/branch_summary 条目的 usage.reasoning；中止/出错回复的用量照计）；无用量回 0 */
+function reasoningTokensOf(entry: EngineEntry | null): number {
+  if (!entry) return 0;
+  let usage: unknown;
+  if (entry.type === "message") {
+    const message = entry.message as { role?: string; usage?: unknown } | undefined;
+    if (message?.role !== "assistant" && message?.role !== "toolResult") return 0;
+    usage = message?.usage;
+  } else if (entry.type === "usage" || entry.type === "compaction" || entry.type === "branch_summary") {
+    usage = entry.usage;
+  } else {
+    return 0;
+  }
+  const reasoning = (usage as { reasoning?: unknown } | null | undefined)?.reasoning;
+  return typeof reasoning === "number" && Number.isFinite(reasoning) ? reasoning : 0;
+}
+
 /**
- * 压缩记录精筛读（2026-11-25 统计页签「上下文压缩」分区）：只收集 compaction 条目与
- * 其后首条有效 assistant 回复的上下文用量，供 GET /api/sessions/:id/compactions 磁盘
- * 直读——会话统计 RPC（get_session_stats）不带压缩计数，压缩事实只落在会话文件的
- * compaction 条目上。行先按引擎紧凑序列化子串预筛再解析（"type":"compaction" /
- * "role":"assistant"），全量 assistant 大行不进解析器；header/损坏行跳过、末尾残行
- * 丢弃，与 readModelChangeEntries 同约定。按整个会话文件计数（不按当前分支过滤，
- * 2026-11-25 用户定口径）。
+ * 压缩记录精筛读（2026-11-25 统计页签「上下文压缩」分区）：收集 compaction 条目、
+ * 其后首条有效 assistant 回复的上下文用量与每次压缩时的轮数，并累计会话内思考 token，
+ * 供 GET /api/sessions/:id/compactions 磁盘直读——会话统计 RPC（get_session_stats）不带
+ * 压缩计数也不合计思考，这些事实只落在会话文件上。行先按引擎紧凑序列化子串预筛再
+ * 解析：轮数只数 message 起始子串不解析大行（本机 7 份真实会话与逐行解析计数逐一
+ * 相同），思考累计只解析带 reasoning 键的行，压缩后水位只解析待回复时的 assistant 行；
+ * header/损坏行跳过、末尾残行丢弃，与 readModelChangeEntries 同约定。按整个会话文件
+ * 计数（不按当前分支过滤，2026-11-25 用户定口径）。
  */
-export async function readCompactionSummaries(sessionPath: string): Promise<CompactionSummaryRow[]> {
-  const rows: CompactionSummaryRow[] = [];
+export async function readCompactionSummaries(sessionPath: string): Promise<CompactionScan> {
+  const items: CompactionSummaryRow[] = [];
   let awaitingReply = false;
+  let users = 0;
+  let calls = 0;
+  let prevUsers = 0;
+  let prevCalls = 0;
+  let reasoningTokens = 0;
   await scanEntryLines(sessionPath, (line) => {
-    if (line.includes('"type":"compaction"')) {
-      const entry = parseEntryLine(line);
+    if (line.includes('"message":{"role":"user"')) users++;
+    else if (line.includes('"message":{"role":"assistant"')) calls++;
+
+    const isCompaction = line.includes('"type":"compaction"');
+    const needsReplyContext = awaitingReply && line.includes('"role":"assistant"');
+    if (!isCompaction && !needsReplyContext && !line.includes('"reasoning":')) return;
+    const entry = parseEntryLine(line);
+    reasoningTokens += reasoningTokensOf(entry);
+    if (isCompaction) {
       if (!entry || entry.type !== "compaction") return;
-      rows.push({
+      items.push({
         id: entry.id,
         timestamp: entry.timestamp,
         tokensBefore: typeof entry.tokensBefore === "number" ? entry.tokensBefore : 0,
         tokensAfter: null,
+        turn: users,
+        modelCalls: calls,
+        turnsSincePrev: users - prevUsers,
+        modelCallsSincePrev: calls - prevCalls,
       });
+      prevUsers = users;
+      prevCalls = calls;
       awaitingReply = true;
       return;
     }
-    if (!awaitingReply || !line.includes('"role":"assistant"')) return;
-    const tokens = contextTokensOf(parseEntryLine(line)?.message);
+    if (!needsReplyContext) return;
+    const tokens = contextTokensOf(entry?.message);
     if (tokens <= 0) return;
-    rows[rows.length - 1]!.tokensAfter = tokens;
+    items[items.length - 1]!.tokensAfter = tokens;
     awaitingReply = false;
   });
-  return rows;
+  return { items, reasoningTokens };
 }
 
 /** 前向增量读结果（任务 13 / F4 IS-2 切回校准磁盘优先）：entries 为 afterId 之后

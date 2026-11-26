@@ -742,26 +742,29 @@ describe("readCompactionSummaries 压缩记录精筛读", () => {
       line(0),
       cpLine(1, 293620),
       mcLine(9),
-      assistantUsageLine("a-aborted", billed(999999), "aborted"),
-      assistantUsageLine("a-ok", billed(42000, 3000)),
+      assistantUsageLine("a-aborted", { ...billed(999999), reasoning: 500 }, "aborted"),
+      assistantUsageLine("a-ok", { ...billed(42000, 3000), reasoning: 1000 }),
       line(2),
       cpLine(2, 309392),
-      assistantUsageLine("a-ok-2", { ...billed(100), contextUsage: { input: 45000, output: 800 } }),
+      assistantUsageLine("a-ok-2", { ...billed(100), contextUsage: { input: 45000, output: 800 }, reasoning: 2000 }),
     ]);
-    const rows = await readCompactionSummaries(path);
-    expect(rows).toEqual([
-      { id: "cp-1", timestamp: "2026-01-02T00:00:00.001Z", tokensBefore: 293620, tokensAfter: 45010 },
-      { id: "cp-2", timestamp: "2026-01-02T00:00:00.002Z", tokensBefore: 309392, tokensAfter: 45800 },
+    const scan = await readCompactionSummaries(path);
+    expect(scan.items).toEqual([
+      { id: "cp-1", timestamp: "2026-01-02T00:00:00.001Z", tokensBefore: 293620, tokensAfter: 45010, turn: 1, modelCalls: 0, turnsSincePrev: 1, modelCallsSincePrev: 0 },
+      { id: "cp-2", timestamp: "2026-01-02T00:00:00.002Z", tokensBefore: 309392, tokensAfter: 45800, turn: 2, modelCalls: 2, turnsSincePrev: 1, modelCallsSincePrev: 2 },
     ]);
+    // 思考累计照引擎 getSessionStats 口径：中止回复的用量照计
+    expect(scan.reasoningTokens).toBe(3500);
   });
 
   test("压缩后尚无回复：tokensAfter 为 null；无压缩的会话回空数组", async () => {
     const path = write([header("h"), line(0), cpLine(1, 1000), line(1)]);
-    expect(await readCompactionSummaries(path)).toEqual([
-      { id: "cp-1", timestamp: "2026-01-02T00:00:00.001Z", tokensBefore: 1000, tokensAfter: null },
-    ]);
+    expect(await readCompactionSummaries(path)).toEqual({
+      items: [{ id: "cp-1", timestamp: "2026-01-02T00:00:00.001Z", tokensBefore: 1000, tokensAfter: null, turn: 1, modelCalls: 0, turnsSincePrev: 1, modelCallsSincePrev: 0 }],
+      reasoningTokens: 0,
+    });
     const plain = write([header("h"), line(0), assistantUsageLine("a", billed(500)), "{broken", mcLine(1)]);
-    expect(await readCompactionSummaries(plain)).toEqual([]);
+    expect(await readCompactionSummaries(plain)).toEqual({ items: [], reasoningTokens: 0 });
   });
 
   test("行内提及压缩子串的普通消息/损坏行不误计；超 64KB 的压缩条目跨块解析不丢", async () => {
@@ -774,7 +777,7 @@ describe("readCompactionSummaries 压缩记录精筛读", () => {
         message: { role: "user", content: [{ type: "text", text: '含 "type":"compaction" 与 "role":"assistant" 子串' }] },
       });
     const noisy = write([header("h"), noise("n1"), "{broken", noise("n2")]);
-    expect(await readCompactionSummaries(noisy)).toEqual([]);
+    expect(await readCompactionSummaries(noisy)).toEqual({ items: [], reasoningTokens: 0 });
 
     const cp = JSON.parse(cpLine(7, 7777)) as { summary: string };
     cp.summary = "摘要".repeat(30000); // 180KB 多字节文本，必跨 64KB 块边界
@@ -786,9 +789,76 @@ describe("readCompactionSummaries 压缩记录精筛读", () => {
       message: { role: "user", content: [{ type: "text", text: "x".repeat(70000) }] },
     });
     const big = write([header("h"), pad, JSON.stringify(cp), assistantUsageLine("a", billed(30000))]);
-    expect(await readCompactionSummaries(big)).toEqual([
-      { id: "cp-7", timestamp: "2026-01-02T00:00:00.007Z", tokensBefore: 7777, tokensAfter: 30010 },
+    expect(await readCompactionSummaries(big)).toEqual({
+      items: [{ id: "cp-7", timestamp: "2026-01-02T00:00:00.007Z", tokensBefore: 7777, tokensAfter: 30010, turn: 1, modelCalls: 0, turnsSincePrev: 1, modelCallsSincePrev: 0 }],
+      reasoningTokens: 0,
+    });
+  });
+
+  test("轮数：turn 数到压缩时的用户消息、modelCalls 数到压缩时的 assistant 消息（toolResult 不计），距上次为差值", async () => {
+    const toolResult = (id: string) =>
+      JSON.stringify({
+        type: "message",
+        id,
+        parentId: null,
+        timestamp: "2026-01-02T00:00:00.500Z",
+        message: { role: "toolResult", content: [{ type: "text", text: "ok" }], usage: billed(7) },
+      });
+    const path = write([
+      header("h"),
+      line(0),
+      assistantUsageLine("a1", billed(100)),
+      toolResult("t1"),
+      assistantUsageLine("a2", billed(100)),
+      cpLine(1, 1000),
+      line(2),
+      assistantUsageLine("a3", billed(100)),
+      line(4),
+      assistantUsageLine("a4", billed(100)),
+      assistantUsageLine("a5", billed(100)),
+      cpLine(2, 2000),
     ]);
+    const { items } = await readCompactionSummaries(path);
+    expect(items.map((r) => [r.turn, r.modelCalls, r.turnsSincePrev, r.modelCallsSincePrev])).toEqual([
+      [1, 2, 1, 2],
+      [3, 5, 2, 3],
+    ]);
+  });
+
+  test("思考累计：assistant / toolResult 消息与 usage 条目的 reasoning 计入；其他条目行内出现同键名不误计", async () => {
+    const toolResult = JSON.stringify({
+      type: "message",
+      id: "t1",
+      parentId: null,
+      timestamp: "2026-01-02T00:00:00.500Z",
+      message: { role: "toolResult", content: [{ type: "text", text: "ok" }], usage: { ...billed(7), reasoning: 20 } },
+    });
+    const usageEntry = JSON.stringify({
+      type: "usage",
+      id: "u1",
+      kind: "cache_warm",
+      provider: "p",
+      model: "m",
+      timestamp: "2026-01-02T00:00:00.600Z",
+      usage: { ...billed(1), reasoning: 3 },
+    });
+    const custom = JSON.stringify({
+      type: "custom",
+      id: "c1",
+      parentId: null,
+      timestamp: "2026-01-02T00:00:00.700Z",
+      customType: "x",
+      data: { reasoning: 999 },
+    });
+    const path = write([
+      header("h"),
+      line(0),
+      assistantUsageLine("a", { ...billed(100), reasoning: 500 }),
+      toolResult,
+      usageEntry,
+      custom,
+    ]);
+    expect(await readCompactionSummaries(path)).toEqual({ items: [], reasoningTokens: 523 });
   });
 });
 
@@ -798,7 +868,7 @@ describe("GET compactions 压缩记录回读路由", () => {
     const path = join(dir, "s.jsonl");
     writeFileSync(
       path,
-      [header("h"), line(0), cpLine(1, 293620), assistantUsageLine("a", billed(42000, 3000)), mcLine(1)].join("\n"),
+      [header("h"), line(0), cpLine(1, 293620), assistantUsageLine("a", { ...billed(42000, 3000), reasoning: 1234 }), mcLine(1)].join("\n"),
       "utf8",
     );
     const engines = new TailFakeGateway([row("s1", path)]);
@@ -807,12 +877,14 @@ describe("GET compactions 压缩记录回读路由", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
       sessionId: string;
-      items: Array<{ id: string; tokensBefore: number; tokensAfter: number | null }>;
+      items: Array<{ id: string; tokensBefore: number; tokensAfter: number | null; turn: number; modelCalls: number }>;
+      reasoningTokens: number;
     };
     expect(body.sessionId).toBe("s1");
     expect(body.items).toEqual([
-      { id: "cp-1", timestamp: "2026-01-02T00:00:00.001Z", tokensBefore: 293620, tokensAfter: 45010 },
+      { id: "cp-1", timestamp: "2026-01-02T00:00:00.001Z", tokensBefore: 293620, tokensAfter: 45010, turn: 1, modelCalls: 0, turnsSincePrev: 1, modelCallsSincePrev: 0 },
     ]);
+    expect(body.reasoningTokens).toBe(1234);
     expect(engines.engineCalls).toBe(0);
   });
 
@@ -821,6 +893,8 @@ describe("GET compactions 压缩记录回读路由", () => {
     const app = buildApp(engines);
     const res = await app.request("/api/sessions/s1/compactions");
     expect(res.status).toBe(200);
-    expect(((await res.json()) as { items: unknown[] }).items).toEqual([]);
+    const body = (await res.json()) as { items: unknown[]; reasoningTokens: number };
+    expect(body.items).toEqual([]);
+    expect(body.reasoningTokens).toBe(0);
   });
 });
