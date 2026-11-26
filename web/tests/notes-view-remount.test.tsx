@@ -69,6 +69,7 @@ function listItem(id: string, title: string): Record<string, unknown> {
     preview: "",
     content: `${title} 全文`,
     tags: [],
+    attachments: [],
     updatedAt: "2026-11-01T00:00:00.000Z",
     deletedAt: null,
   };

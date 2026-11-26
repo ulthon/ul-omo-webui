@@ -5,8 +5,18 @@
 // 端点契约见 server/src/api/routes-notes.ts（todo 5）：列表 {notes:[...]} 含 content 全文
 // （2026-11-07 平铺直编批）、创建 201、详情 {note:{...}}（projectPath 以 project 键输出）、
 // 手动排序 PUT /api/notes/reorder；updatedAt/createdAt 可 null。
+// 笔记附件（2026-11-26）：POST /api/notes/attachments?project=&name= 按项目上传（不依赖
+// 笔记 id），GET 同路径 ?project=&path= 服务字节（登录态 cookie，新标签页直接导航）。
 import { ApiError, redirectToLogin } from "@/lib/api";
 import { t } from "@/i18n/i18n";
+
+/** 笔记附件清单条目（服务端形状）：path 为服务器磁盘绝对路径（「复制路径」值，智能体
+ * 按需读取），name 原始文件名，bytes 字节数 */
+export interface NoteAttachment {
+  path: string;
+  name: string;
+  bytes: number;
+}
 
 export interface NoteListItem {
   id: string;
@@ -16,6 +26,7 @@ export interface NoteListItem {
   /** 全文（2026-11-07 平铺直编批：列表即全文的数据源，单条 64KB 上限不变） */
   content: string;
   tags: string[];
+  attachments: NoteAttachment[];
   updatedAt: string | null;
   deletedAt: string | null;
 }
@@ -26,6 +37,7 @@ export interface NoteData {
   title: string;
   content: string;
   tags: string[];
+  attachments: NoteAttachment[];
   deletedAt: string | null;
   createdAt: string | null;
   updatedAt: string | null;
@@ -83,14 +95,30 @@ export const notesApi = {
   async get(id: string): Promise<{ note: NoteData }> {
     return request(`/api/notes/${encodeURIComponent(id)}`);
   },
-  async create(body: { project: string; title: string; content: string; tags?: string[] }): Promise<{ note: NoteData }> {
+  async create(body: { project: string; title: string; content: string; tags?: string[]; attachments?: NoteAttachment[] }): Promise<{ note: NoteData }> {
     return request("/api/notes", jsonInit("POST", body));
   },
   async update(
     id: string,
-    patch: { title?: string; content?: string; tags?: string[] },
+    patch: { title?: string; content?: string; tags?: string[]; attachments?: NoteAttachment[] },
   ): Promise<{ note: NoteData }> {
     return request(`/api/notes/${encodeURIComponent(id)}`, jsonInit("PUT", patch));
+  },
+  /** 上传附件（按项目，不依赖笔记 id；新建笔记先传后存）：原始二进制 body + ?name= 原始
+   * 文件名；大小上限与 composer 同档（服务端是唯一真相，超限 413 attachment_too_large）。 */
+  async uploadAttachment(project: string, file: Blob, name: string): Promise<NoteAttachment> {
+    const qs = new URLSearchParams({ project, name });
+    const { attachment } = await request<{ attachment: NoteAttachment }>(`/api/notes/attachments?${qs.toString()}`, {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: file,
+    });
+    return attachment;
+  },
+  /** 附件服务地址：新标签页打开（位图图片/PDF 浏览器预览，其余下载）。登录态走 cookie，
+   * 直接导航即带鉴权，无需 fetch 转 objectURL。 */
+  attachmentUrl(project: string, path: string): string {
+    return `/api/notes/attachments?${new URLSearchParams({ project, path }).toString()}`;
   },
   /** 手动排序落库（2026-11-07 平铺直编批）：按数组位置写 sort，未列出条目不动 */
   async reorder(project: string, ids: string[]): Promise<{ ok: boolean; count: number }> {

@@ -4,10 +4,23 @@
 // （纯文本语义，不走 Markdown）。dirty 基线：存量笔记以载入
 // 值为基线，新建以空稿为基线；dirty 经 dirtyRef 上报宿主（右栏切页签确认契约不变）
 // 并挂 beforeunload。版本历史/删除收进「···」菜单，VersionPanel 复用 note-versions。
+// 附件（2026-11-26）：正文框粘贴文件 / 回形针按钮上传（按项目先传，保存时清单随笔记落库）；
+// 在途 chip 复用 composer 的 FileChip 三态纯函数；上传中点外部不收起，等全部落定再自动保存。
 import { useEffect, useRef, useState } from "react";
-import { ChevronUp, History, MoreVertical, Trash2 } from "lucide-react";
+import { ChevronUp, History, Loader2, MoreVertical, Paperclip, RotateCcw, Trash2, TriangleAlert, X } from "lucide-react";
 import { useT } from "@/i18n/i18n";
 import { apiErrorMessage } from "@/i18n/errors";
+import { useUiStore } from "@/stores/ui";
+import {
+  detachFileChip,
+  failFileChip,
+  hasUploadingFileChip,
+  mbToBytes,
+  resetFileChip,
+  settleFileChip,
+  startFileChip,
+  type FileChip,
+} from "@/components/composer/composer-logic";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -15,22 +28,34 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { notesApi, type NoteData, type NoteVersionInfo } from "./notes-api";
+import { notesApi, type NoteAttachment, type NoteData, type NoteVersionInfo } from "./notes-api";
+import { NoteAttachmentItem } from "./note-attachment-item";
 import { VersionPanel } from "./note-versions";
-import { parseTagInput, relTime, tagsToInput } from "./notes-logic";
+import { formatAttachmentBytes, parseTagInput, relTime, tagsToInput } from "./notes-logic";
 
 export interface InlineDraft {
   title: string;
   content: string;
   tagsText: string;
+  /** 已落服务端的附件清单（在途上传另走 chips）；保存时整清单随笔记落库 */
+  attachments: NoteAttachment[];
 }
 
 /** 新建草稿 dirty 基线：空稿。输入任何内容即偏离基线 → dirty */
-const DRAFT_BASELINE: InlineDraft = { title: "", content: "", tagsText: "" };
+const DRAFT_BASELINE: InlineDraft = { title: "", content: "", tagsText: "", attachments: [] };
 
 function sameDraft(a: InlineDraft, b: InlineDraft): boolean {
-  return a.title === b.title && a.content === b.content && a.tagsText === b.tagsText;
+  return (
+    a.title === b.title &&
+    a.content === b.content &&
+    a.tagsText === b.tagsText &&
+    a.attachments.length === b.attachments.length &&
+    a.attachments.every((x, i) => x.path === b.attachments[i]?.path)
+  );
 }
+
+const CHIP_BTN =
+  "flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground";
 
 export interface NoteInlineEditorProps {
   /** null = 列表顶新建空行（保存时创建） */
@@ -68,6 +93,18 @@ export function NoteInlineEditor({ noteId, project, dirtyRef, initial = null, on
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [versions, setVersions] = useState<NoteVersionInfo[] | null>(null);
   const [versionsError, setVersionsError] = useState<string | null>(null);
+  const showToast = useUiStore((s) => s.showToast);
+  const fileAttachmentMaxBytes = useUiStore((s) => mbToBytes(s.fileAttachmentMaxMb));
+  // 在途附件 chip（上传中/失败）：状态与 ref 同步镜像（异步落定按 id 回写，避免闭包读到旧列表）
+  const [chips, setChips] = useState<FileChip[]>([]);
+  const chipsRef = useRef<FileChip[]>([]);
+  const fileSourcesRef = useRef(new Map<string, File>());
+  const chipSeqRef = useRef(0);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const setChipsBoth = (next: FileChip[]) => {
+    chipsRef.current = next;
+    setChips(next);
+  };
 
   // 存量笔记载入：initial 已提供（列表带全文）则免 GET 直用；否则拉详情。
   // key 重挂保证初始干净，effect 只发请求不同步 setState（oxlint set-state-in-effect 消警模式）
@@ -75,7 +112,7 @@ export function NoteInlineEditor({ noteId, project, dirtyRef, initial = null, on
   useEffect(() => {
     if (noteId === null || initial === null || initialApplied) return;
     const r = initial;
-    const init = { title: r.title, content: r.content, tagsText: tagsToInput(r.tags) };
+    const init = { title: r.title, content: r.content, tagsText: tagsToInput(r.tags), attachments: r.attachments };
     setNote(r);
     setEdit(init);
     setBaseline(init);
@@ -88,7 +125,7 @@ export function NoteInlineEditor({ noteId, project, dirtyRef, initial = null, on
       .get(noteId)
       .then((r) => {
         if (stale) return;
-        const initial = { title: r.note.title, content: r.note.content, tagsText: tagsToInput(r.note.tags) };
+        const initial = { title: r.note.title, content: r.note.content, tagsText: tagsToInput(r.note.tags), attachments: r.note.attachments };
         setNote(r.note);
         setEdit(initial);
         setBaseline(initial);
@@ -133,8 +170,13 @@ export function NoteInlineEditor({ noteId, project, dirtyRef, initial = null, on
       collapsePendingRef.current = true;
       return;
     }
+    // 附件上传中不收起：挂起等全部落定（否则在途附件不进清单，落定后成孤儿）
+    if (hasUploadingFileChip(chipsRef.current)) {
+      collapsePendingRef.current = true;
+      return;
+    }
     // 新建全空 → 无痕取消，零请求
-    if (draft && (edit === null || (edit.title.trim() === "" && edit.content.trim() === ""))) {
+    if (draft && (edit === null || (edit.title.trim() === "" && edit.content.trim() === "" && edit.attachments.length === 0))) {
       dirtyRef.current = false;
       onCancel();
       return;
@@ -146,10 +188,12 @@ export function NoteInlineEditor({ noteId, project, dirtyRef, initial = null, on
     if (edit === null || saving) return;
     setSaving(true);
     setSaveError(null);
+    // 失败的 chip 没有文件，不进清单（用户可重试或移除后再保存）
     const payload = {
       title: edit.title.trim(),
       content: edit.content,
       tags: parseTagInput(edit.tagsText),
+      attachments: edit.attachments,
     };
     try {
       if (draft) {
@@ -205,7 +249,7 @@ export function NoteInlineEditor({ noteId, project, dirtyRef, initial = null, on
     if (!window.confirm(t("notes.detail.restoreVersionConfirm", { time: relTime(version.savedAt) }))) return;
     try {
       const { note: restored } = await notesApi.restoreVersion(noteId, version.id);
-      const restoredDraft = { title: restored.title, content: restored.content, tagsText: tagsToInput(restored.tags) };
+      const restoredDraft = { title: restored.title, content: restored.content, tagsText: tagsToInput(restored.tags), attachments: restored.attachments };
       setNote(restored);
       setEdit(restoredDraft);
       setBaseline(restoredDraft);
@@ -234,6 +278,77 @@ export function NoteInlineEditor({ noteId, project, dirtyRef, initial = null, on
       setTimeout(() => collapseRef.current(), 0);
     }
   };
+
+  // ---------- 附件 ----------
+
+  /** 上传落定：成功 → chip 出列、清单条目入草稿（dirty）；失败 → chip 置失败态可重试。
+   * chip 已被用户抢先移除（orphan）→ 文件成孤儿，由服务端启动清扫兜底。 */
+  const uploadChip = async (id: string) => {
+    const file = fileSourcesRef.current.get(id);
+    if (!file) return;
+    try {
+      const entry = await notesApi.uploadAttachment(project, file, file.name);
+      const settled = settleFileChip(chipsRef.current, id, entry.path);
+      if (settled.orphan) return;
+      setChipsBoth(detachFileChip(settled.chips, id).chips);
+      fileSourcesRef.current.delete(id);
+      setEdit((prev) => (prev === null ? prev : { ...prev, attachments: [...prev.attachments, entry] }));
+    } catch (err) {
+      setChipsBoth(failFileChip(chipsRef.current, id, apiErrorMessage(err, "notes.edit.attachmentUploadFailed")));
+    }
+  };
+
+  /** 粘贴/选择文件入口：空文件与超限（与 composer 同档上限）跳过 + toast；其余挂上传中 chip 后立即 POST */
+  const addFiles = (files: File[]) => {
+    for (const file of files) {
+      if (file.size === 0) {
+        showToast(t("notes.edit.fileEmptySkipped"), "error");
+        continue;
+      }
+      if (file.size > fileAttachmentMaxBytes) {
+        showToast(t("notes.edit.attachmentTooLarge", { name: file.name, limit: Math.round(fileAttachmentMaxBytes / 1024 / 1024) }), "error");
+        continue;
+      }
+      const id = `note-att-${++chipSeqRef.current}`;
+      fileSourcesRef.current.set(id, file);
+      setChipsBoth(startFileChip(chipsRef.current, { id, name: file.name, bytes: file.size, path: "", stage: "uploading", error: "" }));
+      void uploadChip(id);
+    }
+  };
+
+  const retryChip = (id: string) => {
+    setChipsBoth(resetFileChip(chipsRef.current, id));
+    void uploadChip(id);
+  };
+
+  /** 在途 chip 移除：本地即删（上传中的落定后因 orphan 不入清单） */
+  const removeChip = (id: string) => {
+    const { chips: next } = detachFileChip(chipsRef.current, id);
+    setChipsBoth(next);
+    fileSourcesRef.current.delete(id);
+  };
+
+  /** 已落服务端附件从草稿移除：只改清单，文件由服务端在保存时删 */
+  const removeAttachment = (path: string) => {
+    setEdit((prev) => (prev === null ? prev : { ...prev, attachments: prev.attachments.filter((a) => a.path !== path) }));
+  };
+
+  // 正文框粘贴分流：剪贴板带文件（图片或任意文件）→ 拦截默认行为转附件上传；纯文本走浏览器默认
+  const onPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(e.clipboardData.files);
+    if (files.length === 0) return;
+    e.preventDefault();
+    addFiles(files);
+  };
+
+  // 上传全部落定后兑现挂起的收起（点外部时仍有在途上传）
+  const uploading = hasUploadingFileChip(chips);
+  useEffect(() => {
+    if (uploading) return;
+    if (!collapsePendingRef.current) return;
+    collapsePendingRef.current = false;
+    setTimeout(() => collapseRef.current(), 0);
+  }, [uploading]);
   useEffect(() => {
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Element | null;
@@ -290,6 +405,28 @@ export function NoteInlineEditor({ noteId, project, dirtyRef, initial = null, on
               data-testid="note-title-input"
               className={`h-8 min-w-0 flex-1 ${inputCls}`}
             />
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              data-testid="note-attach-input"
+              onChange={(e) => {
+                const files = Array.from(e.target.files ?? []);
+                e.target.value = "";
+                addFiles(files);
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              aria-label={t("notes.edit.attachAria")}
+              title={t("notes.edit.attachTitle")}
+              data-testid="note-attach-btn"
+              className={menuBtn}
+            >
+              <Paperclip className="size-4" />
+            </button>
             {!draft && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -324,11 +461,58 @@ export function NoteInlineEditor({ noteId, project, dirtyRef, initial = null, on
               <ChevronUp className="size-4" />
             </button>
           </div>
+          {(edit.attachments.length > 0 || chips.length > 0) && (
+            <div className="flex flex-wrap gap-1" data-testid="note-editor-attachments">
+              {edit.attachments.map((a) => (
+                <NoteAttachmentItem key={a.path} attachment={a} project={project} onRemove={removeAttachment} testid="note-editor-attachment" />
+              ))}
+              {chips.map((fc) => (
+                <span
+                  key={fc.id}
+                  data-testid="note-editor-attachment-chip"
+                  data-stage={fc.stage}
+                  className="flex max-w-full items-center gap-1 rounded-md border bg-muted/30 py-0.5 pl-1.5 pr-0.5 text-xs"
+                >
+                  {fc.stage === "uploading" ? (
+                    <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden />
+                  ) : (
+                    <TriangleAlert className="size-3.5 shrink-0 text-destructive" aria-hidden />
+                  )}
+                  <span className="max-w-48 truncate" title={fc.stage === "failed" ? fc.error : undefined}>
+                    {fc.stage === "uploading" ? `${fc.name} · ${formatAttachmentBytes(fc.bytes)}` : `${fc.name}：${fc.error}`}
+                  </span>
+                  {fc.stage === "failed" && (
+                    <button
+                      type="button"
+                      aria-label={t("notes.edit.attachmentRetry")}
+                      title={t("notes.edit.attachmentRetry")}
+                      data-testid="note-editor-attachment-retry"
+                      onClick={() => retryChip(fc.id)}
+                      className={CHIP_BTN}
+                    >
+                      <RotateCcw className="size-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={t("notes.edit.attachmentRemove")}
+                    title={t("notes.edit.attachmentRemove")}
+                    data-testid="note-editor-attachment-chip-remove"
+                    onClick={() => removeChip(fc.id)}
+                    className={`${CHIP_BTN} hover:text-destructive`}
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
           <textarea
             value={edit.content}
             onChange={(e) => setEdit({ ...edit, content: e.target.value })}
             onCompositionStart={onCompositionStart}
             onCompositionEnd={onCompositionEnd}
+            onPaste={onPaste}
             placeholder={t("notes.edit.contentPlaceholder")}
             aria-label={t("notes.edit.contentAria")}
             data-testid="note-content-input"

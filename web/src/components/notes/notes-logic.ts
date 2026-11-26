@@ -1,5 +1,7 @@
 // 笔记页签纯逻辑（todo 15）：标签解析、标签聚合、本地过滤、相对时间。
 import { formatRelativeTime } from "@/i18n/i18n";
+import { formatPasteKb } from "@/components/composer/composer-logic";
+import type { NoteAttachment } from "./notes-api";
 // 全部无副作用，供 notes-view / note-inline-editor 与单测直接消费。
 // 约定：updatedAt/createdAt/deletedAt 服务端可为 null（库层可空），展示一律容错为 "—"。
 
@@ -19,6 +21,24 @@ export function parseTagInput(raw: string): string[] {
 /** 编辑态标签回显：数组 → 逗号分隔文本 */
 export function tagsToInput(tags: string[]): string {
   return tags.join(", ");
+}
+
+/**
+ * 附件体积文案：不足 1KB 显示字节数（"5 B"，粘贴的小文本文件常见），否则沿用 composer
+ * 的 KB 口径（一位小数，≥100 KB 取整）。
+ */
+export function formatAttachmentBytes(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : formatPasteKb(bytes);
+}
+
+/**
+ * 正文后追加附件路径行（复制/导出文本共用，与展示同源）：每附件一行
+ * `[附件：<name> <服务器绝对路径>]`，粘到对话框智能体按路径按需读取；正文为空时只有路径行。
+ */
+export function appendNoteAttachmentLines(text: string, attachments: ReadonlyArray<NoteAttachment>): string {
+  if (attachments.length === 0) return text;
+  const lines = attachments.map((a) => `[附件：${a.name} ${a.path}]`).join("\n");
+  return text.trim().length > 0 ? `${text}\n\n${lines}` : lines;
 }
 
 /**

@@ -54,6 +54,16 @@ export const notes = {
     tagsAria: "笔记标签",
     contentPlaceholder: "正文",
     contentAria: "笔记正文",
+    // 附件（2026-11-26）：粘贴/按钮上传、chip 三态、复制路径
+    attachTitle: "添加附件（也可直接粘贴文件）",
+    attachAria: "添加附件",
+    attachmentCopyPath: "复制附件路径",
+    attachmentPathCopied: "已复制附件路径",
+    attachmentRemove: "移除附件",
+    attachmentRetry: "重试上传",
+    attachmentUploadFailed: "附件上传失败",
+    attachmentTooLarge: "附件「{name}」超过 {limit}MB，已跳过",
+    fileEmptySkipped: "空文件已跳过",
   },
   // notes-trash 回收站列表
   trash: {

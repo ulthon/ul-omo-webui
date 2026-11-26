@@ -44,6 +44,7 @@ function toInitialData(note: NoteListItem, project: string): NoteData {
     title: note.title,
     content: note.content,
     tags: note.tags,
+    attachments: note.attachments,
     deletedAt: note.deletedAt,
     createdAt: null,
     updatedAt: note.updatedAt,
@@ -314,6 +315,7 @@ function NotesViewInner({ project, dirtyRef }: { project: string; dirtyRef: { cu
                   >
                     <NoteFlatCard
                       note={note}
+                      project={project}
                       onClick={() => setExpandedId(note.id)}
                       footerExtra={
                         <button

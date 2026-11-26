@@ -1,15 +1,20 @@
-// 笔记平铺卡片（2026-11-07 平铺直编批）：列表即全文的展示形态——标题+正文全文平铺\n// 摊开（正文纯文本换行语义 whitespace-pre-wrap，不走 Markdown），无折叠无摘要。\n// 单击卡片任意处进入就地编辑（宿主把卡片换成 NoteInlineEditor，同容器同密度，\n// 无形态跳变）；操作按钮与拖拽手柄由宿主以 footerExtra/dragHandle 注入（页签全量，\n// 总览精简）。导出 .md / 复制的文本组装也在此（与展示同源）。
+// 笔记平铺卡片（2026-11-07 平铺直编批）：列表即全文的展示形态——标题+正文全文平铺\n// 摊开（正文纯文本换行语义 whitespace-pre-wrap，不走 Markdown），无折叠无摘要。\n// 单击卡片任意处进入就地编辑（宿主把卡片换成 NoteInlineEditor，同容器同密度，\n// 无形态跳变）；操作按钮与拖拽手柄由宿主以 footerExtra/dragHandle 注入（页签全量，\n// 总览精简）。导出 .md / 复制的文本组装也在此（与展示同源；附件路径行随正文一起复制/
+// 导出，粘到对话框智能体按路径读取）。附件条目行（2026-11-26）：文件名新标签页预览/下载 +
+// 复制路径。
 import { Copy, CopyPlus, Download } from "lucide-react";
 import { useT } from "@/i18n/i18n";
 import { copyText } from "@/lib/clipboard";
 import { useUiStore } from "@/stores/ui";
-import { deriveDisplayTitle, relTime } from "./notes-logic";
+import { appendNoteAttachmentLines, deriveDisplayTitle, relTime } from "./notes-logic";
+import { NoteAttachmentItem } from "./note-attachment-item";
 import type { NoteListItem } from "./notes-api";
 
-/** 导出单条 .md 的文本组装：标题作一级标题，正文原样（纯文本语义）；标题空则只有正文 */
+/** 导出单条 .md 的文本组装：标题作一级标题，正文原样（纯文本语义）；标题空则只有正文；
+ * 末尾追加附件路径行 */
 export function noteToMarkdown(note: NoteListItem): string {
   const title = note.title.trim();
-  return title.length > 0 ? `# ${title}\n\n${note.content}` : note.content;
+  const body = title.length > 0 ? `# ${title}\n\n${note.content}` : note.content;
+  return appendNoteAttachmentLines(body, note.attachments);
 }
 
 /** 复制「标题+内容」的文本组装（与导出同形，便于粘贴到任何地方） */
@@ -42,12 +47,15 @@ const ACTION_BTN =
 /** 平铺卡片。onClick 由宿主提供（进入就地编辑）；footerExtra 注入宿主特有动作。 */
 export function NoteFlatCard({
   note,
+  project,
   onClick,
   footerExtra,
   dragHandle,
   testid = "note-item",
 }: {
   note: NoteListItem;
+  /** 所属项目：附件条目的服务地址按项目定位 */
+  project: string;
   onClick: () => void;
   footerExtra?: React.ReactNode;
   dragHandle?: React.ReactNode;
@@ -61,7 +69,7 @@ export function NoteFlatCard({
 
   const copyContent = async (e: React.MouseEvent) => {
     e.stopPropagation();
-    const ok = await copyText(note.content);
+    const ok = await copyText(appendNoteAttachmentLines(note.content, note.attachments));
     showToast(t(ok ? "notes.view.copiedToast" : "notes.view.copyFailed"), ok ? "info" : "error");
   };
   const copyTitleContent = async (e: React.MouseEvent) => {
@@ -108,6 +116,13 @@ export function NoteFlatCard({
           </span>
         )}
       </span>
+      {note.attachments.length > 0 && (
+        <span className="flex flex-wrap gap-1" data-testid="note-attachments">
+          {note.attachments.map((a) => (
+            <NoteAttachmentItem key={a.path} attachment={a} project={project} />
+          ))}
+        </span>
+      )}
       <div className="flex items-center gap-1.5">
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
           {note.tags.slice(0, 4).map((tag) => (

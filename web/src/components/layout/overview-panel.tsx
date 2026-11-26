@@ -295,6 +295,7 @@ function OverviewNotes() {
                         title: note.title,
                         content: note.content,
                         tags: note.tags,
+                        attachments: note.attachments,
                         deletedAt: note.deletedAt,
                         createdAt: null,
                         updatedAt: note.updatedAt,
@@ -314,6 +315,7 @@ function OverviewNotes() {
                   <li key={note.id}>
                     <NoteFlatCard
                       note={note}
+                      project={project}
                       testid="overview-note-item"
                       onClick={() => setEditingId(note.id)}
                       footerExtra={

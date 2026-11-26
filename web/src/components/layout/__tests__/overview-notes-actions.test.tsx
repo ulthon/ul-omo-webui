@@ -28,7 +28,7 @@ function seed(project, notes = []) {
   });
   // @ts-expect-error 测试桩
   notesApiMod.notesApi.list = async () => ({
-    notes: notes.map((n) => ({ id: n.id, title: n.title, content: n.content ?? "笔记正文", preview: "", tags: [], deletedAt: null, updatedAt: "2026-01-01T00:00:00.000Z", createdAt: "2026-01-01T00:00:00.000Z" })),
+    notes: notes.map((n) => ({ id: n.id, title: n.title, content: n.content ?? "笔记正文", preview: "", tags: [], attachments: [], deletedAt: null, updatedAt: "2026-01-01T00:00:00.000Z", createdAt: "2026-01-01T00:00:00.000Z" })),
   });
 }
 
