@@ -4,12 +4,27 @@
 // routes-snippets PUT 模式）、「content 与最新版本不同才追加版本」的
 // 去重判断（库层注释明确该判断归 REST 层，latestNoteVersion 供此用）。
 // NoteMeta.createdAt/updatedAt 类型 string|null（库层可空），序列化如实输出。
+// 笔记附件（2026-11-26）：POST/GET /api/notes/attachments 按项目上传/服务，文件落
+// DATA_DIR/note-attachments/<projectHash>/（api/note-attachments.ts）；创建/更新接受
+// attachments 清单，更新时删除被移除的文件，彻底删除时清全部文件。
 import { Hono, type Context } from "hono";
 import { randomUUID } from "node:crypto";
-import type { NoteMeta } from "../db/meta";
+import { existsSync, realpathSync } from "node:fs";
+import { basename } from "node:path";
+import type { NoteAttachment, NoteMeta } from "../db/meta";
 import { ApiError, parseJsonBody, requireParam, route } from "./http";
 import type { ApiDeps } from "./deps";
 import { validateProjectInput } from "./paths";
+import { fileAttachmentMaxBytes, readAttachmentBinaryBody } from "./attachments";
+import {
+  NOTE_ATTACHMENT_PREFIX,
+  noteAttachmentResponse,
+  noteAttachmentsDir,
+  noteAttachmentsRoot,
+  removeNoteAttachment,
+  resolveNoteAttachment,
+  writeNoteAttachment,
+} from "./note-attachments";
 
 /** 单条 content 上限 64KB（UTF-8 字节数） */
 const NOTE_MAX_BYTES = 64 * 1024;
@@ -50,6 +65,7 @@ function toNotePayload(note: NoteMeta) {
     title: note.title,
     content: note.content,
     tags: note.tags,
+    attachments: note.attachments,
     deletedAt: note.deletedAt,
     createdAt: note.createdAt,
     updatedAt: note.updatedAt,
@@ -76,11 +92,43 @@ function bySortThenUpdated(a: NoteMeta, b: NoteMeta): number {
 
 export function createNotesRoutes(deps: ApiDeps): Hono {
   const app = new Hono();
+  const noteRoot = () => deps.noteAttachmentsRoot ?? noteAttachmentsRoot();
 
   function requireNote(id: string): NoteMeta {
     const note = deps.meta.getNote(id);
     if (!note) throw new ApiError(404, "note_not_found", `笔记不存在：${id}`);
     return note;
+  }
+
+  /** 附件清单校验（POST/PUT 共用）：形状 {path,name,bytes}；path 词法上必须位于本项目
+   * 附件目录的 realpath 之内且文件名带 note- 前缀（伪造/越界路径 400，不写进笔记）；
+   * 新引入的附件文件必须存在（已被清扫/从未上传 → 400 attachment_missing），已在笔记
+   * 清单里的不重复检查（文件随笔记长期存活，不做存在性回查）。 */
+  function parseAttachments(raw: unknown, project: string, current: ReadonlySet<string>): NoteAttachment[] {
+    if (raw === undefined) return [];
+    if (!Array.isArray(raw)) throw new ApiError(400, "invalid_attachments", "attachments 必须是数组");
+    let dirReal: string;
+    try {
+      dirReal = realpathSync(noteAttachmentsDir(noteRoot(), project));
+    } catch {
+      dirReal = "";
+    }
+    return raw.map((a) => {
+      if (typeof a !== "object" || a === null) {
+        throw new ApiError(400, "invalid_attachments", "attachments 条目必须是对象");
+      }
+      const { path, name, bytes } = a as Record<string, unknown>;
+      if (typeof path !== "string" || typeof name !== "string" || typeof bytes !== "number") {
+        throw new ApiError(400, "invalid_attachments", "attachments 条目需含 path/name/bytes");
+      }
+      if (dirReal === "" || !path.startsWith(dirReal + "/") || !basename(path).startsWith(NOTE_ATTACHMENT_PREFIX)) {
+        throw new ApiError(400, "invalid_attachments", `附件路径不属于本项目附件区：${name}`);
+      }
+      if (!current.has(path) && !existsSync(path)) {
+        throw new ApiError(400, "attachment_missing", `附件文件不存在（可能已被清理）：${name}`);
+      }
+      return { path, name, bytes };
+    });
   }
 
   // 列表：project 必填（读不要求已注册）；deleted=0 活动 |1 回收站（其他值 400）；
@@ -103,6 +151,7 @@ export function createNotesRoutes(deps: ApiDeps): Hono {
         preview: firstLinePreview(n.content),
         content: n.content,
         tags: n.tags,
+        attachments: n.attachments,
         updatedAt: n.updatedAt,
         deletedAt: n.deletedAt,
       })),
@@ -128,10 +177,42 @@ export function createNotesRoutes(deps: ApiDeps): Hono {
       projectPath: project,
       title: body.title,
       content,
+      attachments: parseAttachments(body.attachments, project, new Set()),
       ...(tags !== undefined ? { tags } : {}),
     });
     deps.meta.appendNoteVersion(note.id, content);
     return c.json({ note: toNotePayload(note) }, 201);
+  }));
+
+  // ---------- 笔记附件（2026-11-26）----------
+  // 上传按项目走（不依赖笔记 id）：新建笔记尚无 id 也能先传，保存笔记时清单写入
+  // attachments 列；未被任何笔记引用的文件由启动清扫兜底。二进制通道口径同
+  // /api/sessions/:id/attachments：原始 body、上限 composer.fileAttachmentMaxMb、超限
+  // 413；?name= 为原始文件名（进磁盘文件名尾部与下载时的 Content-Disposition）。
+  // 注册序必须在 /api/notes/:id 之前（Hono 按注册序匹配，:id 会吞掉字面量 attachments）。
+  app.post("/api/notes/attachments", route(async (c: Context) => {
+    const project = validateProjectInput(c.req.query("project"));
+    if (!deps.meta.getProjectMeta(project)) {
+      throw new ApiError(400, "project_not_found", `项目未注册：${project}`);
+    }
+    const name = c.req.query("name");
+    if (typeof name !== "string" || name.trim() === "" || name.length > 255) {
+      throw new ApiError(400, "invalid_name", "name 查询参数必填（原始文件名，最长 255 字符）");
+    }
+    const data = await readAttachmentBinaryBody(c, fileAttachmentMaxBytes(deps.meta));
+    return c.json({ attachment: writeNoteAttachment(noteRoot(), project, data, name) }, 201);
+  }));
+
+  // 服务附件：?project=&path= 必填；路径须严格位于本项目 note-attachments/<projectHash>/ 内
+  //（越界 403）；位图图片/PDF inline 预览，其余 attachment 下载（CSP sandbox）。读不要求
+  // 项目已注册（同列表读口径：目录可不存在，库数据仍可读）。
+  app.get("/api/notes/attachments", route(async (c: Context) => {
+    const project = normalizeProjectKey(c.req.query("project"));
+    const rawPath = c.req.query("path");
+    if (typeof rawPath !== "string" || rawPath === "") {
+      throw new ApiError(400, "invalid_request", "path 查询参数必填");
+    }
+    return noteAttachmentResponse(resolveNoteAttachment(noteRoot(), project, rawPath));
   }));
 
   // 手动排序落库（2026-11-07 平铺直编批）：PUT body {project, ids}——按数组位置写
@@ -163,11 +244,13 @@ export function createNotesRoutes(deps: ApiDeps): Hono {
   }));
 
   // 更新：部分更新；content 与最新版本不同才追加新版本快照（同内容重复保存不产生冗余版本）。
+  // attachments 提供即整清单替换：被移除的附件文件 best-effort 删除（文件系统失败不影响
+  // 已落库的更新）。
   app.put("/api/notes/:id", route(async (c: Context) => {
     const id = requireParam(c, "id");
-    requireNote(id);
+    const existing = requireNote(id);
     const body = await parseJsonBody(c);
-    const patch: { title?: string; content?: string; tags?: string[] } = {};
+    const patch: { title?: string; content?: string; tags?: string[]; attachments?: NoteAttachment[] } = {};
     if (body.title !== undefined) {
       // 标题可选：仅校验字符串形状，空串合法（语义与 POST 一致）
       if (typeof body.title !== "string") throw new ApiError(400, "invalid_title", "title 必须是字符串（可为空串）");
@@ -176,8 +259,11 @@ export function createNotesRoutes(deps: ApiDeps): Hono {
     if (body.content !== undefined) patch.content = parseContent(body.content);
     const tags = parseTags(body.tags);
     if (tags !== undefined) patch.tags = tags;
+    if (body.attachments !== undefined) {
+      patch.attachments = parseAttachments(body.attachments, existing.projectPath, new Set(existing.attachments.map((a) => a.path)));
+    }
     if (Object.keys(patch).length === 0) {
-      throw new ApiError(400, "invalid_request", "需要 title/content/tags 至少一项");
+      throw new ApiError(400, "invalid_request", "需要 title/content/tags/attachments 至少一项");
     }
     const note = deps.meta.updateNote(id, patch);
     if (patch.content !== undefined) {
@@ -186,11 +272,17 @@ export function createNotesRoutes(deps: ApiDeps): Hono {
         deps.meta.appendNoteVersion(id, patch.content);
       }
     }
+    if (patch.attachments !== undefined) {
+      const kept = new Set(patch.attachments.map((a) => a.path));
+      for (const a of existing.attachments) {
+        if (!kept.has(a.path)) removeNoteAttachment(noteRoot(), existing.projectPath, a.path);
+      }
+    }
     return c.json({ note: toNotePayload(note) });
   }));
 
-  // 删除：缺省软删（deleted_at=now）；purge=1 硬删（连版本），仅软删状态允许，
-  // 未软删先 409（防误删——静默成功会掩盖用户对回收站语义的误解）。
+  // 删除：缺省软删（deleted_at=now）；purge=1 硬删（连版本与附件文件），仅软删状态
+  // 允许，未软删先 409（防误删——静默成功会掩盖用户对回收站语义的误解）。
   app.delete("/api/notes/:id", route(async (c: Context) => {
     const id = requireParam(c, "id");
     const note = requireNote(id);
@@ -203,6 +295,7 @@ export function createNotesRoutes(deps: ApiDeps): Hono {
         throw new ApiError(409, "purge_requires_deleted", "仅软删除状态的笔记可永久删除，请先软删");
       }
       deps.meta.hardDeleteNote(id);
+      for (const a of note.attachments) removeNoteAttachment(noteRoot(), note.projectPath, a.path);
       return c.json({ ok: true, purged: id });
     }
     deps.meta.softDeleteNote(id);

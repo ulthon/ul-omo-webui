@@ -65,6 +65,7 @@ import { createTipsRoutes, type TipsRouteDeps } from "./api/routes-tips";
 import { createExtensionsRoutes } from "./api/routes-extensions";
 import { resolveEngineCli } from "./api/extensions-store";
 import { attachmentsRoot, purgeStaleAttachments } from "./api/attachments";
+import { noteAttachmentsRoot, purgeOrphanNoteAttachments } from "./api/note-attachments";
 import { bootGitDiagnostics, runRuntimeRetention } from "./lib/runtime-retention";
 import { TrafficMeter, trafficMiddleware, createTrafficRoutes } from "./api/traffic";
 
@@ -620,6 +621,14 @@ try {
       if (purged > 0) console.log(`附件临时区清理：${purged} 个过期文件（>48h）`);
     } catch (err) {
       console.warn(`附件临时区清理失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+    // 笔记附件区孤儿清扫（2026-11-26）：删超 48h 且未被任何笔记（含回收站）引用的文件
+    //（新建笔记上传后放弃等）；被引用的附件随笔记长期存活，不按龄清理。
+    try {
+      const purged = purgeOrphanNoteAttachments(noteAttachmentsRoot(), meta);
+      if (purged > 0) console.log(`笔记附件区孤儿清理：${purged} 个文件（>48h 未被引用）`);
+    } catch (err) {
+      console.warn(`笔记附件区清理失败：${err instanceof Error ? err.message : String(err)}`);
     }
     // 启动 git 诊断（engine-open-read-batch 任务 8）：同样监听就绪后一次性。非 git
     // 目录与 git 缺失静默降级；版本 <2.39 打 WARN——2026-11-05 实录死锁链：git

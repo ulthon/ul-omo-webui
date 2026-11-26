@@ -155,7 +155,7 @@ describe("全回路（建/改/版本/软删/恢复/硬删）", () => {
     expect(list.status).toBe(200);
     const listed = (await list.json()).notes;
     expect(listed).toHaveLength(1);
-    expect(Object.keys(listed[0]).sort()).toEqual(["content", "deletedAt", "id", "preview", "tags", "title", "updatedAt"]);
+    expect(Object.keys(listed[0]).sort()).toEqual(["attachments", "content", "deletedAt", "id", "preview", "tags", "title", "updatedAt"]);
     expect(listed[0].id).toBe(note.id);
     expect(listed[0].content).toBe("第一版内容");
 
@@ -200,7 +200,7 @@ describe("GET /api/notes 列表", () => {
     const body = await res.json();
     expect(body.notes).toHaveLength(1);
     const item = body.notes[0];
-    expect(Object.keys(item).sort()).toEqual(["content", "deletedAt", "id", "preview", "tags", "title", "updatedAt"]);
+    expect(Object.keys(item).sort()).toEqual(["attachments", "content", "deletedAt", "id", "preview", "tags", "title", "updatedAt"]);
     expect(item.title).toBe("T");
     expect(item.content).toBe("正文不应出现在列表");
     expect(item.tags).toEqual(["a"]);
@@ -274,6 +274,7 @@ describe("GET /api/notes/:id 详情", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(Object.keys(body.note).sort()).toEqual([
+      "attachments",
       "content",
       "createdAt",
       "deletedAt",

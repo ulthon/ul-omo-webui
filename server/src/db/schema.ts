@@ -2,6 +2,7 @@
 // meta_session.last_read 是"任一设备查看即清零"未读语义的数据基础（已读上报时更新并清零 unread_count）。
 // meta_kv 存外链地址、权限"总是允许"记忆等壳层配置。
 // meta_note.tags 为 JSON 数组字符串（存标签名）；meta_note_version 随 note 硬删除在事务里级联清理。
+// meta_note.attachments 为 JSON 数组字符串（[{path,name,bytes}] 笔记附件清单，缺列走 ensureSchema 补列）。
 // meta_session_tag 无外键：会话元数据生命周期独立管理（与 meta_draft 同理）。
 import type { Database } from "./sqlite";
 
@@ -118,5 +119,12 @@ export function ensureSchema(db: Database): void {
   // 常量（ALTER 合法），单步加列即可；幂等：列已存在时跳过（重复启动零改写）。
   if (!projectCols.some((c) => c.name === "hidden")) {
     db.exec("ALTER TABLE meta_project ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0");
+  }
+  // 笔记附件（2026-11-26）：meta_note 补 attachments 列（JSON 数组字符串，空数组 = 无附件）。
+  // DEFAULT '[]' 为常量（ALTER 合法），单步加列；存量行即为空数组，库层解析仍容错。
+  // 幂等：列已存在时跳过。
+  const noteCols = db.query("PRAGMA table_info(meta_note)").all() as Array<{ name: string }>;
+  if (!noteCols.some((c) => c.name === "attachments")) {
+    db.exec("ALTER TABLE meta_note ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'");
   }
 }

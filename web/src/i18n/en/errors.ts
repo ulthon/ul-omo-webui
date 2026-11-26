@@ -28,6 +28,7 @@ export const errors = {
   invalidJson: "Invalid JSON request body",
   invalidRequest: "Invalid request",
   invalidArchived: "Invalid archived filter",
+  invalidAttachments: "Invalid attachment list (paths must belong to this project's note attachments)",
   invalidContent: "Invalid content",
   invalidDeleted: "Invalid deleted flag",
   invalidEntry: "Invalid entry ID",
@@ -61,6 +62,7 @@ export const errors = {
   pathEscape: "Path escape rejected",
   attachmentEscape: "Attachment path escape rejected",
   attachmentExpired: "Attachment expired (48h cleanup); upload it again",
+  attachmentMissing: "Attachment file is missing (it may have been cleaned up); upload it again",
   attachmentNotFound: "Attachment not found (it may have been cleaned up)",
   attachmentTooLarge: "Attachment exceeds the size limit",
   imageAttachmentFailed: "Failed to save image as attachment; retry or describe it in text",
@@ -76,6 +78,7 @@ export const errors = {
   // 项目与资源
   noProject: "No known project yet",
   notRegistered: "Project not registered",
+  noteAttachmentNotFound: "Note attachment not found",
   planNotBound: "This session is not bound to an active plan",
   projectNotFound: "Project not found",
   projectNotRegistered: "Project not registered",

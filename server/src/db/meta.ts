@@ -58,6 +58,15 @@ export interface ProjectMetaPatch {
   hidden?: boolean;
 }
 
+/** 笔记附件条目：path 为服务端磁盘绝对路径（即「复制路径」交给智能体的值），name 为
+ * 上传时的原始文件名（展示与下载文件名），bytes 为字节数。文件落
+ * DATA_DIR/note-attachments/<projectHash>/（api/note-attachments.ts），随笔记长期存活 */
+export interface NoteAttachment {
+  path: string;
+  name: string;
+  bytes: number;
+}
+
 export interface NoteMeta {
   id: string;
   projectPath: string;
@@ -65,6 +74,8 @@ export interface NoteMeta {
   content: string;
   /** 标签名数组；tags 列损坏（非法 JSON / 非字符串数组）时容错为空数组 */
   tags: string[];
+  /** 附件清单（2026-11-26）；attachments 列损坏时容错为空数组（条目逐个过滤） */
+  attachments: NoteAttachment[];
   sort: number | null;
   /** 软删除时间戳；null = 未删除 */
   deletedAt: string | null;
@@ -78,6 +89,7 @@ export interface NoteInput {
   title: string;
   content: string;
   tags?: string[];
+  attachments?: NoteAttachment[];
   sort?: number | null;
 }
 
@@ -85,6 +97,7 @@ export interface NotePatch {
   title?: string;
   content?: string;
   tags?: string[];
+  attachments?: NoteAttachment[];
   sort?: number | null;
 }
 
@@ -173,6 +186,7 @@ interface NoteRow {
   title: string;
   content: string;
   tags: string;
+  attachments: string;
   sort: number | null;
   deleted_at: string | null;
   created_at: string | null;
@@ -190,6 +204,26 @@ function parseNoteTags(json: string): string[] {
   }
 }
 
+/** attachments 列容错解析：非法 JSON / 非数组 → 空数组；条目形状不符（path/name 非字符串、
+ * bytes 非数字）逐条丢弃，不崩（手工塞坏数据可恢复） */
+function parseNoteAttachments(json: string | null): NoteAttachment[] {
+  if (json === null) return [];
+  try {
+    const parsed: unknown = JSON.parse(json);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (a): a is NoteAttachment =>
+        typeof a === "object" &&
+        a !== null &&
+        typeof (a as NoteAttachment).path === "string" &&
+        typeof (a as NoteAttachment).name === "string" &&
+        typeof (a as NoteAttachment).bytes === "number",
+    );
+  } catch {
+    return [];
+  }
+}
+
 function toNoteMeta(row: NoteRow): NoteMeta {
   return {
     id: row.id,
@@ -197,6 +231,7 @@ function toNoteMeta(row: NoteRow): NoteMeta {
     title: row.title,
     content: row.content,
     tags: parseNoteTags(row.tags),
+    attachments: parseNoteAttachments(row.attachments),
     sort: row.sort,
     deletedAt: row.deleted_at,
     createdAt: row.created_at,
@@ -279,6 +314,8 @@ export interface MetaDb {
   listNotes(projectPath: string): NoteMeta[];
   /** 软删除笔记即回收站（deleted_at 新在前） */
   listTrashedNotes(projectPath: string): NoteMeta[];
+  /** 全部笔记（含回收站、跨项目）：笔记附件孤儿清扫的引用集数据源 */
+  listAllNotes(): NoteMeta[];
   /** 部分更新；笔记不存在时抛错 */
   updateNote(id: string, patch: NotePatch): NoteMeta;
   /** 手动排序落库（2026-11-07 平铺直编批）：按数组位置写 sort（0 起，同事务）；
@@ -607,13 +644,14 @@ export function openMetaDb(options: OpenMetaDbOptions = {}): MetaDb {
         })();
       immediate(() => {
         run(
-          `INSERT INTO meta_note (id, project_path, title, content, tags, sort, deleted_at, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+          `INSERT INTO meta_note (id, project_path, title, content, tags, attachments, sort, deleted_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
           input.id,
           input.projectPath,
           input.title,
           input.content,
           JSON.stringify(input.tags ?? []),
+          JSON.stringify(input.attachments ?? []),
           sort,
           now,
           now,
@@ -647,16 +685,21 @@ export function openMetaDb(options: OpenMetaDbOptions = {}): MetaDb {
       ).map(toNoteMeta);
     },
 
+    listAllNotes() {
+      return all<NoteRow>("SELECT * FROM meta_note").map(toNoteMeta);
+    },
+
     updateNote(id, patch) {
       return immediate(() => {
         const existing = get<NoteRow>("SELECT * FROM meta_note WHERE id = ?", id);
         if (!existing) throw new Error(`meta_note not found: ${id}`);
         run(
-          `UPDATE meta_note SET title = ?, content = ?, tags = ?, sort = ?, updated_at = ?
+          `UPDATE meta_note SET title = ?, content = ?, tags = ?, attachments = ?, sort = ?, updated_at = ?
            WHERE id = ?`,
           patch.title === undefined ? existing.title : patch.title,
           patch.content === undefined ? existing.content : patch.content,
           patch.tags === undefined ? existing.tags : JSON.stringify(patch.tags),
+          patch.attachments === undefined ? existing.attachments : JSON.stringify(patch.attachments),
           patch.sort === undefined ? existing.sort : (patch.sort ?? null),
           nowIso(),
           id,

@@ -47,12 +47,14 @@ const SERVER_SRC = path.resolve(WEB_ROOT, "..", "server", "src");
 // invalid_project_root/project_not_writable（0.6.0 撤回根目录拦截后回落 110）。凭证列表/删除/逐测
 // （凭证列表/删除/逐测批次追加 1 码：auth_provider_not_found，合计 111。）
 // session-branching task-10 缺陷 C 修复追加 1 码：stale_leaf（引擎 CAS 拒绝 409 映射），
-// 合计 116。
+// 合计 116。笔记附件批次（2026-11-26）追加 3 码：attachment_missing / invalid_attachments /
+// note_attachment_not_found，合计 119。
 const SCANNED_CODES = [
   "already_compacted",
   "already_processing",
   "attachment_escape",
   "attachment_expired",
+  "attachment_missing",
   "attachment_not_found",
   "attachment_too_large",
   "auth_provider_not_found",
@@ -77,6 +79,7 @@ const SCANNED_CODES = [
   "insufficient_storage",
   "invalid_api_key",
   "invalid_archived",
+  "invalid_attachments",
   "invalid_baseurl",
   "invalid_content",
   "invalid_deleted",
@@ -134,6 +137,7 @@ const SCANNED_CODES = [
   "not_a_git_repo",
   "not_found",
   "not_registered",
+  "note_attachment_not_found",
   "note_not_found",
   "nothing_to_compact",
   "old_store_not_found",
@@ -210,12 +214,12 @@ beforeEach(() => {
 });
 
 describe("任务11 ApiError code → 词典键映射", () => {
-  test("映射恰好覆盖 server 扫描集（116 个：活扫 == 留痕清单 == 映射键集，含计数断言；平铺直编批 +invalid_ids/duplicate_ids；session-branching todo 3 +invalid_intent/invalid_leaf/tree_unsupported；task-10 缺陷 C +stale_leaf）", () => {
+  test("映射恰好覆盖 server 扫描集（119 个：活扫 == 留痕清单 == 映射键集，含计数断言；平铺直编批 +invalid_ids/duplicate_ids；session-branching todo 3 +invalid_intent/invalid_leaf/tree_unsupported；task-10 缺陷 C +stale_leaf；笔记附件 +attachment_missing/invalid_attachments/note_attachment_not_found）", () => {
     const scanned = scanServerCodes();
     expect(scanned).toEqual(SCANNED_CODES);
-    expect(scanned).toHaveLength(116);
+    expect(scanned).toHaveLength(119);
     expect(Object.keys(ERROR_CODE_KEYS).sort()).toEqual(scanned);
-    expect(Object.keys(ERROR_CODE_KEYS)).toHaveLength(116);
+    expect(Object.keys(ERROR_CODE_KEYS)).toHaveLength(119);
   });
 
   test("每个映射键在 zh/en 双语目录均存在且为非空字符串", () => {

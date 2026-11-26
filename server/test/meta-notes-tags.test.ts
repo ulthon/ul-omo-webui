@@ -325,3 +325,82 @@ describe("老库平滑升级", () => {
     reopened.close();
   });
 });
+
+describe("meta_note.attachments（2026-11-26 笔记附件）", () => {
+  test("老库无列 → openMetaDb 补列，存量行 attachments 为空数组；二次启动幂等", () => {
+    const path = dbFile("note-attachments-migration");
+    // 旧版 DDL（无 attachments 列）造库 + 一行存量笔记
+    {
+      const old = new Database(path, { create: true });
+      old.exec(`
+        CREATE TABLE meta_note (
+          id            TEXT PRIMARY KEY,
+          project_path  TEXT,
+          title         TEXT NOT NULL,
+          content       TEXT NOT NULL,
+          tags          TEXT NOT NULL DEFAULT '[]',
+          sort          INT,
+          deleted_at    TEXT NULL,
+          created_at    TEXT,
+          updated_at    TEXT
+        );
+      `);
+      old.run(
+        "INSERT INTO meta_note (id, project_path, title, content, updated_at) VALUES ('legacy', '/p/old', '旧笔记', '正文', '2026-01-01T00:00:00.000Z')",
+      );
+      old.close();
+    }
+    const db = openMetaDb({ path });
+    const legacy = db.getNote("legacy")!;
+    expect(legacy.attachments).toEqual([]);
+    expect(legacy.content).toBe("正文");
+    db.close();
+    openMetaDb({ path }).close();
+    const raw = new Database(path);
+    const cols = (raw.query("PRAGMA table_info(meta_note)").all() as Array<{ name: string }>).map((c) => c.name);
+    raw.close();
+    expect(cols.filter((c) => c === "attachments")).toHaveLength(1);
+  });
+
+  test("创建带附件 / 更新整清单替换 / 缺省不动 / listAllNotes 含回收站", () => {
+    const db = openMetaDb({ path: dbFile("note-attachments-crud") });
+    const a1 = { path: "/root/h1/note-1-a-设计稿.pdf", name: "设计稿.pdf", bytes: 12 };
+    const a2 = { path: "/root/h1/note-2-b-数据.csv", name: "数据.csv", bytes: 34 };
+    db.createNote({ id: "n-att", projectPath: "/p/x", title: "t", content: "c", attachments: [a1] });
+    expect(db.getNote("n-att")!.attachments).toEqual([a1]);
+    // 只改正文：附件清单不动
+    db.updateNote("n-att", { content: "c2" });
+    expect(db.getNote("n-att")!.attachments).toEqual([a1]);
+    // 整清单替换
+    db.updateNote("n-att", { attachments: [a2] });
+    expect(db.getNote("n-att")!.attachments).toEqual([a2]);
+    // 无附件创建缺省空数组
+    db.createNote({ id: "n-plain", projectPath: "/p/x", title: "t", content: "c" });
+    expect(db.getNote("n-plain")!.attachments).toEqual([]);
+    // listAllNotes 跨项目、含回收站
+    db.createNote({ id: "n-trash", projectPath: "/p/y", title: "t", content: "c", attachments: [a1] });
+    db.softDeleteNote("n-trash");
+    expect(db.listAllNotes().map((n) => n.id).sort()).toEqual(["n-att", "n-plain", "n-trash"]);
+    expect(db.listNotes("/p/y")).toEqual([]);
+    db.close();
+  });
+
+  test("attachments 列损坏容错：非法 JSON → 空数组；条目形状不符逐条丢弃", () => {
+    const path = dbFile("note-attachments-corrupt");
+    const db = openMetaDb({ path });
+    db.createNote({ id: "c1", projectPath: "/p", title: "t", content: "c" });
+    db.createNote({ id: "c2", projectPath: "/p", title: "t", content: "c" });
+    db.close();
+    const raw = new Database(path);
+    raw.run("UPDATE meta_note SET attachments = 'not json' WHERE id = 'c1'");
+    raw.run(
+      "UPDATE meta_note SET attachments = ? WHERE id = 'c2'",
+      [JSON.stringify([{ path: 1, name: "x", bytes: 1 }, { path: "/ok", name: "ok", bytes: 2 }, "junk"])],
+    );
+    raw.close();
+    const again = openMetaDb({ path });
+    expect(again.getNote("c1")!.attachments).toEqual([]);
+    expect(again.getNote("c2")!.attachments).toEqual([{ path: "/ok", name: "ok", bytes: 2 }]);
+    again.close();
+  });
+});

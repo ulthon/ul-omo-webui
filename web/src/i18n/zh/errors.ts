@@ -30,6 +30,7 @@ export const errors = {
   invalidJson: "请求体格式错误",
   invalidRequest: "请求参数无效",
   invalidArchived: "归档过滤参数无效",
+  invalidAttachments: "附件清单无效（路径须为本项目的笔记附件）",
   invalidContent: "内容无效",
   invalidDeleted: "deleted 参数无效",
   invalidEntry: "条目 ID 无效",
@@ -63,6 +64,7 @@ export const errors = {
   pathEscape: "路径越界被拒绝",
   attachmentEscape: "附件路径越界被拒绝",
   attachmentExpired: "附件已过期（48h 清理），请重新上传",
+  attachmentMissing: "附件文件不存在（可能已被清理），请重新上传",
   attachmentNotFound: "附件不存在或已清理",
   attachmentTooLarge: "附件超过大小上限",
   imageAttachmentFailed: "图片转附件失败，请重试或改用文本描述",
@@ -78,6 +80,7 @@ export const errors = {
   // 项目与资源
   noProject: "尚无已知项目",
   notRegistered: "项目未注册",
+  noteAttachmentNotFound: "笔记附件不存在",
   planNotBound: "会话未绑定任何执行中的计划",
   projectNotFound: "项目不存在",
   projectNotRegistered: "项目未注册",
