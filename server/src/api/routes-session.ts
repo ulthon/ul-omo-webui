@@ -19,6 +19,7 @@ import {
   generatedAttachmentName,
   generatedBinaryAttachmentName,
   projectAttachmentsDir,
+  readAttachmentBinaryBody,
   textPasteMaxBytes,
   validateAttachmentName,
 } from "./attachments";
@@ -1221,34 +1222,9 @@ export function createSessionRoutes(deps: ApiDeps & { titleGen?: TitleGenService
       data = body.content;
       name = validateAttachmentName(body.name);
     } else {
-      // 二进制通道：先看 content-length 头预检（超限在缓冲前拒绝，不占内存），
-      // 再流式读取计数（头缺失/撒谎时实际字节数仍是唯一真相）
-      const binaryMaxBytes = fileAttachmentMaxBytes(deps.meta);
-      const binaryMaxMb = Math.round(binaryMaxBytes / 1024 / 1024);
-      const declared = Number(c.req.header("content-length"));
-      if (Number.isFinite(declared) && declared > binaryMaxBytes) {
-        throw new ApiError(413, "attachment_too_large", `附件超过 ${binaryMaxMb}MB 上限（content-length ${declared} 字节）`);
-      }
-      const raw = c.req.raw.body;
-      if (!raw) throw new ApiError(400, "invalid_content", "请求体不能为空");
-      const reader = raw.getReader();
-      const chunks: Uint8Array[] = [];
-      let total = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value) {
-          total += value.byteLength;
-          if (total > binaryMaxBytes) {
-            await reader.cancel().catch(() => {});
-            throw new ApiError(413, "attachment_too_large", `附件超过 ${binaryMaxMb}MB 上限（≥${total} 字节）`);
-          }
-          chunks.push(value);
-        }
-      }
-      if (total === 0) throw new ApiError(400, "invalid_content", "附件内容不能为空");
-      data = Buffer.concat(chunks.map((x) => Buffer.from(x)));
-      bytes = total;
+      // 二进制通道：content-length 预检 + 流式计数（readAttachmentBinaryBody，笔记附件共用）
+      data = await readAttachmentBinaryBody(c, fileAttachmentMaxBytes(deps.meta));
+      bytes = data.byteLength;
       name = validateAttachmentName(c.req.query("name"));
     }
     const root = deps.attachmentsRoot ?? attachmentsRoot();

@@ -11,6 +11,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import type { Context } from "hono";
 import { DATA_DIR } from "../config";
 import { ApiError } from "./http";
 
@@ -57,6 +58,36 @@ export function imageInlineMaxBytes(meta: KvReader): number {
 /** 文本通道单附件上限（字节）：逐调用读 kv */
 export function textPasteMaxBytes(meta: KvReader): number {
   return limitBytes(meta, TEXT_PASTE_MAX_MB_KV, DEFAULT_TEXT_PASTE_MAX_MB);
+}
+
+/** 二进制通道请求体读取（composer 附件与笔记附件共用）：content-length 预检（超限在
+ * 缓冲前拒绝，不占内存）+ 流式计数（头缺失/撒谎时实际字节数仍是唯一真相）；超限 413
+ * attachment_too_large，空载荷 400。 */
+export async function readAttachmentBinaryBody(c: Context, maxBytes: number): Promise<Buffer> {
+  const maxMb = Math.round(maxBytes / 1024 / 1024);
+  const declared = Number(c.req.header("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    throw new ApiError(413, "attachment_too_large", `附件超过 ${maxMb}MB 上限（content-length ${declared} 字节）`);
+  }
+  const raw = c.req.raw.body;
+  if (!raw) throw new ApiError(400, "invalid_content", "请求体不能为空");
+  const reader = raw.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new ApiError(413, "attachment_too_large", `附件超过 ${maxMb}MB 上限（≥${total} 字节）`);
+      }
+      chunks.push(value);
+    }
+  }
+  if (total === 0) throw new ApiError(400, "invalid_content", "附件内容不能为空");
+  return Buffer.concat(chunks.map((x) => Buffer.from(x)));
 }
 /** 临时附件按龄清理阈值：48h（引擎按需读取窗口，过期文件启动时清扫；
  * 清扫后 GET 服务端返回 410 attachment_expired —— 死链语义在 API 面显式化） */
