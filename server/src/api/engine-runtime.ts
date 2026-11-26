@@ -50,7 +50,7 @@ import {
   type EngineUsageStats,
 } from "../adapter/engine-adapter";
 import { SenpiAdapter, encodeCwdToSessionDirName, isPromptWaitTimeoutError, isSessionReopenableError, type SenpiRpcClient } from "../adapter/senpi-adapter";
-import type { EngineManagerEvent, EngineProcessManager } from "../engine/process-manager";
+import { STARTUP_PATIENCE_MS, type EngineManagerEvent, type EngineProcessManager } from "../engine/process-manager";
 import { ApiError } from "./http";
 import { THINKING_LEVEL_VALUES, type PreferredThinkingLevel } from "../conf/config-store";
 import { debugPerfOn } from "../conf/diagnostics-flags";
@@ -745,11 +745,12 @@ interface QueuedStartupPrompt {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
-/** 启动期排队有界等待上限（0addac4 谱系超时族对齐）：排队等待覆盖的链路是
- *  ensureRunning 建进程（senpi-adapter START_TIMEOUT_MS=60s）+ open_session
- *  （OPEN_TIMEOUT_MS=60s）两段，120s = 两段超时族之和（该链路的自然组合上界）；
- *  覆盖 2026-11-06 生产 97 秒冷启事故实测全程（84s 等待 503 + 13s 后 ready）。 */
-export const QUEUED_STARTUP_PROMPT_TIMEOUT_MS = 120_000;
+/** 启动期排队有界等待上限（0addac4 谱系超时族对齐）：排队等待覆盖的是整段启动旅程
+ *  ——ensureRunning 建进程、引擎冷启动初始化（撞引擎内 30s 应答超时时管理器在
+ *  STARTUP_PATIENCE_MS 内同进程原地重发，2026-11-26）+ 开门车道有界等就绪 15s。
+ *  取两者之和：排队消息一定等到引擎启动的最终结论（2026-11-06 生产 97 秒冷启事故
+ *  实测全程在原 120s 内）。 */
+export const QUEUED_STARTUP_PROMPT_TIMEOUT_MS = STARTUP_PATIENCE_MS + 15_000;
 
 /** 单项目运行时（multi-session-parallel T3）：项目内全部会话引擎绑定态挂管 + 每会话
  * 回合表。引擎即会话（T1 键迁移），驾驶操作经 ensureForSession 解析目标会话专属引擎

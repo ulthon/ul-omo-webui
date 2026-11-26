@@ -2,7 +2,7 @@
  * 启动期 prompt 自动补投（engine-ux-visibility 任务 5，2026-11-06 97 秒冷启事故回归）：
  * 1. starting 期 prompt → 200 排队语义（disposition="queued"+queued=true），引擎 RPC 零调用；
  *    ready 事件 → 原样投递恰好一次（会话文件单副本 + text 字节一致双断言）。
- * 2. 有界等待超时（QUEUED_STARTUP_PROMPT_TIMEOUT_MS=120s，START+OPEN 超时族之和）→
+ * 2. 有界等待超时（QUEUED_STARTUP_PROMPT_TIMEOUT_MS=启动耐心预算 150s + 车道等就绪 15s）→
  *    合成 queued_prompt_timeout 事件（code=queued_timeout），消息绝不投递；引擎永久失败
  *    （stale 形态）由此兜底；迟到的 ready 事件命中空表同样零投递。
  * 3. 等待期 abort → 撤回（不走 ensure 链不拉引擎），此后 ready 零投递。

@@ -11,7 +11,8 @@ export type WireEvent = RpcClientEvent | (Record<string, unknown> & { type: stri
 
 /** mock 子进程：可手动 emit wire 事件、crash() 模拟 transport 断开、控制健康检查与 stop 行为。
  * 就绪门禁（docs08 任务 7）：默认以「健康引擎」姿态处理探针 open_session（真实写盘
- * + 规范响应）；可编程切换认领不落盘/垃圾响应/挂死/认领其它路径四种病态。 */
+ * + 规范响应）；可编程切换认领不落盘/垃圾响应/挂死/认领其它路径四种病态，以及
+ * 「引擎未应答」超时（启动耐心回归，前 N 次抛应答超时）。 */
 export class FakeRpcClient implements EngineClientLike {
   static nextPid = 5000
 
@@ -38,6 +39,14 @@ export class FakeRpcClient implements EngineClientLike {
   probeClaimOtherPath = false
   /** 探针 open_session 收到的 sessionPath（断言门禁确实发过探针）。 */
   readonly probeOpened: string[] = []
+  /** 门禁探针：前 N 次 open_session 抛「引擎未应答」超时（senpi rpc 客户端 30s 应答上限的线上形态）。 */
+  probeOpenReplyTimeouts = 0
+  /** 会话绑定 open（非探针路径）：前 N 次抛「引擎未应答」超时。 */
+  boundOpenReplyTimeouts = 0
+  /** 非探针 open_session 收到的 sessionPath（绑定重发计数）。 */
+  readonly boundOpened: string[] = []
+  /** 应答超时的探针路径：宿主迟到处理后才落盘，下一次 open 到达时补写（同一连接按序处理）。 */
+  private readonly lateProbePaths: string[] = []
   /** 引擎侧当前仍打开的探针会话（即焚验证：门禁收尾后应为空）。 */
   readonly probeSessionsOpen: string[] = []
   probeCloseCalls = 0
@@ -87,11 +96,28 @@ export class FakeRpcClient implements EngineClientLike {
     // 门禁探针面：独立于健康检查计数（probeAttempts 语义保持不变）
     if (msg?.type === "open_session") {
       const sessionPath = String(msg.sessionPath ?? "")
-      if (!sessionPath.includes("__probe__")) {
+      const isProbe = sessionPath.includes("__probe__")
+      if (isProbe) this.probeOpened.push(sessionPath)
+      else this.boundOpened.push(sessionPath)
+      // 上一次应答超时的探针此刻才被宿主处理完（同一连接按序处理）：补上它的迟到落盘
+      for (const late of this.lateProbePaths.splice(0)) {
+        writeFileSync(late, `${JSON.stringify({ type: "session", version: 3, id: "probe", cwd: "/probe" })}\n`)
+      }
+      const timeouts = isProbe ? this.probeOpenReplyTimeouts : this.boundOpenReplyTimeouts
+      if (timeouts > 0) {
+        if (isProbe) {
+          this.probeOpenReplyTimeouts -= 1
+          this.probeSessionsOpen.push(sessionPath)
+          this.lateProbePaths.push(sessionPath)
+        } else {
+          this.boundOpenReplyTimeouts -= 1
+        }
+        throw engineReplyTimeoutError("open_session")
+      }
+      if (!isProbe) {
         // 非探针 open（门禁外场景）：按健康引擎规范响应但不落盘语义不变
         return { success: true, data: { sessionId: "rpc-x", state: { sessionId: "d-x", sessionFile: sessionPath } } }
       }
-      this.probeOpened.push(sessionPath)
       this.probeSessionsOpen.push(sessionPath)
       if (this.probeOpenHang) return new Promise(() => {})
       if (this.probeOpenGarbage) {
@@ -125,6 +151,13 @@ export class FakeRpcClient implements EngineClientLike {
   getStderr(): string {
     return ""
   }
+}
+
+/** senpi rpc 客户端等宿主应答超时的错误形态（RpcRequestTimeoutError：code 与报文双特征）。 */
+export function engineReplyTimeoutError(command: string): Error {
+  const err = new Error(`Timeout waiting for response to ${command}. Stderr: OmO Native: model profile 'daily-normal' (Daily · Normal) has no available model`)
+  err.name = "RpcRequestTimeoutError"
+  return Object.assign(err, { code: "rpc_request_timeout" })
 }
 
 /** 内存进程表：map 里存在即存活，signal 后移除。 */

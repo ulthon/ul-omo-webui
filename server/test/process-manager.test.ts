@@ -8,7 +8,7 @@ import { describe, expect, test, vi } from "vitest"
 
 // 负载下 fork pool 启动风暴会冻结 worker 数秒：等待上界 12s，用例超时 30s（上界远小于 runner 超时）
 vi.setConfig({ testTimeout: 30_000 })
-import { rmSync, mkdtempSync, readdirSync, existsSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { EngineProcessManager, isRegistrableProjectPath, parseProbeGateEnv, resolveEnginePaths, type EngineManagerEvent } from "../src/engine/process-manager"
@@ -1246,12 +1246,14 @@ function joinCheck(...parts: string[]): string {
   return parts.join("/")
 }
 
+
 describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7）", () => {
   function makeGateHarness(opts: {
     probeGate?: boolean
     fakeSetup?: (fake: FakeRpcClient, n: number) => void
     maxConsecutiveFailures?: number
     probeWriteTimeoutMs?: number
+    startupPatienceMs?: number
   } = {}): {
     m: EngineProcessManager
     fakes: FakeRpcClient[]
@@ -1275,6 +1277,7 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7）", () => {
       readyProbeMaxAttempts: 10,
       maxConsecutiveFailures: opts.maxConsecutiveFailures ?? 99,
       probeWriteTimeoutMs: opts.probeWriteTimeoutMs ?? 2000,
+      startupPatienceMs: opts.startupPatienceMs,
       stopGraceMs: 60,
       crashPollMs: 20,
       probe,
@@ -1366,6 +1369,7 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7）", () => {
       const snap = await h.m.ensureRunning(SESS_A1, PROJ)
       expect(snap.state).not.toBe("ready")
       expect(snap.lastError).toContain("probe_gate_failed")
+      expect(h.fakes[0].probeOpened).toHaveLength(1) // 不是「引擎未应答」超时：不重发
       void label
     } finally {
       await cleanupGate(h)
@@ -1426,6 +1430,107 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7）", () => {
     } finally {
       await cleanupGate(h)
     }
+  })
+
+  describe("启动耐心：open 撞引擎未应答超时原地重发（2026-11-26）", () => {
+    /** 探针目录下的残留文件（迟到落盘清理断言用）。 */
+    function listSessions(h: { agentRoot: string }): string[] {
+      const sessionsDir = join(h.agentRoot, "sessions")
+      return existsSync(sessionsDir) ? readdirSync(sessionsDir).flatMap((d) => readdirSync(join(sessionsDir, d))) : []
+    }
+
+    test("(e) 探针 open 首次引擎未应答 → 不杀引擎，退避后同进程重发新探针，单次 spawn 到 ready，迟到落盘被清", async () => {
+      const h = makeGateHarness({
+        probeGate: true,
+        startupPatienceMs: 5_000,
+        fakeSetup: (fake) => {
+          fake.probeOpenReplyTimeouts = 1
+        },
+      })
+      try {
+        const snap = await h.m.ensureRunning(SESS_A1, PROJ)
+        expect(snap.state).toBe("ready")
+        expect(h.fakes.length).toBe(1) // 没有判死换代重拉
+        expect(h.fakes[0].stopCount).toBe(0)
+        expect(h.fakes[0].probeOpened).toHaveLength(2) // 同一进程上重发了一次
+        expect(h.fakes[0].probeOpened[1]).not.toBe(h.fakes[0].probeOpened[0]) // 全新探针 id
+        expect(h.events.some((e) => e.type === "process_crashed")).toBe(false)
+        expect(h.fakes[0].probeSessionsOpen).toEqual([]) // 两次探针会话都被关
+        // 首次超时的探针被宿主迟到处理落了盘：门禁收尾后目录零残留
+        expect(listSessions(h)).toEqual([])
+      } finally {
+        await cleanupGate(h)
+      }
+    })
+
+    test("(f) 会话绑定 open 首次引擎未应答 → 原地重发成功，单次 spawn 到 ready", async () => {
+      const h = makeGateHarness({
+        probeGate: true,
+        startupPatienceMs: 5_000,
+        fakeSetup: (fake) => {
+          fake.boundOpenReplyTimeouts = 1
+        },
+      })
+      try {
+        const snap = await h.m.ensureRunning(SESS_A1, PROJ)
+        expect(snap.state).toBe("ready")
+        expect(h.fakes.length).toBe(1)
+        expect(h.fakes[0].boundOpened).toEqual([SESS_A1, SESS_A1])
+        expect(h.events.some((e) => e.type === "process_crashed")).toBe(false)
+      } finally {
+        await cleanupGate(h)
+      }
+    })
+
+    test("(g) 持续未应答到预算用尽 → probe_gate_failed + 判死一次，重发次数有界，后续引擎照常 ready", async () => {
+      const h = makeGateHarness({
+        probeGate: true,
+        startupPatienceMs: 260, // 退避 20→40→80ms：首次之外至多再发 3 次（第 4 次后余量归零）
+        fakeSetup: (fake, n) => {
+          if (n === 0) fake.probeOpenReplyTimeouts = Number.MAX_SAFE_INTEGER
+        },
+      })
+      try {
+        const snap = await h.m.ensureRunning(SESS_A1, PROJ)
+        expect(snap.state).toBe("backoff")
+        expect(snap.lastError).toContain("probe_gate_failed")
+        const sent = h.fakes[0].probeOpened.length
+        expect(sent).toBeGreaterThanOrEqual(2) // 首次超时后确实原地重发过
+        expect(sent).toBeLessThanOrEqual(4) // 预算内不无限重发
+        expect(h.events.filter((e) => e.type === "process_crashed")).toHaveLength(1)
+        await waitFor(() => h.fakes.length === 2 && h.m.getStatus(SESS_A1)?.state === "ready")
+        expect(listSessions(h)).toEqual([])
+      } finally {
+        await cleanupGate(h)
+      }
+    })
+
+    test("(h) 门禁收尾顺带清扫陈旧探针残留（jsonl 与 artifacts 目录），新鲜的与在途的不动", async () => {
+      const h = makeGateHarness({ probeGate: true })
+      try {
+        await h.m.ensureRunning(SESS_A1, PROJ)
+        const sessionsDir = join(h.agentRoot, "sessions")
+        const probeDir = join(sessionsDir, readdirSync(sessionsDir)[0])
+        // 历次启动留下的残留：文件与 artifacts 目录各一，修改时间在 11 分钟前
+        const staleFile = join(probeDir, "__probe__stale.jsonl")
+        const staleDir = join(probeDir, "__probe__stale-artifacts")
+        const freshFile = join(probeDir, "__probe__fresh.jsonl")
+        writeFileSync(staleFile, "{}\n")
+        mkdirSync(staleDir)
+        writeFileSync(freshFile, "{}\n")
+        const elevenMinutesAgo = new Date(Date.now() - 11 * 60_000)
+        utimesSync(staleFile, elevenMinutesAgo, elevenMinutesAgo)
+        utimesSync(staleDir, elevenMinutesAgo, elevenMinutesAgo)
+        await h.m.stop(SESS_A1)
+        const snap = await h.m.ensureRunning(SESS_A1, PROJ) // 再次冷启动，门禁收尾时清扫
+        expect(snap.state).toBe("ready")
+        expect(existsSync(staleFile)).toBe(false)
+        expect(existsSync(staleDir)).toBe(false)
+        expect(existsSync(freshFile)).toBe(true)
+      } finally {
+        await cleanupGate(h)
+      }
+    })
   })
 })
 
