@@ -144,6 +144,24 @@ export interface EngineManagerOptions {
   startupPatienceMs?: number
 }
 
+/** 启动分段耗时（2026-11-26 排查增强）：doStart 四段各自的墙钟耗时与原地重发次数，
+ *  就绪/失败日志的数据源。冷启动慢在哪一段（握手/协议/门禁/绑定）由此直接可见。 */
+export interface EngineStartupPhases {
+  /** spawn + launcher 握手（client.start） */
+  handshakeMs: number
+  /** get_protocol_info 轮询到协议就绪 */
+  protocolMs: number
+  /** 就绪试写门禁（含引擎未应答时的原地重发等待）；门禁关时为 0 */
+  probeMs: number
+  /** 会话绑定 open（含原地重发等待） */
+  bindMs: number
+  /** 本次启动内的原地重发次数（两步合计） */
+  retries: number
+}
+
+/** 启动阶段名：失败日志的 step 字段，也是分段计时的游标。 */
+type StartupStep = "handshake" | "protocol" | "probe_gate" | "session_bind" | "ready"
+
 export interface EngineStatusSnapshot {
   projectPath: string
   /** 引擎键：本引擎绑定的会话文件路径（multi-session-parallel T1） */
@@ -300,6 +318,10 @@ interface ProjectEngine {
   /** 本次启动内已发出过的探针文件路径：应答超时那次的 open 宿主仍会处理完并落盘，
    *  门禁收尾时统一补删（见 purgeStaleProbePaths）。 */
   staleProbePaths: string[]
+  /** 最近一次启动的分段耗时与重发次数（就绪/失败日志的数据源）。 */
+  startupPhases: EngineStartupPhases
+  /** 监督轮询缓存的最近一次宿主进程常驻内存（kB）；未采样过为 undefined。 */
+  lastRssKb: number | undefined
 }
 
 /**
@@ -547,9 +569,10 @@ export class EngineProcessManager {
       case "state_changed":
         log.info("engine", "state", { proj: event.projectPath, sess: event.sessionPath, from: event.from, to: event.to })
         break
-      case "process_crashed":
+      case "process_crashed": {
         // P1a（2026-11-05）：死因入日志——此前 pid 轮询只能记“消失”，
         // code/signal 需跨机取证才能定性（2026-11-05 排障实锤）
+        // 崩溃前最近一次采样的常驻内存（MB）：进程已退出时读不到现值，靠监督轮询的缓存
         log.warn("engine", "crash", {
           proj: event.projectPath,
           sess: event.sessionPath,
@@ -558,14 +581,23 @@ export class EngineProcessManager {
           code: event.exit?.code ?? "-",
           signal: event.exit?.signal ?? "-",
           uptimeMs: event.exit?.uptimeMs ?? "-",
+          rssMB: this.rssMbOf(this.engines.get(event.sessionPath)),
         })
         break
+      }
       case "engine_unavailable":
         log.error("engine", "unavailable", { proj: event.projectPath, sess: event.sessionPath, reason: event.reason })
         break
-      case "engine_reclaimed":
-        log.info("engine", "reclaimed", { proj: event.projectPath, sess: event.sessionPath, reason: event.reason })
+      case "engine_reclaimed": {
+        // 回收发生在停进程之前：现采一次，读不到回落监督轮询的缓存
+        log.info("engine", "reclaimed", {
+          proj: event.projectPath,
+          sess: event.sessionPath,
+          reason: event.reason,
+          rssMB: this.rssMbOf(this.engines.get(event.sessionPath)),
+        })
         break
+      }
       case "engine_event":
         break
     }
@@ -684,6 +716,8 @@ export class EngineProcessManager {
       unsubExit: null,
       lastExit: null,
       staleProbePaths: [],
+      startupPhases: { handshakeMs: 0, protocolMs: 0, probeMs: 0, bindMs: 0, retries: 0 },
+      lastRssKb: undefined,
     }
     this.engines.set(sessionPath, engine)
     return engine
@@ -750,6 +784,21 @@ export class EngineProcessManager {
   private async doStart(engine: ProjectEngine): Promise<void> {
     this.clearTimers(engine)
     this.transition(engine, "starting")
+    // 分段计时（2026-11-26 排查增强）：每段耗时与失败发生的阶段进就绪/失败日志；每次启动从零起，不残留上一次的数值
+    const phases: EngineStartupPhases = { handshakeMs: 0, protocolMs: 0, probeMs: 0, bindMs: 0, retries: 0 }
+    engine.startupPhases = phases
+    let step: StartupStep = "handshake"
+    let mark = this.now()
+    const enter = (next: StartupStep): void => {
+      // 把当前段的耗时落账再切段；ready 段不计时（绑定已结算），重复进入不覆盖
+      const ms = this.now() - mark
+      if (step === "handshake") phases.handshakeMs = ms
+      else if (step === "protocol") phases.protocolMs = ms
+      else if (step === "probe_gate") phases.probeMs = ms
+      else if (step === "session_bind") phases.bindMs = ms
+      step = next
+      mark = this.now()
+    }
     try {
       const client = this.clientFactory(this.buildSpawnOptions(engine))
       engine.client = client
@@ -757,6 +806,7 @@ export class EngineProcessManager {
       engine.unsubEvent = client.onEvent((event) => this.trackWireEvent(engine, event))
       // spawn + launcher 握手约 2-5s（verification/01）
       await client.start()
+      enter("protocol")
       engine.pid = extractPid(client)
       // P1a：exit 事件先于轮询拿到死因（轮询保留为句柄缺失时的兜底）；
       // lastExit 随换代清零，防陈旧死因携带到下个周期
@@ -786,6 +836,7 @@ export class EngineProcessManager {
           `健康检查失败：get_protocol_info 轮询 ${this.opts.readyProbeMaxAttempts} 次未就绪${engine.pid ? `，stderr: ${client.getStderr().slice(-200)}` : ""}`,
         )
       }
+      enter("probe_gate")
       // 就绪试写门禁（docs08-2026-10-23-24-batch 任务 7，顺序邁守计划书约定：
       // 健康检查→落盘回传→cwd 校验→试写门禁最后上）：握手通过后、标 ready/承接
       // 流量前，用一次性探针会话验证引擎写路径真实落盘（t1 根因：引擎口头认领
@@ -795,11 +846,12 @@ export class EngineProcessManager {
       // 例外（2026-11-26）：探针 open 撞「引擎未应答」超时不算门禁结论——冷启动初始化期
       // 宿主不应答，判死重拉只会把已完成的初始化丢掉重来；耐心预算内同进程重发新探针。
       if (this.probeGateEnabled) {
-        const gateOk = await this.withStartupPatience(engine, "probe_gate", (budgetMs) =>
+        const gate = await this.withStartupPatience(engine, "probe_gate", (budgetMs) =>
           this.runProbeWriteGate(engine, client, budgetMs),
         )
+        phases.retries += gate.retries
         this.purgeStaleProbePaths(engine)
-        if (!gateOk) {
+        if (!gate.ok) {
           this.emit({
             type: "process_crashed",
             projectPath: engine.projectPath,
@@ -816,8 +868,9 @@ export class EngineProcessManager {
       // 本引擎键定的会话——每引擎只驾驶自己会话（D14）。失败抛错走下方既有 catch
       // （退避→连续失败达上限 unavailable），引擎换代重拉时随 doStart 重新 open；
       // 「引擎未应答」超时同样先在耐心预算内原地重发。
+      enter("session_bind")
       let bindError: unknown
-      const bound = await this.withStartupPatience(engine, "session_bind", async (budgetMs) => {
+      const bind = await this.withStartupPatience(engine, "session_bind", async (budgetMs) => {
         try {
           await this.openBoundSession(engine, client, budgetMs)
           return "ok" as const
@@ -826,7 +879,9 @@ export class EngineProcessManager {
           return isEngineReplyTimeout(err) ? ("reply_timeout" as const) : ("failed" as const)
         }
       })
-      if (!bound) {
+      phases.retries += bind.retries
+      enter("ready")
+      if (!bind.ok) {
         throw bindError instanceof Error
           ? bindError
           : new Error(`[session_bind_failed] 会话绑定 open 失败（${engine.sessionPath}）`)
@@ -840,11 +895,32 @@ export class EngineProcessManager {
         engine.lastStartupMs = Math.max(this.now() - engine.startingAt, 0)
       }
       this.transition(engine, "ready")
+      // 就绪摘要（2026-11-26 排查增强）：总耗时 + 四段分段 + 重发次数 + 常驻内存
+      log.info("engine", "ready", {
+        proj: engine.projectPath,
+        sess: engine.sessionPath,
+        pid: engine.pid,
+        startupMs: engine.lastStartupMs,
+        ...phases,
+        rssMB: this.rssMbOf(engine),
+      })
       this.startSupervisor(engine)
       this.fireWarmup(engine)
       this.rescheduleIdleCheck(engine)
     } catch (err) {
       engine.lastError = err instanceof Error ? err.message : String(err)
+      // 失败摘要要在进程丢弃前记：阶段、各段耗时（含失败所在段的已耗时）、当时的常驻内存
+      enter(step)
+      log.warn("engine", "start_failed", {
+        proj: engine.projectPath,
+        sess: engine.sessionPath,
+        pid: engine.pid,
+        step,
+        startupMs: engine.startingAt === undefined ? undefined : Math.max(this.now() - engine.startingAt, 0),
+        ...phases,
+        rssMB: this.rssMbOf(engine),
+        err: engine.lastError.slice(0, 300),
+      })
       await this.discardClient(engine)
       this.purgeStaleProbePaths(engine)
       this.scheduleRestart(engine)
@@ -1001,10 +1077,12 @@ export class EngineProcessManager {
     engine: ProjectEngine,
     step: "probe_gate" | "session_bind",
     run: (budgetMs: number) => Promise<"ok" | "reply_timeout" | "failed">,
-  ): Promise<boolean> {
+  ): Promise<{ ok: boolean; retries: number }> {
     const deadline = (engine.startingAt ?? this.now()) + this.opts.startupPatienceMs
     for (let attempt = 1; ; attempt++) {
-      if (engine.pid !== undefined && !this.probe.alive(engine.pid)) return false
+      // retries = 已原地重发的次数（attempt 从 1 起）
+      const done = (ok: boolean): { ok: boolean; retries: number } => ({ ok, retries: attempt - 1 })
+      if (engine.pid !== undefined && !this.probe.alive(engine.pid)) return done(false)
       const remainMs = deadline - this.now()
       if (attempt > 1 && remainMs <= 0) {
         log.warn("engine", "startup_exhausted", {
@@ -1014,10 +1092,10 @@ export class EngineProcessManager {
           attempts: attempt - 1,
           patienceMs: this.opts.startupPatienceMs,
         })
-        return false
+        return done(false)
       }
       const outcome = await run(remainMs)
-      if (outcome !== "reply_timeout") return outcome === "ok"
+      if (outcome !== "reply_timeout") return done(outcome === "ok")
       const waitMs = Math.min(this.opts.backoffBaseMs * 2 ** (attempt - 1), 5_000, remainMs)
       log.warn("engine", "startup_wait", {
         proj: engine.projectPath,
@@ -1064,6 +1142,22 @@ export class EngineProcessManager {
         // 尽力清理
       }
     }
+  }
+
+  /** 采样引擎宿主常驻内存（/proc/<pid>/status VmRSS，kB）：进程在则刷新缓存，读不到
+   * （已退出/探针不支持）保留监督轮询的最近一次。 */
+  private sampleRss(engine: ProjectEngine): number | undefined {
+    if (engine.pid !== undefined && this.probe.rssKb) {
+      const kb = this.probe.rssKb(engine.pid)
+      if (kb !== undefined) engine.lastRssKb = kb
+    }
+    return engine.lastRssKb
+  }
+
+  /** 日志用的常驻内存（MB）；没有采样值为 "-"。engine 缺省（键已注销）同为 "-"。 */
+  private rssMbOf(engine: ProjectEngine | undefined): number | "-" {
+    const kb = engine ? this.sampleRss(engine) : undefined
+    return kb === undefined ? "-" : Math.round(kb / 1024)
   }
 
   /** 有界健康 ping：协议层复用 protocolPing（get_protocol_info），超时臂走
@@ -1183,6 +1277,7 @@ export class EngineProcessManager {
     this.stopSupervisor(engine)
     engine.supervisorTimer = setInterval(() => {
       if (engine.state !== "ready" || engine.pid === undefined) return
+      this.sampleRss(engine) // 崩溃/回收日志的内存取值来源（进程在时每轮刷新）
       if (!this.probe.alive(engine.pid)) {
         engine.lastError = `引擎子进程消失（pid=${engine.pid}，监督轮询检测）`
         void this.handleCrash(engine)

@@ -14,6 +14,7 @@ import { join } from "node:path"
 import { EngineProcessManager, isRegistrableProjectPath, parseProbeGateEnv, resolveEnginePaths, type EngineManagerEvent } from "../src/engine/process-manager"
 import { PidRegistry } from "../src/engine/pid-registry"
 import { RPC_CLIENT_CAPABILITIES_ENV } from "../src/engine/rpc-capabilities"
+import { log } from "../src/obs/logger"
 import { FakeRpcClient, MemProbe } from "./mocks"
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -1246,6 +1247,196 @@ function joinCheck(...parts: string[]): string {
   return parts.join("/")
 }
 
+describe("启动日志（2026-11-26 排查增强：分段耗时与内存占用）", () => {
+  interface LogHarness {
+    m: EngineProcessManager
+    fakes: FakeRpcClient[]
+    probe: MemProbe
+    agentRoot: string
+    registryPath: string
+  }
+  /** 独立夹具：假时钟可注入（now），每个 fake 进程的常驻内存固定 2_000_000kB（≈ 1953MB）。 */
+  function makeLogHarness(opts: {
+    now?: () => number
+    idleTimeoutMs?: number
+    onFake?: (fake: FakeRpcClient, probe: MemProbe, n: number) => void
+  } = {}): LogHarness {
+    const fakes: FakeRpcClient[] = []
+    const probe = new MemProbe()
+    const agentRoot = mkdtempSync(join(tmpdir(), "startup-log-"))
+    const registryPath = `/tmp/opencode/w2-pm-test/registry-${Math.random().toString(36).slice(2)}.json`
+    const m = new EngineProcessManager({
+      registryPath,
+      agentDir: agentRoot,
+      probeGate: true,
+      now: opts.now,
+      idleTimeoutMs: opts.idleTimeoutMs ?? 3 * 24 * 60 * 60 * 1000,
+      activityWindowMs: 0,
+      backoffBaseMs: 20,
+      backoffMaxMs: 100,
+      readyProbeIntervalMs: 5,
+      readyProbeMaxAttempts: 10,
+      probeWriteTimeoutMs: 2000,
+      stopGraceMs: 60,
+      crashPollMs: 20,
+      probe,
+      clientFactory: (o) => {
+        const fake = new FakeRpcClient(o)
+        probe.rssKbByPid.set(fake.pid, 2_000_000)
+        opts.onFake?.(fake, probe, fakes.length)
+        fakes.push(fake)
+        return wireProbe(fake, probe)
+      },
+    })
+    return { m, fakes, probe, agentRoot, registryPath }
+  }
+  async function cleanupLog(h: LogHarness): Promise<void> {
+    await h.m.stopAll().catch(() => {})
+    rmSync(h.registryPath, { force: true })
+    rmSync(h.agentRoot, { recursive: true, force: true })
+  }
+  type Fields = Record<string, unknown> | undefined
+  /** 取本会话某事件的日志字段（没有则为 undefined）。 */
+  const lineOf = (spy: { mock: { calls: Array<Array<unknown>> } }, ev: string, sess: string): Fields =>
+    spy.mock.calls.find((c) => c[0] === "engine" && c[1] === ev && (c[2] as Fields)?.sess === sess)?.[2] as Fields
+
+  test("(i) 就绪日志：总耗时、四段分段、重发次数、常驻内存，各段数值与假时钟推进一致", async () => {
+    let clock = 1_000_000
+    const infoSpy = vi.spyOn(log, "info")
+    const warnSpy = vi.spyOn(log, "warn")
+    const h = makeLogHarness({
+      now: () => clock,
+      onFake: (fake, probe) => {
+        // 假时钟下人为拉长三段：握手 1.8s、协议 1.2s、探针 24s；绑定不占时
+        probe.sleep = () => new Promise((r) => setTimeout(r, 1))
+        const origStart = fake.start.bind(fake)
+        fake.start = async () => {
+          clock += 1_800
+          await origStart()
+        }
+        const origSend = fake.send.bind(fake)
+        let pinged = false
+        let probed = false
+        fake.send = async (message) => {
+          const msg = message as { type?: string; sessionPath?: string }
+          if (msg.type !== "open_session" && msg.type !== "close_session" && !pinged) {
+            pinged = true
+            clock += 1_200
+          }
+          if (msg.type === "open_session" && String(msg.sessionPath).includes("__probe__") && !probed) {
+            probed = true
+            clock += 24_000
+          }
+          return origSend(message)
+        }
+      },
+    })
+    try {
+      const snap = await h.m.ensureRunning(SESS_A1, PROJ)
+      expect(snap.state).toBe("ready")
+      expect(lineOf(infoSpy, "ready", SESS_A1)).toMatchObject({
+        pid: h.fakes[0].pid,
+        startupMs: 27_000,
+        handshakeMs: 1_800,
+        protocolMs: 1_200,
+        probeMs: 24_000,
+        bindMs: 0,
+        retries: 0,
+        rssMB: 1953,
+      })
+      expect(lineOf(warnSpy, "start_failed", SESS_A1)).toBeUndefined()
+    } finally {
+      await cleanupLog(h)
+      infoSpy.mockRestore()
+      warnSpy.mockRestore()
+    }
+  })
+
+  test("(ii) 探针首次未应答原地重发 → 就绪日志 retries=1", async () => {
+    const infoSpy = vi.spyOn(log, "info")
+    const h = makeLogHarness({ onFake: (fake) => {
+      fake.probeOpenReplyTimeouts = 1
+    } })
+    try {
+      await h.m.ensureRunning(SESS_A1, PROJ)
+      expect(h.fakes[0].probeOpened).toHaveLength(2)
+      expect(lineOf(infoSpy, "ready", SESS_A1)).toMatchObject({ retries: 1 })
+    } finally {
+      await cleanupLog(h)
+      infoSpy.mockRestore()
+    }
+  })
+
+  test("(iii) 启动失败日志：记下失败发生在哪一段、此前各段耗时与当时内存", async () => {
+    const warnSpy = vi.spyOn(log, "warn")
+    const h = makeLogHarness({ onFake: (fake, _probe, n) => {
+      if (n === 0) fake.probeClaimOnly = true // 首个引擎口头认领不落盘：门禁失败
+    } })
+    try {
+      const snap = await h.m.ensureRunning(SESS_A1, PROJ)
+      expect(snap.state).toBe("backoff")
+      const f = lineOf(warnSpy, "start_failed", SESS_A1)
+      expect(f).toMatchObject({ pid: h.fakes[0].pid, step: "probe_gate", retries: 0, rssMB: 1953 })
+      expect(String(f?.err)).toContain("probe_gate_failed")
+      for (const k of ["startupMs", "handshakeMs", "protocolMs", "probeMs", "bindMs"]) {
+        expect(typeof f?.[k]).toBe("number")
+      }
+      expect(f?.probeMs as number).toBeGreaterThanOrEqual(2000) // 落盘等待等满了门禁窗
+    } finally {
+      await cleanupLog(h)
+      warnSpy.mockRestore()
+    }
+  })
+
+  test("(v) 握手阶段就失败：失败日志 step=handshake，后三段为 0（不残留上一次启动的数值）", async () => {
+    const warnSpy = vi.spyOn(log, "warn")
+    const h = makeLogHarness({ onFake: (fake, _probe, n) => {
+      if (n === 1) fake.start = async () => {
+        throw new Error("spawn failed")
+      }
+    } })
+    try {
+      await h.m.ensureRunning(SESS_A1, PROJ) // 第一个引擎正常就绪（分段有值）
+      expect(h.fakes.length).toBe(1)
+      h.fakes[0].crash()
+      // 第二个引擎握手即失败 → backoff → 第三个引擎正常就绪
+      await waitFor(() => h.fakes.length === 3 && h.m.getStatus(SESS_A1)?.state === "ready")
+      const failed = warnSpy.mock.calls.filter((c) => c[0] === "engine" && c[1] === "start_failed")
+      expect(failed).toHaveLength(1)
+      // 握手段的耗时是失败前的实际耗时（数字）；后三段还没走到，必须是 0
+      expect(failed[0][2]).toMatchObject({ step: "handshake", protocolMs: 0, probeMs: 0, bindMs: 0, retries: 0 })
+      expect(typeof (failed[0][2] as Fields)?.handshakeMs).toBe("number")
+      expect(String((failed[0][2] as Fields)?.err)).toContain("spawn failed")
+    } finally {
+      await cleanupLog(h)
+      warnSpy.mockRestore()
+    }
+  })
+
+  test("(iv) 崩溃与回收日志带常驻内存", async () => {
+    const infoSpy = vi.spyOn(log, "info")
+    const warnSpy = vi.spyOn(log, "warn")
+    const h = makeLogHarness()
+    try {
+      await h.m.ensureRunning(SESS_A1, PROJ)
+      h.fakes[0].crash()
+      // 进程已消失：取就绪/监督轮询缓存的最近一次采样
+      expect(lineOf(warnSpy, "crash", SESS_A1)).toMatchObject({ pid: h.fakes[0].pid, rssMB: 1953 })
+    } finally {
+      await cleanupLog(h)
+    }
+    const h2 = makeLogHarness({ idleTimeoutMs: 60 })
+    try {
+      await h2.m.ensureRunning(SESS_A1, PROJ)
+      await waitFor(() => h2.m.getStatus(SESS_A1)?.state === "stopped")
+      expect(lineOf(infoSpy, "reclaimed", SESS_A1)).toMatchObject({ reason: "idle_timeout", rssMB: 1953 })
+    } finally {
+      await cleanupLog(h2)
+      infoSpy.mockRestore()
+      warnSpy.mockRestore()
+    }
+  })
+})
 
 describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7）", () => {
   function makeGateHarness(opts: {

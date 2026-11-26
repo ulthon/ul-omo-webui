@@ -30,6 +30,8 @@ export interface ProcProbe {
   listPids(): number[]
   signal(pid: number, sig: NodeJS.Signals): void
   sleep(ms: number): Promise<void>
+  /** /proc/<pid>/status 的 VmRSS（kB）：引擎宿主常驻内存采样；不可读或平台不支持返回 undefined。 */
+  rssKb?(pid: number): number | undefined
 }
 
 export const linuxProcProbe: ProcProbe = {
@@ -69,6 +71,14 @@ export const linuxProcProbe: ProcProbe = {
   },
   signal(pid, sig) {
     process.kill(pid, sig)
+  },
+  rssKb(pid) {
+    try {
+      const m = /^VmRSS:\s+(\d+) kB$/m.exec(readFileSync(`/proc/${pid}/status`, "utf8"))
+      return m ? Number(m[1]) : undefined
+    } catch {
+      return undefined
+    }
   },
   sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms))

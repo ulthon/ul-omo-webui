@@ -164,6 +164,8 @@ export function engineReplyTimeoutError(command: string): Error {
 export class MemProbe implements ProcProbe {
   readonly procs = new Map<number, { cwd?: string; argv?: string[]; zombie?: boolean }>()
   readonly signals: Array<{ pid: number; sig: NodeJS.Signals }> = []
+  /** 可配置的进程常驻内存（kB），rssKb 的取值来源（启动日志回归）。 */
+  readonly rssKbByPid = new Map<number, number>()
 
   add(pid: number, info: { cwd?: string; argv?: string[] } = {}): void {
     this.procs.set(pid, info)
@@ -189,6 +191,10 @@ export class MemProbe implements ProcProbe {
   signal(pid: number, sig: NodeJS.Signals): void {
     this.signals.push({ pid, sig })
     this.procs.delete(pid)
+  }
+
+  rssKb(pid: number): number | undefined {
+    return this.rssKbByPid.get(pid)
   }
 
   sleep(ms: number): Promise<void> {
