@@ -123,7 +123,8 @@ export interface EngineGateway {
    * unavailable/stopping——事故真实入口：prompt 自身 ensure 拉起引擎）同样接住并
    * 复用 openLane/ensureRunning 链 kick open（冷态同步 503 对可 open 的良构
    * prompt 不可达）；等待期可 abort 撤回，超时（QUEUED_STARTUP_PROMPT_TIMEOUT_MS）
-   * 合成 queued_prompt_timeout 事件且消息绝不投递（迟到的 ready 命中空表自然空转）。
+   * 合成 queued_prompt_timeout 事件，引擎转不可用/停止则立即合成 queued_prompt_failed，
+   * 两者均带消息原文且消息绝不投递（迟到的 ready 命中空表自然空转）。
    */
   prompt(
     sessionId: string,
@@ -745,11 +746,11 @@ interface QueuedStartupPrompt {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
-/** 启动期排队有界等待上限（0addac4 谱系超时族对齐）：排队等待覆盖的是整段启动旅程
- *  ——ensureRunning 建进程、引擎冷启动初始化（撞引擎内 30s 应答超时时管理器在
- *  STARTUP_PATIENCE_MS 内同进程原地重发，2026-11-26）+ 开门车道有界等就绪 15s。
- *  取两者之和：排队消息一定等到引擎启动的最终结论（2026-11-06 生产 97 秒冷启事故
- *  实测全程在原 120s 内）。 */
+/** 启动期排队等待上限：排队等待覆盖的是整段启动旅程——ensureRunning 建进程、引擎冷
+ *  启动初始化（撞引擎内 30s 应答超时时管理器按进展同进程原地重发，2026-11-27）+
+ *  开门车道有界等就绪 15s。启动的兜底上限是 STARTUP_PATIENCE_MS（10 分钟，只兜「一直在
+ *  干活却永远起不来」；真卡死由管理器按无进展判失败，连续两次转不可用，届时排队消息
+ *  立即转失败通知），排队上限取它加车道等待：正常慢启动不会在这里超时。 */
 export const QUEUED_STARTUP_PROMPT_TIMEOUT_MS = STARTUP_PATIENCE_MS + 15_000;
 
 /** 单项目运行时（multi-session-parallel T3）：项目内全部会话引擎绑定态挂管 + 每会话
@@ -1776,22 +1777,40 @@ class ProjectRuntime {
    *  条目若仍在（未被 ready 投递/撤回/超时取走）→ 立即合成 queued_prompt_failed
    *  （宁让用户立刻重试，不白挂 120s；不确定送达依旧绝不投递，byte-once 不变）。 */
   private kickColdOpen(sessionPath: string, durableHint: string): void {
-    void this.openLaneResolved(sessionPath, { durableHint })
+    void (async () => {
+      // 用户主动发消息 = 显式重试（2026-11-27）：unavailable 不自动重启是为防死循环，不拦
+      // 用户动作——否则一次卡死后每次发送都立即失败，只能重启服务才能恢复
+      if (this.manager.getStatus(sessionPath)?.state === "unavailable") {
+        await this.manager.recover(sessionPath);
+      }
+      await this.openLaneResolved(sessionPath, { durableHint });
+    })()
       .then(() => undefined)
       .catch((err: unknown) => {
         const entry = this.dequeueStartupPrompt(sessionPath);
         if (!entry) return;
+        const reason = err instanceof Error ? err.message : String(err);
         log.warn("gw", "queued_prompt.open_kick_failed", {
           session: entry.sessionId.slice(0, 8),
           proj: projHash8(this.projectPath),
-          reason: err instanceof Error ? err.message : String(err),
+          reason,
           rid: currentRid(),
         });
+        // 给用户看的原因（2026-11-27）：ensureRunning 的不可用拒绝文案是面向开发者的
+        // （“需调用 recover() 显式重试”），换成引擎最后一次启动失败的原因
+        const lastError = this.manager.getStatus(sessionPath)?.lastError;
+        const userReason = /引擎不可用/.test(reason)
+          ? `引擎启动失败，已停止自动重试：${lastError ?? "原因未知"}`
+          : /未就绪/.test(reason) && lastError
+            ? `引擎未能在限定时间内就绪：${lastError}`
+            : reason;
         this.opts.publishSyntheticEvent?.(this.projectPath, {
           type: "queued_prompt_failed",
           synthetic: true,
           sessionId: entry.sessionId,
           code: err instanceof ApiError || err instanceof EngineAdapterError ? err.code : "internal",
+          reason: userReason,
+          text: entry.input.text,
         });
       });
   }
@@ -1816,8 +1835,23 @@ class ProjectRuntime {
   private attachManagerListener(): void {
     if (this.offManagerEvent) return;
     const listener = (event: EngineManagerEvent): void => {
-      if (event.type !== "state_changed" || event.to !== "ready") return;
-      this.dequeueAndFlushStartupPrompt(event.sessionPath);
+      if (event.type !== "state_changed") return;
+      if (event.to === "ready") {
+        this.dequeueAndFlushStartupPrompt(event.sessionPath);
+        return;
+      }
+      // 启动旅程以不可用/停止收场（2026-11-27）：排队消息等不到就绪，立即转失败通知，
+      // 不再干等超时——此前连续失败转 unavailable 后占位要挂到超时才消。停止时若有开门
+      // 车道在途（冷态 prompt 自带的 kick）则车道会重新拉起引擎，不算终态。
+      if (event.to === "unavailable") {
+        this.failQueuedStartupPrompt(
+          event.sessionPath,
+          "engine_unavailable",
+          `引擎启动失败，已停止自动重试：${this.manager.getStatus(event.sessionPath)?.lastError ?? "原因未知"}`,
+        );
+      } else if (event.to === "stopped" && !this.openLanes.has(event.sessionPath)) {
+        this.failQueuedStartupPrompt(event.sessionPath, "engine_stopped", "引擎已被停止，消息未发出");
+      }
     };
     this.offManagerEvent = this.manager.onEvent(listener);
   }
@@ -1872,10 +1906,11 @@ class ProjectRuntime {
         });
       },
       (err: unknown) => {
+        const reason = err instanceof Error ? err.message : String(err);
         log.warn("gw", "queued_prompt.flush_failed", {
           session: entry.sessionId.slice(0, 8),
           proj: projHash8(this.projectPath),
-          reason: err instanceof Error ? err.message : String(err),
+          reason,
           rid: currentRid(),
         });
         this.opts.publishSyntheticEvent?.(this.projectPath, {
@@ -1883,9 +1918,37 @@ class ProjectRuntime {
           synthetic: true,
           sessionId: entry.sessionId,
           code: err instanceof ApiError || err instanceof EngineAdapterError ? err.code : "internal",
+          reason,
+          text: entry.input.text,
         });
       },
     );
+  }
+
+  /** 终态失败路径（2026-11-27）：引擎转不可用/停止时清条目 + 合成 queued_prompt_failed
+   *  （带原文 text 与原因 reason，前端据此撤掉待发占位、原文退回输入框并提示可重试），
+   *  消息绝不投递（byte-once 不变）。 */
+  private failQueuedStartupPrompt(sessionPath: string, code: string, reason: string): void {
+    const entry = this.dequeueStartupPrompt(sessionPath);
+    if (!entry) return;
+    const waitedMs = Date.now() - entry.queuedAt;
+    log.warn("gw", "queued_prompt.failed", {
+      session: entry.sessionId.slice(0, 8),
+      proj: projHash8(this.projectPath),
+      code,
+      reason,
+      ms: waitedMs,
+      rid: currentRid(),
+    });
+    this.opts.publishSyntheticEvent?.(this.projectPath, {
+      type: "queued_prompt_failed",
+      synthetic: true,
+      sessionId: entry.sessionId,
+      code,
+      reason,
+      text: entry.input.text,
+      waitedMs,
+    });
   }
 
   /** 超时路径：清条目 + 合成 queued_prompt_timeout 事件（前端常驻错误卡源，
@@ -1906,6 +1969,8 @@ class ProjectRuntime {
       synthetic: true,
       sessionId: entry.sessionId,
       code: "queued_timeout",
+      reason: `等待引擎启动超时（${Math.round(waitedMs / 1000)} 秒），消息未发出`,
+      text: entry.input.text,
       waitedMs,
     });
   }

@@ -2,9 +2,11 @@
  * 启动期 prompt 自动补投（engine-ux-visibility 任务 5，2026-11-06 97 秒冷启事故回归）：
  * 1. starting 期 prompt → 200 排队语义（disposition="queued"+queued=true），引擎 RPC 零调用；
  *    ready 事件 → 原样投递恰好一次（会话文件单副本 + text 字节一致双断言）。
- * 2. 有界等待超时（QUEUED_STARTUP_PROMPT_TIMEOUT_MS=启动耐心预算 150s + 车道等就绪 15s）→
- *    合成 queued_prompt_timeout 事件（code=queued_timeout），消息绝不投递；引擎永久失败
- *    （stale 形态）由此兜底；迟到的 ready 事件命中空表同样零投递。
+ * 2. 有界等待超时（QUEUED_STARTUP_PROMPT_TIMEOUT_MS=启动兜底上限 10 分钟 + 车道等就绪 15s）→
+ *    合成 queued_prompt_timeout 事件（code=queued_timeout，带原文与原因），消息绝不投递；
+ *    迟到的 ready 事件命中空表同样零投递。正常慢启动不会走到这里：真卡死由管理器按无进展
+ *    判失败、连续两次转不可用，引擎转不可用/停止（无车道在途）时排队消息立即合成
+ *    queued_prompt_failed（2026-11-27），不等超时。
  * 3. 等待期 abort → 撤回（不走 ensure 链不拉引擎），此后 ready 零投递。
  * 4. 排队中第二个 prompt → 409 already_processing（不排两个）。
  * 5. backoff 期 prompt → 同样排队。
@@ -141,6 +143,16 @@ class FakeManager {
   ensureRunningCalls = 0
   /** 冷态不可 open 形态（真实 unavailable：连续失败达上限需 recover，ensureRunning 抛错） */
   ensureRunningWillFail = false
+  /** 快照携带的最近一次失败原因（真实管理器 lastError；转不可用时的失败通知取值） */
+  lastError: string | undefined
+  /** 显式恢复调用计数（真实管理器 recover：清零连败计数并立即重试启动） */
+  recoverCalls = 0
+  /** 显式恢复：切回启动旅程（车道随后等 ready 事件） */
+  recover = async (): Promise<void> => {
+    this.recoverCalls += 1
+    this.ensureRunningWillFail = false
+    this.state = "starting"
+  }
   private readonly listeners = new Set<(e: unknown) => void>()
   constructor(private readonly rpc: FakeQueueRpc) {}
   ensureRunning = async (): Promise<void> => {
@@ -150,8 +162,9 @@ class FakeManager {
     }
   }
   getClient = (): unknown => this.rpc
-  getStatus = (): { state: EngineState } => ({
+  getStatus = (): { state: EngineState; lastError?: string } => ({
     state: this.stateOverrides.length > 0 ? this.stateOverrides.shift()! : this.state,
+    lastError: this.lastError,
   })
   reportSessionActive = (_sessionPath: string, _sessionId: string): void => {}
   markUserActivity = (_sessionPath: string): void => {}
@@ -173,8 +186,13 @@ class FakeManager {
   }
   /** 定向发射（真实事件携 sessionPath；按登记键路由） */
   emitReady(sessionPath: string): void {
+    this.emitState(sessionPath, "starting", "ready")
+  }
+  /** 定向状态迁移发射（stopping→stopped、starting→unavailable 等终态场景） */
+  emitState(sessionPath: string, from: EngineState, to: EngineState): void {
+    this.state = to
     for (const listener of [...this.listeners]) {
-      listener({ type: "state_changed", projectPath: PROJECT, sessionPath, from: "starting", to: "ready" })
+      listener({ type: "state_changed", projectPath: PROJECT, sessionPath, from, to })
     }
   }
 }
@@ -303,6 +321,9 @@ describe("启动期 prompt 排队与就绪自动补投（engine-ux-visibility �
         expect(timeoutEvent).toBeDefined()
         expect(timeoutEvent?.code).toBe("queued_timeout")
         expect(timeoutEvent?.sessionId).toBe(DURABLE_ID)
+        // 带原文与原因：前端据此撤占位、原文退回输入框并提示
+        expect(timeoutEvent?.text).toBe("timeout-msg")
+        expect(String(timeoutEvent?.reason)).toContain("超时")
         // 超时即退订（零常驻排队监听）
         expect(queuedListenerActive(h.registry)).toBe(false)
         // stale 防护：超时后引擎才起来（迟到 ready 事件）→ 消息已失效，零投递
@@ -315,6 +336,48 @@ describe("启动期 prompt 排队与就绪自动补投（engine-ux-visibility �
       } finally {
         vi.useRealTimers()
       }
+    } finally {
+      rmSync(h.root, { recursive: true, force: true })
+    }
+  })
+
+  test("启动旅程转不可用（2026-11-27）→ 排队消息立即合成 queued_prompt_failed（带原文与原因），不等超时、零投递；迟到的 ready 零投递", async () => {
+    const h = setup("starting")
+    try {
+      h.manager.lastError = "[startup_stalled] 引擎启动卡死：会话绑定 open 未应答"
+      const receipt = await h.registry.prompt(DURABLE_ID, { text: "stalled-msg" })
+      expect(receipt.queued).toBe(true)
+      expect(queuedListenerActive(h.registry)).toBe(true)
+      h.manager.emitState(h.sessionPath, "backoff", "unavailable")
+      const failEvent = h.syntheticEvents.find((e) => e.type === "queued_prompt_failed")
+      expect(failEvent).toMatchObject({ code: "engine_unavailable", sessionId: DURABLE_ID, text: "stalled-msg" })
+      expect(String(failEvent?.reason)).toContain("startup_stalled")
+      expect(h.rpc.promptCalls).toBe(0)
+      // 已转失败即退订，不再等超时；此后引擎即便就绪也零投递
+      expect(queuedListenerActive(h.registry)).toBe(false)
+      h.manager.emitReady(h.sessionPath)
+      await new Promise((r) => setTimeout(r, 20))
+      expect(h.rpc.promptCalls).toBe(0)
+      expect(occurrencesInSessionFile(h.sessionPath, "stalled-msg")).toBe(0)
+    } finally {
+      rmSync(h.root, { recursive: true, force: true })
+    }
+  })
+
+  test("启动旅程转停止（无开门车道在途）→ 排队消息立即合成 queued_prompt_failed（code=engine_stopped）；stopping 非终态不触发", async () => {
+    const h = setup("starting")
+    try {
+      await h.registry.prompt(DURABLE_ID, { text: "stop-me" })
+      h.manager.emitState(h.sessionPath, "starting", "stopping")
+      expect(h.syntheticEvents.some((e) => e.type === "queued_prompt_failed")).toBe(false)
+      h.manager.emitState(h.sessionPath, "stopping", "stopped")
+      expect(h.syntheticEvents.find((e) => e.type === "queued_prompt_failed")).toMatchObject({
+        code: "engine_stopped",
+        sessionId: DURABLE_ID,
+        text: "stop-me",
+      })
+      expect(h.rpc.promptCalls).toBe(0)
+      expect(queuedListenerActive(h.registry)).toBe(false)
     } finally {
       rmSync(h.root, { recursive: true, force: true })
     }
@@ -444,6 +507,7 @@ describe("启动期 prompt 排队与就绪自动补投（engine-ux-visibility �
     const h = setup("stopped")
     try {
       h.manager.ensureRunningWillFail = true
+      h.manager.lastError = "[startup_stalled] 引擎启动卡死：会话绑定 open 超时后重发被宿主拒绝"
       const receipt = await h.registry.prompt(DURABLE_ID, { text: "cold-unopenable" })
       // 接住排队而非同步 503（HTTP 已 200；kick 车道终态失败立即反馈可观测事件）
       expect(receipt.queued).toBe(true)
@@ -455,8 +519,30 @@ describe("启动期 prompt 排队与就绪自动补投（engine-ux-visibility �
       const failEvent = h.syntheticEvents.find((e) => e.type === "queued_prompt_failed")
       expect(failEvent?.code).toBe("internal")
       expect(failEvent?.sessionId).toBe(DURABLE_ID)
+      // 给用户看的原因（2026-11-27）：不带面向开发者的 recover() 提示，换成引擎最后一次启动失败原因
+      expect(String(failEvent?.reason)).toBe("引擎启动失败，已停止自动重试：[startup_stalled] 引擎启动卡死：会话绑定 open 超时后重发被宿主拒绝")
+      expect(String(failEvent?.reason)).not.toContain("recover()")
+      expect(failEvent?.text).toBe("cold-unopenable")
       expect(queuedListenerActive(h.registry)).toBe(false)
       expect(occurrencesInSessionFile(h.sessionPath, "cold-unopenable")).toBe(0)
+    } finally {
+      rmSync(h.root, { recursive: true, force: true })
+    }
+  })
+
+  test("引擎已不可用时用户再发消息 = 显式重试（2026-11-27）：recover 恰一次，照常排队、ready 后单次投递", async () => {
+    const h = setup("unavailable")
+    try {
+      h.manager.ensureRunningWillFail = true // 不 recover 的话 ensureRunning 会抛（真实 unavailable 形态）
+      const receipt = await h.registry.prompt(DURABLE_ID, { text: "retry-after-unavailable" })
+      expect(receipt.queued).toBe(true)
+      await vi.waitFor(() => expect(h.manager.recoverCalls).toBe(1), { timeout: 5000 })
+      expect(h.syntheticEvents.some((e) => e.type === "queued_prompt_failed")).toBe(false)
+      h.manager.state = "ready"
+      h.manager.emitReady(h.sessionPath)
+      await vi.waitFor(() => expect(h.rpc.promptCalls).toBe(1), { timeout: 5000 })
+      expect(h.rpc.prompts[0]).toBe("retry-after-unavailable")
+      expect(occurrencesInSessionFile(h.sessionPath, "retry-after-unavailable")).toBe(1)
     } finally {
       rmSync(h.root, { recursive: true, force: true })
     }
