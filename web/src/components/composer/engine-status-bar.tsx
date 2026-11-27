@@ -5,7 +5,9 @@
 // 存活推导 + 墓碑对账，零轮询。
 // 会话身份 → 引擎键：durable sessionId 自 sessions store byProject 反查行 path
 //（与 topbar selectedSession 同型选择器）；行未知 = 无从定位引擎，不显示。
-import { useEffect } from "react";
+// starting 期间走字显示已等待秒数（2026-11-27）：冷启动十几秒到半分钟是常态，只挂
+// 「引擎启动中…」让人分不清在动还是卡死；秒数让等待可见，卡死由服务端判失败转错误卡。
+import { useEffect, useState } from "react";
 import { useT } from "@/i18n/i18n";
 import { useEnginesStore, type EngineLifecycleState } from "@/stores/engines";
 import { useSessionsStore } from "@/stores/sessions";
@@ -16,6 +18,9 @@ const COPY_KEY: Partial<Record<EngineLifecycleState, "composer.engineStateStoppe
   starting: "composer.engineStateStarting",
   backoff: "composer.engineStateBackoff",
 };
+
+/** 已等待不足此秒数不显示数字（热启动 2-5s，数字一闪即逝只是噪音）。 */
+const ELAPSED_VISIBLE_AFTER_SEC = 3;
 
 export function EngineStatusBar({ sessionId }: { sessionId: string }) {
   // durable id → 会话文件路径（引擎键）。引用稳定：命中即返回行 path 原值。
@@ -31,6 +36,17 @@ export function EngineStatusBar({ sessionId }: { sessionId: string }) {
   const state = useEnginesStore((s) =>
     sessionPath === null ? undefined : (s.states[sessionPath] ?? (s.synced ? "stopped" : undefined)),
   );
+  // 进入 starting 的时刻（服务端快照 startingAt 优先，帧先到时为本端首见时刻）
+  const startingAt = useEnginesStore((s) => (sessionPath === null ? undefined : s.startingAt[sessionPath]));
+
+  // 走字：仅 starting 期间每秒刷新，离开 starting 停表（不定时器常驻）。首秒沿用挂载时刻
+  // 的 now（可能偏早 → 秒数按 0 计不显示），第一次走字后即准。
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (state !== "starting") return;
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [state]);
 
   // 快照引导：挂载一次（refresh 内部 synced 门 + 单飞，Composer 重建不重打）。
   useEffect(() => {
@@ -40,13 +56,20 @@ export function EngineStatusBar({ sessionId }: { sessionId: string }) {
   const t = useT();
   const key = state === undefined ? undefined : COPY_KEY[state];
   if (key === undefined) return null;
+  const elapsedSec =
+    state === "starting" && startingAt !== undefined ? Math.max(0, Math.round((now - startingAt) / 1000)) : undefined;
+  const text =
+    elapsedSec !== undefined && elapsedSec >= ELAPSED_VISIBLE_AFTER_SEC
+      ? t("composer.engineStateStartingElapsed", { sec: elapsedSec })
+      : t(key);
   return (
     <div
       data-testid="engine-status-bar"
       data-state={state}
+      data-elapsed-sec={elapsedSec}
       className="flex items-center gap-1.5 rounded-lg border bg-muted/30 px-2 py-1 text-xs text-muted-foreground"
     >
-      <span className="min-w-0 truncate">{t(key)}</span>
+      <span className="min-w-0 truncate">{text}</span>
     </div>
   );
 }

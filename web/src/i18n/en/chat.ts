@@ -398,6 +398,8 @@ export const chat = {
     dismiss: "Dismiss",
     sendFailed: "Failed to send",
     sessionBusy: "This session is occupied by another engine turn; wait for it to settle or interrupt it from the CLI before sending",
+    startupPromptFailed: "Message not sent: {reason}. The original text is back in the input box (if you have typed something new, press ↑ to recall it from input history); you can resend it",
+    startupPromptFailedGeneric: "the engine failed to start",
   },
   /** Error category labels (dedup batch 2026-11-21): light labels read from
    *  engine-native structured fields (errorCause / providerDiagnostic.httpStatus);

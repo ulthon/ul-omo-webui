@@ -15,6 +15,7 @@ export const composer = {
   // 引擎条件状态条（engine-ux-visibility 任务 4）：三态文案，就绪/未知一律不显示
   engineStateStopped: "引擎未启动，发送消息将自动拉起",
   engineStateStarting: "引擎启动中…",
+  engineStateStartingElapsed: "引擎启动中…（已等待 {sec} 秒）",
   engineStateBackoff: "引擎启动失败，自动重试中…",
   stopGeneration: "停止生成",
   stopTitle: "停止当前回合（排队项保留，将在下次发送时执行）",

@@ -197,7 +197,8 @@ export function Composer({
     if (composerInjectSeq === 0) return;
     const inject = useUiStore.getState().composerInject;
     if (!inject) return;
-    update(inject.text);
+    // 条件回填（启动期排队失败退回原文，2026-11-27）：输入框已有内容（用户在打新内容）不覆盖
+    update(inject.text, inject.ifEmpty ? { ifEmpty: true } : undefined);
     requestAnimationFrame(() => textareaRef.current?.focus());
   }, [composerInjectSeq, update]);
   useEffect(() => {
@@ -603,7 +604,11 @@ export function Composer({
         // 回执带回真实 id 时即时换 key（消息槽 + 会话行 + 选中态），不等会话行刷新。
         // 入列文本与 prompt 同源（含附件路径行），与引擎落盘消息保持一致。
         const messages = useMessagesStore.getState();
-        if (receipt.disposition === "queued") {
+        if (receipt.disposition === "queued" && useQueueStore.getState().takeStartupFailure(sessionId, outgoingText)) {
+          // 失败通知先于排队回执到达（2026-11-27 实测：引擎不可用时失败帧 200ms 级先到，
+          // 原文已退回输入框、占位无需再挂）：不清草稿不占位，否则会把退回的原文清掉
+          // 并留下永挂的占位
+        } else if (receipt.disposition === "queued") {
           messages.followLiveTurn(sessionId); // 缺陷 H：发送即回跟活回合（直发/排队同解）
           // 排队接受（回执 queued）：本地排队列表乐观占位（queue_update 确认后转正式
           // 项）。docs08-r7 任务 15：消息流不再插“排队中”占位（单显示源=排队条，

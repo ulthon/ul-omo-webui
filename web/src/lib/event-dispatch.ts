@@ -978,6 +978,22 @@ export function dispatchSseEvent(eventType: string, data: string, cursor: number
     }
   }
 
+  // 启动期排队消息终态（2026-11-27）：服务端在引擎转不可用/停止（queued_prompt_failed）
+  // 或等待超时（queued_prompt_timeout）时合成，载荷带原文 text 与原因 reason——此前两帧
+  // 无人处理，待发占位一直挂到刷新。处理：按原文撤占位 → 原文退回输入框（空才回填，
+  // 不覆盖用户新打的内容）→ 常驻错误卡说明原因，可直接重发。消息本身从未进引擎。
+  if (wire.type === "queued_prompt_failed" || wire.type === "queued_prompt_timeout") {
+    const text = typeof wire.text === "string" ? wire.text : "";
+    const reason =
+      typeof wire.reason === "string" && wire.reason ? wire.reason : t("chat.streamError.startupPromptFailedGeneric");
+    if (text) {
+      useQueueStore.getState().noteStartupFailure(sessionId, text);
+      useQueueStore.getState().removePending(sessionId, text);
+      useUiStore.getState().injectComposerDraft(text, { ifEmpty: true });
+    }
+    useMessagesStore.getState().pushError(sessionId, t("chat.streamError.startupPromptFailed", { reason }));
+  }
+
   // 模型切换可观测（docs08-r6 任务 8 ③④⑤⑥）：
   // - model_changed（引擎每次成功切换必发：本端 prompt 注入 setModel、异端/CLI 切换、
   //   引擎 fallback 同源）：归一 "provider/model" 写会话生效模型——胶囊待生效徽标、

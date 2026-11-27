@@ -193,8 +193,9 @@ interface UiState {
   /** 斜杠命令集版本号（批次三）：commands_changed 帧到达即 +1，composer 下拉
    *  开着时据此重拉 getCommands（服务端缓存已被同事件失效，立取新值） */
   slashCommandsVersion: number;
-  /** 输入框回填注入（速清批 27c）：排队条「编辑」撤销后取回文本进输入框 */
-  composerInject: { seq: number; text: string } | null;
+  /** 输入框回填注入（速清批 27c）：排队条「编辑」撤销后取回文本进输入框；ifEmpty
+   *  （2026-11-27）：仅输入框为空时回填（启动期排队失败退回原文，不覆盖用户新打的内容） */
+  composerInject: { seq: number; text: string; ifEmpty?: boolean } | null;
   /** 草稿回填信号（session-branching todo 8）：编辑重发/从此此处分支 putDraft 落库后
    *  bump，输入框（use-draft）按 sessionId 命中重拉服务端草稿回填。单一回填源纪律
    *  （F20）：信号只触发拉取，文本永远来自服务端草稿，不经内存直传；空才回填守卫
@@ -240,7 +241,7 @@ interface UiState {
   setSiteName(name: string | null): void;
   setOverviewNotesCount(n: number): void;
   bumpSlashCommandsVersion(): void;
-  injectComposerDraft(text: string): void;
+  injectComposerDraft(text: string, opts?: { ifEmpty?: boolean }): void;
   bumpDraftRefill(sessionId: string): void;
   showToast(text: string, kind?: "info" | "error"): void;
   dismissToast(id: number): void;
@@ -358,8 +359,10 @@ export const useUiStore = create<UiState>()((set) => ({
   setSiteName: (siteName) => set({ siteName }),
   setOverviewNotesCount: (overviewNotesCount) => set({ overviewNotesCount }),
   bumpSlashCommandsVersion: () => set((s) => ({ slashCommandsVersion: s.slashCommandsVersion + 1 })),
-  injectComposerDraft: (text) =>
-    set((s) => ({ composerInject: { seq: (s.composerInject?.seq ?? 0) + 1, text } })),
+  injectComposerDraft: (text, opts) =>
+    set((s) => ({
+      composerInject: { seq: (s.composerInject?.seq ?? 0) + 1, text, ...(opts?.ifEmpty ? { ifEmpty: true } : {}) },
+    })),
   bumpDraftRefill: (sessionId) =>
     set((s) => ({ draftRefill: { sessionId, seq: (s.draftRefill?.seq ?? 0) + 1 } })),
   showToast: (text, kind = "info") => {

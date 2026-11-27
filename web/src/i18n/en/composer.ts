@@ -13,6 +13,7 @@ export const composer = {
   // Engine conditional status bar (engine-ux-visibility task 4): three visible states; ready/unknown never renders
   engineStateStopped: "Engine not started; sending a message will start it automatically",
   engineStateStarting: "Engine starting…",
+  engineStateStartingElapsed: "Engine starting… (waited {sec}s)",
   engineStateBackoff: "Engine failed to start; retrying automatically…",
   stopGeneration: "Stop generating",
   stopTitle: "Stop the current turn (queued items are kept and will run on the next send)",

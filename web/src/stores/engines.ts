@@ -32,6 +32,10 @@ const KNOWN_STATES: ReadonlySet<string> = new Set([
 interface EnginesState {
   /** sessionPath → 引擎状态；缺席语义见上方「快照引导」。 */
   states: Record<string, EngineLifecycleState>;
+  /** sessionPath → 本次进入 starting 的时刻（ms）：服务端快照行带 startingAt 时以它为准；
+   *  快照未到、engine_state 帧先到时记本端首见时刻；离开 starting 即删。状态条
+   *  「已等待 N 秒」的数据源（2026-11-27）。 */
+  startingAt: Record<string, number>;
   /** 是否已完成至少一次成功快照同步（未同步时组件不得派生 stopped，一律不显示）。 */
   synced: boolean;
   /** 进行中的快照请求（单飞去重；墓碑对账与挂载引导共用）。 */
@@ -53,6 +57,7 @@ interface EnginesState {
 
 export const useEnginesStore = create<EnginesState>()((set, get) => ({
   states: {},
+  startingAt: {},
   synced: false,
   refreshInFlight: null,
 
@@ -64,12 +69,17 @@ export const useEnginesStore = create<EnginesState>()((set, get) => ({
       try {
         const r = await api.listEngines();
         const states: Record<string, EngineLifecycleState> = {};
+        const startingAt: Record<string, number> = {};
         for (const row of r.engines) {
           if (typeof row.sessionPath === "string" && row.sessionPath !== "" && KNOWN_STATES.has(row.state)) {
             states[row.sessionPath] = row.state as EngineLifecycleState;
+            if (row.state === "starting") {
+              startingAt[row.sessionPath] =
+                typeof row.startingAt === "number" ? row.startingAt : (get().startingAt[row.sessionPath] ?? Date.now());
+            }
           }
         }
-        set({ states, synced: true });
+        set({ states, startingAt, synced: true });
       } catch (err) {
         diag.warn("engines", "refresh", { err: err instanceof Error ? err.message : String(err) });
       } finally {
@@ -83,15 +93,24 @@ export const useEnginesStore = create<EnginesState>()((set, get) => ({
   applyEngineStateEvent: (sessionPath, to) => {
     if (!KNOWN_STATES.has(to)) return;
     if (get().states[sessionPath] === to) return;
-    set((s) => ({ states: { ...s.states, [sessionPath]: to as EngineLifecycleState } }));
+    set((s) => {
+      const startingAt = { ...s.startingAt };
+      if (to === "starting") startingAt[sessionPath] ??= Date.now();
+      else delete startingAt[sessionPath];
+      return { states: { ...s.states, [sessionPath]: to as EngineLifecycleState }, startingAt };
+    });
   },
 
   markEngineReady: (sessionPath) => {
     if (get().states[sessionPath] === "ready") return;
-    set((s) => ({ states: { ...s.states, [sessionPath]: "ready" } }));
+    set((s) => {
+      const startingAt = { ...s.startingAt };
+      delete startingAt[sessionPath];
+      return { states: { ...s.states, [sessionPath]: "ready" }, startingAt };
+    });
   },
 
   resetEngines: () => {
-    set({ states: {}, synced: false, refreshInFlight: null });
+    set({ states: {}, startingAt: {}, synced: false, refreshInFlight: null });
   },
 }));

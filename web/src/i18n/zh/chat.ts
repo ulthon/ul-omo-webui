@@ -396,6 +396,8 @@ export const chat = {
     dismiss: "关闭",
     sendFailed: "发送失败",
     sessionBusy: "该会话正被另一个引擎回合占用：等外部回合落定或去 CLI 侧中断后再发送",
+    startupPromptFailed: "消息未发出：{reason}。原文已放回输入框（输入框有新内容时按 ↑ 从输入历史取回），可直接重发",
+    startupPromptFailedGeneric: "引擎未能启动",
   },
   /** 错误归类标签（罗列收敛批 2026-11-21）：读引擎现成结构化字段（errorCause /
    *  providerDiagnostic.httpStatus）贴的轻标签；识别不出不贴标签、原文显示，

@@ -54,9 +54,11 @@ export function useDraft(sessionId: string, canRestoreRef: RefObject<() => boole
     [save],
   );
 
-  /** 输入入口：更新状态 + 标脏 + 防抖落库 */
+  /** 输入入口：更新状态 + 标脏 + 防抖落库；ifEmpty（2026-11-27）：仅输入框为空时写入
+   *  （启动期排队失败退回原文，不覆盖用户新打的内容） */
   const update = useCallback(
-    (content: string) => {
+    (content: string, opts?: { ifEmpty?: boolean }) => {
+      if (opts?.ifEmpty && textRef.current.trim() !== "") return;
       textRef.current = content;
       userTouchedRef.current = true; // 侧发现 2：用户内容写入即钉住，迟到回填不覆盖
       dirtyRef.current = true;

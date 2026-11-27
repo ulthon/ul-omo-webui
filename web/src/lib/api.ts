@@ -442,6 +442,8 @@ export interface EngineAdminRow {
   restarts: number;
   runningSessions: number;
   lastActivityAt: number | null;
+  /** 进入 starting 的时刻（ms；仅 starting 行携带）：状态条「已等待 N 秒」的数据源 */
+  startingAt?: number;
 }
 
 /** 引擎指标行（engine-ux-visibility 任务 1，GET /api/engines/metrics）：镜像

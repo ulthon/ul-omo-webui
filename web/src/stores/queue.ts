@@ -14,11 +14,26 @@ interface SessionQueue {
   items: QueueItem[];
 }
 
+/** 失败凭据的有效期：覆盖排队回执在途的最长时间（回执与失败帧相隔 200ms 级） */
+const STARTUP_FAILURE_TTL_MS = 30_000;
+
 interface QueueState {
   bySession: Record<string, SessionQueue>;
+  /** sessionId → 最近一次启动期排队失败（noteStartupFailure / takeStartupFailure） */
+  startupFailures: Record<string, { text: string; at: number }>;
 
   /** 本端排队发送成功即乐观占位（pending，无序号；queue_update 确认后转正式项） */
   addPending(sessionId: string, text: string, mode: "steer" | "followUp"): void;
+  /** 启动期排队消息终态失败/超时（queued_prompt_failed / queued_prompt_timeout，
+   *  2026-11-27）：按原文撤掉本端乐观占位（未获序号的 pending 项；引擎从未入队，
+   *  不会有 queue_update 来清） */
+  removePending(sessionId: string, text: string): void;
+  /** 启动期排队失败通知先于排队回执到达的凭据（2026-11-27 实测：引擎不可用时失败帧
+   *  200ms 级先到，原文已退回输入框）：失败分支记一笔，composer 收到 queued 回执后核销，
+   *  命中则不再占位、不清草稿（否则会把退回的原文清掉并留下永挂的占位） */
+  noteStartupFailure(sessionId: string, text: string): void;
+  /** 核销：30s 内同会话同文的失败记录命中即 true（并清除），否则 false */
+  takeStartupFailure(sessionId: string, text: string): boolean;
   /** queue_update 增量（ordered 为引擎侧全量真相，含出队宣布 ordered:[]）；
    *  按 enqueueOrder 保留已知项的 enqueuedAt，未知项按 text+mode 贪心匹配 */
   applyUpdate(
@@ -65,8 +80,23 @@ function reconcile(prev: QueueItem[], engine: Array<{ text: string; mode: "steer
   });
 }
 
-export const useQueueStore = create<QueueState>()((set) => ({
+export const useQueueStore = create<QueueState>()((set, get) => ({
   bySession: {},
+  startupFailures: {},
+
+  noteStartupFailure: (sessionId, text) =>
+    set((s) => ({ startupFailures: { ...s.startupFailures, [sessionId]: { text, at: Date.now() } } })),
+
+  takeStartupFailure: (sessionId, text) => {
+    const hit = get().startupFailures[sessionId];
+    if (!hit || hit.text !== text || Date.now() - hit.at > STARTUP_FAILURE_TTL_MS) return false;
+    set((s) => {
+      const startupFailures = { ...s.startupFailures };
+      delete startupFailures[sessionId];
+      return { startupFailures };
+    });
+    return true;
+  },
 
   addPending: (sessionId, text, mode) => {
     // #23 观测埋点：占位动作（只记长度不记正文，隐私口径同 diag 纪律）
@@ -81,6 +111,17 @@ export const useQueueStore = create<QueueState>()((set) => ({
       if (dup) return s;
       const item: QueueItem = { text, mode, enqueueOrder: null, enqueuedAt: now };
       return { bySession: { ...s.bySession, [sessionId]: { items: [...cur.items, item] } } };
+    });
+  },
+
+  removePending: (sessionId, text) => {
+    diag.info("queue", "pending_remove", { s: sessionId.slice(0, 8), len: text.length });
+    return set((s) => {
+      const cur = s.bySession[sessionId];
+      if (!cur) return s;
+      const items = cur.items.filter((i) => !(i.enqueueOrder === null && i.text === text));
+      if (items.length === cur.items.length) return s;
+      return { bySession: { ...s.bySession, [sessionId]: { items } } };
     });
   },
 
@@ -118,9 +159,11 @@ export const useQueueStore = create<QueueState>()((set) => ({
 
   clearSession: (sessionId) =>
     set((s) => {
-      if (!(sessionId in s.bySession)) return s;
+      if (!(sessionId in s.bySession) && !(sessionId in s.startupFailures)) return s;
       const bySession = { ...s.bySession };
       delete bySession[sessionId];
-      return { bySession };
+      const startupFailures = { ...s.startupFailures };
+      delete startupFailures[sessionId];
+      return { bySession, startupFailures };
     }),
 }));

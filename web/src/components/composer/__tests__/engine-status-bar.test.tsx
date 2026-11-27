@@ -203,6 +203,37 @@ describe("engine-ux-visibility 任务 4：输入框引擎条件状态条", () =>
     expect(useEnginesStore.getState().states[S1]).toBe("ready");
   });
 
+  test("starting 走字（2026-11-27）：快照 startingAt 起算，满 3 秒显示「已等待 N 秒」；离开 starting 即清", async () => {
+    const startedAt = Date.now() - 12_000;
+    api.listEngines.mockResolvedValue({
+      engines: [
+        { projectPath: "/p", sessionPath: S1, state: "starting", restarts: 0, runningSessions: 0, lastActivityAt: 1, startingAt: startedAt },
+      ],
+    });
+    await useEnginesStore.getState().refresh();
+    const sec = Math.round((Date.now() - startedAt) / 1000);
+    const html = renderBar("d-1");
+    expect(html).toContain('data-state="starting"');
+    expect(html).toContain(`data-elapsed-sec="${sec}"`);
+    expect(html).toContain(`引擎启动中…（已等待 ${sec} 秒）`);
+    expect(useEnginesStore.getState().startingAt[S1]).toBe(startedAt);
+    // 离开 starting 即清（帧路径到 ready）
+    dispatchSseEvent("engine_state", engineStateFrame(S1, "starting", "ready"), nextCursor());
+    expect(useEnginesStore.getState().startingAt[S1]).toBeUndefined();
+  });
+
+  test("帧先到（快照未到）：engine_state(to=starting) 记本端首见时刻，刚进入不显示秒数", () => {
+    dispatchSseEvent("engine_state", engineStateFrame(S1, "stopped", "starting"), nextCursor());
+    const html = renderBar("d-1");
+    expect(html).toContain("引擎启动中…");
+    expect(html).not.toContain("已等待");
+    expect(html).toContain('data-elapsed-sec="0"');
+    expect(typeof useEnginesStore.getState().startingAt[S1]).toBe("number");
+    // 退回 stopped 同样清掉：再次进入 starting 重新起算
+    dispatchSseEvent("engine_state", engineStateFrame(S1, "starting", "stopped"), nextCursor());
+    expect(useEnginesStore.getState().startingAt[S1]).toBeUndefined();
+  });
+
   test("墓碑对账：ready 态收 engine_permissions_invalidated → 事件驱动重取快照 → 未启动条回归", async () => {
     api.listEngines.mockResolvedValueOnce({
       engines: [{ projectPath: "/p", sessionPath: S1, state: "ready", restarts: 0, runningSessions: 0, lastActivityAt: 1 }],

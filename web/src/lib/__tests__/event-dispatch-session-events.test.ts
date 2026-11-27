@@ -149,6 +149,79 @@ describe("r10 todo 7：三类事件进消息流", () => {
   });
 });
 
+describe("启动期排队消息终态（2026-11-27：服务端合成 queued_prompt_failed / queued_prompt_timeout）", () => {
+  function slotWithErrors() {
+    return { ...slot(), errors: [] };
+  }
+  function errorsOf(sessionId) {
+    return useMessagesStore.getState().bySession[sessionId]?.errors ?? [];
+  }
+  function itemsOf(sessionId) {
+    return useQueueStore.getState().bySession[sessionId]?.items ?? [];
+  }
+
+  test("(f) queued_prompt_failed：按原文撤待发占位 + 原文退回输入框（空才回填）+ 常驻错误卡带服务端原因", () => {
+    useMessagesStore.setState({ bySession: { s1: slotWithErrors() } });
+    useUiStore.setState({ composerInject: null });
+    useQueueStore.getState().addPending("s1", "启动后帮我查天气", "followUp");
+    expect(itemsOf("s1")).toHaveLength(1);
+    emit("s1", {
+      type: "queued_prompt_failed",
+      synthetic: true,
+      code: "engine_unavailable",
+      reason: "[startup_stalled] 引擎启动卡死",
+      text: "启动后帮我查天气",
+    });
+    expect(itemsOf("s1")).toHaveLength(0);
+    expect(useUiStore.getState().composerInject).toMatchObject({ text: "启动后帮我查天气", ifEmpty: true });
+    expect(errorsOf("s1")).toHaveLength(1);
+    expect(errorsOf("s1")[0].text).toContain("消息未发出");
+    expect(errorsOf("s1")[0].text).toContain("[startup_stalled] 引擎启动卡死");
+    expect(errorsOf("s1")[0].text).toContain("可直接重发");
+  });
+
+  test("(g) queued_prompt_timeout：同样撤占位 + 退回原文 + 错误卡；缺 reason 回退通用原因", () => {
+    useMessagesStore.setState({ bySession: { s1: slotWithErrors() } });
+    useUiStore.setState({ composerInject: null });
+    useQueueStore.getState().addPending("s1", "超时消息", "followUp");
+    emit("s1", { type: "queued_prompt_timeout", code: "queued_timeout", text: "超时消息" });
+    expect(itemsOf("s1")).toHaveLength(0);
+    expect(useUiStore.getState().composerInject).toMatchObject({ text: "超时消息", ifEmpty: true });
+    expect(errorsOf("s1")).toHaveLength(1);
+    expect(errorsOf("s1")[0].text).toContain("消息未发出");
+    expect(errorsOf("s1")[0].text).toContain("引擎未能启动");
+  });
+
+  test("(i) 失败通知先于排队回执到达（引擎不可用时实测 200ms 级）：失败凭据核销命中一次并清除，异文不命中", () => {
+    useQueueStore.setState({ bySession: {}, startupFailures: {} });
+    useQueueStore.getState().noteStartupFailure("s1", "第七题");
+    expect(useQueueStore.getState().takeStartupFailure("s1", "第七题")).toBe(true);
+    // 命中即清除：回执只会到一次，二次核销不得再命中
+    expect(useQueueStore.getState().takeStartupFailure("s1", "第七题")).toBe(false);
+    useQueueStore.getState().noteStartupFailure("s1", "第八题");
+    expect(useQueueStore.getState().takeStartupFailure("s1", "别的文本")).toBe(false);
+    expect(useQueueStore.getState().takeStartupFailure("s2", "第八题")).toBe(false);
+    // 过期不命中
+    useQueueStore.setState({ startupFailures: { s1: { text: "第八题", at: Date.now() - 60_000 } } });
+    expect(useQueueStore.getState().takeStartupFailure("s1", "第八题")).toBe(false);
+    expect(useQueueStore.getState().takeStartupFailure("s1", "第八题")).toBe(false);
+  });
+
+  test("(h) 只撤同文占位（其它待发项保留）；无原文的畸形帧不碰占位与输入框", () => {
+    useMessagesStore.setState({ bySession: { s1: slotWithErrors() } });
+    useUiStore.setState({ composerInject: null });
+    useQueueStore.getState().addPending("s1", "保留的待发", "followUp");
+    useQueueStore.getState().addPending("s1", "失败的那条", "followUp");
+    emit("s1", { type: "queued_prompt_failed", reason: "x", text: "失败的那条" });
+    expect(itemsOf("s1").map((i) => i.text)).toEqual(["保留的待发"]);
+    useUiStore.setState({ composerInject: null });
+    emit("s1", { type: "queued_prompt_failed", reason: "y" });
+    expect(useUiStore.getState().composerInject).toBeNull();
+    expect(itemsOf("s1")).toHaveLength(1);
+    expect(errorsOf("s1")).toHaveLength(2);
+  });
+});
+
 describe("mergeSessionEventLines 归并纯函数", () => {
   test("尾部追加事件行；空事件行原样返回（引用不变）", () => {
     const items = [{ key: "e1", kind: "entry", entryId: "e1", interrupted: false, model: null }];
