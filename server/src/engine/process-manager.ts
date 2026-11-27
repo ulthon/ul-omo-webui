@@ -14,10 +14,10 @@
  *
  * 状态机：
  *   stopped --ensureRunning--> starting --健康检查过--> ready
- *     starting 期的 open（试写门禁探针/会话绑定）撞引擎未应答超时 → 耐心预算内
- *     同进程原地重发，不杀进程不换代（STARTUP_PATIENCE_MS，2026-11-26）
+ *     starting 期的 open（会话绑定）撞引擎未应答超时 → 看进展：引擎进程 CPU 时间在涨
+ *     就同进程原地重发，不杀进程不换代；不涨即卡死，判失败重拉（2026-11-27）
  *   ready --crash/transport 断--> backoff --退避到点--> starting（1s/2s/4s...上限 60s）
- *   连续失败达上限（默认 5）--> unavailable（停止自动重启，需显式 recover，不死循环）
+ *   连续失败达上限（默认 5）/ 连续卡死达上限（默认 2）--> unavailable（停止自动重启，需显式 recover，不死循环）
  *   ready/starting --stop()--> stopping --> stopped
  *   ready --空闲超时--> stopping --> stopped（空闲回收，下次访问 ensureRunning 重启）
  *
@@ -41,7 +41,7 @@
 
 import { RpcClient } from "@code-yeongyu/senpi"
 import { createRequire } from "node:module"
-import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs"
+import { existsSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { isCompiledBinary, releaseRoot, selfDir } from "../runtime-paths"
@@ -132,35 +132,40 @@ export interface EngineManagerOptions {
   now?: () => number
   /** 进程探针（测试注入；默认 Linux /proc）。 */
   probe?: ProcProbe
-  /** 就绪试写门禁开关（docs08-2026-10-23-24-batch 任务 7）：on=握手后试写探针
-   * 会话落盘通过才标 ready；off=现行为（t5 健康检查通过即 ready）。缺省按环境
-   * 变量 SENPI_ENGINE_PROBE_GATE 解析（默认开，见 parseProbeGateEnv）。 */
+  /** 就绪试写门禁开关（docs08-2026-10-23-24-batch 任务 7）：on=会话绑定 open 时校验
+   * 落盘（绑定文件在 open 前不存在则 open 后须落盘）通过才标 ready；off=现行为（t5
+   * 健康检查 + 绑定通过即 ready）。缺省按环境变量 SENPI_ENGINE_PROBE_GATE 解析（默认
+   * 开，见 parseProbeGateEnv）。2026-11-27 起不再另开一次性探针会话。 */
   probeGate?: boolean
-  /** 试写探针的有界等待上限（默认 90s：open_session 响应与探针文件落盘各受此上限；
-   *  与引擎内 30s 应答超时是两回事，后者见 STARTUP_PATIENCE_MS）。 */
+  /** 启动期 open 调用的有界等待上限（默认 90s）：只兜引擎 RPC 客户端自带 30s 应答
+   *  超时失效的悬挂，正常冷启动轮不到它（等待长短见 startupPatienceMs）。 */
   probeWriteTimeoutMs?: number
-  /** 启动耐心预算（默认 STARTUP_PATIENCE_MS）：从进入 starting 起算，启动期的 open
-   *  撞「引擎未应答」超时则在预算内同进程原地重发；预算用尽仍失败才走崩溃重拉。 */
+  /** 绑定会话落盘校验的有界等待（默认 5s）：open 成功后等绑定文件落盘的上限。 */
+  bindPersistWaitMs?: number
+  /** 启动兜底上限（默认 STARTUP_PATIENCE_MS）：从进入 starting 起算。慢不算失败——引擎
+   *  进程 CPU 时间在涨就一直等（同进程重发 open）；超过本上限仍未就绪、或一个应答窗内
+   *  CPU 时间不涨（卡死）才判失败走崩溃重拉。读不到 CPU 时间时退回
+   *  STARTUP_PATIENCE_UNMEASURED_MS。 */
   startupPatienceMs?: number
+  /** 连续卡死的启动达此次数 → unavailable（默认 2）；其它失败仍按 maxConsecutiveFailures。 */
+  maxStalledStarts?: number
 }
 
-/** 启动分段耗时（2026-11-26 排查增强）：doStart 四段各自的墙钟耗时与原地重发次数，
- *  就绪/失败日志的数据源。冷启动慢在哪一段（握手/协议/门禁/绑定）由此直接可见。 */
+/** 启动分段耗时（2026-11-26 排查增强）：doStart 各段的墙钟耗时与原地重发次数，就绪/
+ *  失败日志的数据源。冷启动慢在哪一段（握手/协议/绑定）由此直接可见。 */
 export interface EngineStartupPhases {
   /** spawn + launcher 握手（client.start） */
   handshakeMs: number
   /** get_protocol_info 轮询到协议就绪 */
   protocolMs: number
-  /** 就绪试写门禁（含引擎未应答时的原地重发等待）；门禁关时为 0 */
-  probeMs: number
-  /** 会话绑定 open（含原地重发等待） */
+  /** 会话绑定 open（含引擎未应答时的原地重发等待与落盘校验） */
   bindMs: number
-  /** 本次启动内的原地重发次数（两步合计） */
+  /** 本次启动内的原地重发次数 */
   retries: number
 }
 
 /** 启动阶段名：失败日志的 step 字段，也是分段计时的游标。 */
-type StartupStep = "handshake" | "protocol" | "probe_gate" | "session_bind" | "ready"
+type StartupStep = "handshake" | "protocol" | "session_bind" | "ready"
 
 export interface EngineStatusSnapshot {
   projectPath: string
@@ -215,7 +220,14 @@ export type EngineManagerEvent =
       /** P1a：exit 事件可用时携带退出码/信号/存活时长（轮询检测路径缺省） */
       exit?: { code: number | null; signal: NodeJS.Signals | null; uptimeMs: number }
     }
-  | { type: "engine_unavailable"; projectPath: string; sessionPath: string; reason: string }
+  | {
+      type: "engine_unavailable"
+      projectPath: string
+      sessionPath: string
+      reason: string
+      /** true = 因连续启动卡死（无进展判定失败）转不可用，而非连续失败计数触顶 */
+      stalled?: boolean
+    }
   | { type: "engine_reclaimed"; projectPath: string; sessionPath: string; reason: "idle_timeout" | "activity_window" }
 
 /** 上层在进程 ready 后可注入的会话级预热钩子（如预 open 一个空闲会话）。
@@ -239,13 +251,22 @@ const DIALOG_UI_METHODS = new Set(["select", "confirm", "input", "editor", "ques
  */
 const ENGINE_SESSION_IDLE_EVICTION_DEFAULT_MS = 30 * 60_000
 
-/** 启动耐心预算（2026-11-26）：引擎 RPC 客户端等宿主应答有硬编码 30s 上限（senpi
- *  rpc-request-deadline.js REQUEST_DEADLINE_MS，无配置项；宿主回了 queued 确认才延到
- *  10 分钟），而本机冷启动引擎自身初始化就要 16-31s，初始化期宿主不应答。11-22 至
- *  11-26 真实服务 19 次门禁失败全部是该超时（"探针文件未落盘"0 次）——判死后杀进程
- *  重拉等于把已完成的初始化丢弃重来。取 150s 覆盖 30s 应答窗 4 次；冷态排队消息的
- *  等待上限与之对齐（engine-runtime QUEUED_STARTUP_PROMPT_TIMEOUT_MS）。 */
-export const STARTUP_PATIENCE_MS = 150_000;
+/** 启动兜底上限：引擎 RPC 客户端等宿主应答有硬编码 30s 上限（senpi
+ *  rpc-request-deadline.js REQUEST_DEADLINE_MS，无配置项），而冷启动引擎自身初始化要
+ *  16-31s，初始化期宿主不应答——11-22 至 11-26 真实服务 19 次门禁失败全部是该超时，
+ *  判死后杀进程重拉等于把已完成的初始化丢弃重来（2026-11-26 先改成 150s 固定预算）。
+ *  2026-11-27 改为看进展：预算只兜「一直在干活却永远起不来」，取 10 分钟；真正的卡死
+ *  由 STARTUP_STALL_TICKS 在一个应答窗内识别，不会等满。冷态排队消息的等待上限与
+ *  之对齐（engine-runtime QUEUED_STARTUP_PROMPT_TIMEOUT_MS）。 */
+export const STARTUP_PATIENCE_MS = 600_000;
+/** 读不到引擎进程 CPU 时间时（无 /proc 的平台）无从判断进展，退回固定预算（原 150s）。 */
+export const STARTUP_PATIENCE_UNMEASURED_MS = 150_000;
+/** 无进展判定：一次 open 应答窗（30s）内引擎进程 CPU 时间增长不足此值即视为卡死
+ *  （时钟滴答，用户态 100 滴答/秒 → 500ms）。冷启动加载 36 个组件约 3-4s CPU，正常
+ *  轮转的宿主远高于此；卡在无人应答的确认上时趋近 0。 */
+export const STARTUP_STALL_TICKS = 50;
+/** 进展未断时的重发间隔上限：立即重发即可，留 1s 余量防宿主事件队列堆积。 */
+const STARTUP_RETRY_MS = 1_000;
 
 const DEFAULTS = {
   // 2026-11-04 用户定版：对齐 openchamber 常驻理念（它不回收引擎进程）。旧值 30 分钟
@@ -261,6 +282,7 @@ const DEFAULTS = {
   backoffBaseMs: 1000,
   backoffMaxMs: 60 * 1000,
   maxConsecutiveFailures: 5,
+  maxStalledStarts: 2,
   readyProbeIntervalMs: 1000,
   readyProbeMaxAttempts: 40,
   healthPingTimeoutMs: 3000,
@@ -276,6 +298,8 @@ const DEFAULTS = {
   // 2026-11-26 更正：11-22 至 11-26 真实服务 19 次门禁失败全部走"异常"路径（引擎内
   // 30s 应答超时），本窗一次都没轮到；冷启动的等待改由 startupPatienceMs 承担。
   probeWriteTimeoutMs: 90000,
+  // 绑定会话落盘校验的有界等待：引擎在 open 应答前后写会话文件，正常毫秒级
+  bindPersistWaitMs: 5000,
   startupPatienceMs: STARTUP_PATIENCE_MS,
 } as const
 
@@ -315,9 +339,9 @@ interface ProjectEngine {
   unsubExit: (() => void) | null
   /** P1a：最近一次 exit 事件携带的死因（code/signal/uptime）；轮询检测路径无此信息 */
   lastExit: { code: number | null; signal: NodeJS.Signals | null; uptimeMs: number } | null
-  /** 本次启动内已发出过的探针文件路径：应答超时那次的 open 宿主仍会处理完并落盘，
-   *  门禁收尾时统一补删（见 purgeStaleProbePaths）。 */
-  staleProbePaths: string[]
+  /** 连续卡死的启动次数（看进展判失败才累加，其它结果清零；达 maxStalledStarts 转
+   *  unavailable）。 */
+  stalledStarts: number
   /** 最近一次启动的分段耗时与重发次数（就绪/失败日志的数据源）。 */
   startupPhases: EngineStartupPhases
   /** 监督轮询缓存的最近一次宿主进程常驻内存（kB）；未采样过为 undefined。 */
@@ -425,12 +449,6 @@ export function isRegistrableProjectPath(projectPath: string): boolean {
   return resolve(projectPath) !== "/"
 }
 
-/** cwd -> 会话库目录编码（与 adapter encodeCwdToSessionDirName 同算法：去前导 /，
- * / 换 -，包 --...--；engine 层不反向依赖 api/adapter，就地复制）。 */
-function encodeProbeSessionDirName(cwd: string): string {
-  return `--${cwd.replace(/^\//, "").replaceAll("/", "-")}--`
-}
-
 /** 就绪门禁环境变量解析（任务 7）：
  * - "0"/"false"/"off" → 关（一键逃生口）；
  * - "1"/"true"/"on" → 开；
@@ -451,13 +469,6 @@ export function parseProbeGateEnv(value: string | undefined): boolean {
   return true
 }
 
-/** 探针收尾（close_session）的有界等待：引擎空闲时毫秒级返回；引擎冷启动忙时不等它
- *  （命令已在连接上，宿主终会处理）——否则收尾自身会再耗一个 30s 应答窗，把重发推后。 */
-const PROBE_CLOSE_WAIT_MS = 2_000;
-
-/** 陈旧探针残留的判定年龄：超过它才清，避开并发冷启动的在途探针。 */
-const PROBE_RESIDUE_MIN_AGE_MS = 10 * 60_000;
-
 /** 引擎 RPC 客户端等宿主应答超时（senpi rpc-request-deadline.js REQUEST_DEADLINE_MS=30s，
  *  硬编码）：宿主在期限内既没回结果也没回 queued 确认。按 code 或报文识别——错误经
  *  openBoundSession 包装成 "[session_bind_failed] …：<原文>" 后原文仍在 message 里。
@@ -471,7 +482,7 @@ function isEngineReplyTimeout(err: unknown): boolean {
 const DEFAULT_FACTORY: EngineClientFactory = (opts) => new RpcClient(opts)
 
 export class EngineProcessManager {
-  private readonly opts: Required<Pick<EngineManagerOptions, "idleTimeoutMs" | "activityWindowMs" | "backoffBaseMs" | "backoffMaxMs" | "maxConsecutiveFailures" | "readyProbeIntervalMs" | "readyProbeMaxAttempts" | "healthPingTimeoutMs" | "stopGraceMs" | "probeWriteTimeoutMs" | "startupPatienceMs">> & EngineManagerOptions
+  private readonly opts: Required<Pick<EngineManagerOptions, "idleTimeoutMs" | "activityWindowMs" | "backoffBaseMs" | "backoffMaxMs" | "maxConsecutiveFailures" | "readyProbeIntervalMs" | "readyProbeMaxAttempts" | "healthPingTimeoutMs" | "stopGraceMs" | "probeWriteTimeoutMs" | "bindPersistWaitMs" | "startupPatienceMs" | "maxStalledStarts">> & EngineManagerOptions
   private readonly registry: PidRegistry
   private readonly probe: ProcProbe
   private readonly probeGateEnabled: boolean
@@ -480,7 +491,10 @@ export class EngineProcessManager {
   private warmupHook: WarmupHook | null = null
 
   constructor(options: EngineManagerOptions = {}) {
+    // 显式传入的 undefined 不得盖掉默认值（...options 在前）：调用方常把可选项以
+    // undefined 键传入，盖掉后预算变 NaN、判定失真
     this.opts = {
+      ...options,
       idleTimeoutMs: options.idleTimeoutMs ?? DEFAULTS.idleTimeoutMs,
       activityWindowMs: options.activityWindowMs ?? DEFAULTS.activityWindowMs,
       backoffBaseMs: options.backoffBaseMs ?? DEFAULTS.backoffBaseMs,
@@ -491,8 +505,9 @@ export class EngineProcessManager {
       healthPingTimeoutMs: options.healthPingTimeoutMs ?? DEFAULTS.healthPingTimeoutMs,
       stopGraceMs: options.stopGraceMs ?? DEFAULTS.stopGraceMs,
       probeWriteTimeoutMs: options.probeWriteTimeoutMs ?? DEFAULTS.probeWriteTimeoutMs,
+      bindPersistWaitMs: options.bindPersistWaitMs ?? DEFAULTS.bindPersistWaitMs,
       startupPatienceMs: options.startupPatienceMs ?? DEFAULTS.startupPatienceMs,
-      ...options,
+      maxStalledStarts: options.maxStalledStarts ?? DEFAULTS.maxStalledStarts,
     }
     this.probe = options.probe ?? linuxProcProbe
     this.probeGateEnabled = options.probeGate ?? parseProbeGateEnv(process.env.SENPI_ENGINE_PROBE_GATE)
@@ -715,8 +730,8 @@ export class EngineProcessManager {
       unsubEvent: null,
       unsubExit: null,
       lastExit: null,
-      staleProbePaths: [],
-      startupPhases: { handshakeMs: 0, protocolMs: 0, probeMs: 0, bindMs: 0, retries: 0 },
+      stalledStarts: 0,
+      startupPhases: { handshakeMs: 0, protocolMs: 0, bindMs: 0, retries: 0 },
       lastRssKb: undefined,
     }
     this.engines.set(sessionPath, engine)
@@ -785,7 +800,7 @@ export class EngineProcessManager {
     this.clearTimers(engine)
     this.transition(engine, "starting")
     // 分段计时（2026-11-26 排查增强）：每段耗时与失败发生的阶段进就绪/失败日志；每次启动从零起，不残留上一次的数值
-    const phases: EngineStartupPhases = { handshakeMs: 0, protocolMs: 0, probeMs: 0, bindMs: 0, retries: 0 }
+    const phases: EngineStartupPhases = { handshakeMs: 0, protocolMs: 0, bindMs: 0, retries: 0 }
     engine.startupPhases = phases
     let step: StartupStep = "handshake"
     let mark = this.now()
@@ -794,7 +809,6 @@ export class EngineProcessManager {
       const ms = this.now() - mark
       if (step === "handshake") phases.handshakeMs = ms
       else if (step === "protocol") phases.protocolMs = ms
-      else if (step === "probe_gate") phases.probeMs = ms
       else if (step === "session_bind") phases.bindMs = ms
       step = next
       mark = this.now()
@@ -836,43 +850,17 @@ export class EngineProcessManager {
           `健康检查失败：get_protocol_info 轮询 ${this.opts.readyProbeMaxAttempts} 次未就绪${engine.pid ? `，stderr: ${client.getStderr().slice(-200)}` : ""}`,
         )
       }
-      enter("probe_gate")
-      // 就绪试写门禁（docs08-2026-10-23-24-batch 任务 7，顺序邁守计划书约定：
-      // 健康检查→落盘回传→cwd 校验→试写门禁最后上）：握手通过后、标 ready/承接
-      // 流量前，用一次性探针会话验证引擎写路径真实落盘（t1 根因：引擎口头认领
-      // 不写盘）。失败/超时/畸形响应不标 ready，按 t5 崩溃语义重拉并回传结构化
-      // 错误（lastError 携带 probe_gate_failed 码，与 t6 session_not_persisted 同族
-      // 机器可读约定）。开关 probeGate 可一键关闭（默认开，env SENPI_ENGINE_PROBE_GATE）。
-      // 例外（2026-11-26）：探针 open 撞「引擎未应答」超时不算门禁结论——冷启动初始化期
-      // 宿主不应答，判死重拉只会把已完成的初始化丢掉重来；耐心预算内同进程重发新探针。
-      if (this.probeGateEnabled) {
-        const gate = await this.withStartupPatience(engine, "probe_gate", (budgetMs) =>
-          this.runProbeWriteGate(engine, client, budgetMs),
-        )
-        phases.retries += gate.retries
-        this.purgeStaleProbePaths(engine)
-        if (!gate.ok) {
-          this.emit({
-            type: "process_crashed",
-            projectPath: engine.projectPath,
-            sessionPath: engine.sessionPath,
-            pid: engine.pid,
-            consecutiveRestarts: engine.consecutiveRestarts + 1,
-          })
-          throw new Error(
-            `[probe_gate_failed] 就绪门禁：试写探针未通过（open_session 未落盘/响应畸形/超时，projectPath=${JSON.stringify(engine.projectPath)}）`,
-          )
-        }
-      }
-      // 会话绑定 open（multi-session-parallel T1）：健康检查/试写门禁过后立即 open
-      // 本引擎键定的会话——每引擎只驾驶自己会话（D14）。失败抛错走下方既有 catch
-      // （退避→连续失败达上限 unavailable），引擎换代重拉时随 doStart 重新 open；
-      // 「引擎未应答」超时同样先在耐心预算内原地重发。
+      // 会话绑定 open（multi-session-parallel T1）兼就绪试写门禁（docs08-2026-10-23-24-batch
+      // 任务 7）：健康检查过后立即 open 本引擎键定的会话——每引擎只驾驶自己会话
+      // （D14）；绑定文件是新建的则顺带校验真实落盘（t1 根因：引擎口头认领不写盘）。
+      // 2026-11-27 起不再另开一次性探针会话（冷启动每次少一个 open，省约 9s）。失败抛错
+      // 走下方既有 catch（退避→连续失败达上限 unavailable），引擎换代重拉时随 doStart
+      // 重新 open；「引擎未应答」超时按进展判断是否同进程原地重发。
       enter("session_bind")
       let bindError: unknown
-      const bind = await this.withStartupPatience(engine, "session_bind", async (budgetMs) => {
+      const bind = await this.withStartupPatience(engine, "session_bind", async () => {
         try {
-          await this.openBoundSession(engine, client, budgetMs)
+          await this.openBoundSession(engine, client)
           return "ok" as const
         } catch (err) {
           bindError = err
@@ -880,12 +868,34 @@ export class EngineProcessManager {
         }
       })
       phases.retries += bind.retries
-      enter("ready")
+      // 卡死两种形态：应答窗内 CPU 时间不涨（withStartupPatience 判定）；或超时后重发被宿主拒
+      // session_path_in_use（宿主迟到的 open 处理 + 工作线程无进展隔离）——后者进程其实很忙，
+      // CPU 判不出来，按重发后仍失败识别，同样计入连续卡死
+      const bindMsg = bindError instanceof Error ? bindError.message : ""
+      const doomed = bind.stalled || (bind.retries > 0 && bindMsg.includes("session_path_in_use"))
+      engine.stalledStarts = doomed ? engine.stalledStarts + 1 : 0
       if (!bind.ok) {
+        if (bindError instanceof Error && bindError.message.startsWith("[probe_gate_failed]")) {
+          this.emit({
+            type: "process_crashed",
+            projectPath: engine.projectPath,
+            sessionPath: engine.sessionPath,
+            pid: engine.pid,
+            consecutiveRestarts: engine.consecutiveRestarts + 1,
+          })
+        }
+        if (doomed) {
+          throw new Error(
+            `[startup_stalled] 引擎启动卡死：会话绑定 open ${bind.stalled ? "未应答，且引擎进程在一个应答窗内无进展（CPU 时间未增长）" : "超时后重发被宿主拒绝（session_path_in_use）"}。上次错误：${
+              bindMsg || String(bindError)
+            }`,
+          )
+        }
         throw bindError instanceof Error
           ? bindError
           : new Error(`[session_bind_failed] 会话绑定 open 失败（${engine.sessionPath}）`)
       }
+      enter("ready")
       engine.startedAt = this.now()
       engine.lastActivityAt = this.now()
       engine.consecutiveRestarts = 0
@@ -922,131 +932,70 @@ export class EngineProcessManager {
         err: engine.lastError.slice(0, 300),
       })
       await this.discardClient(engine)
-      this.purgeStaleProbePaths(engine)
       this.scheduleRestart(engine)
-    }
-  }
-
-  /** 就绪试写门禁（任务 7）：一次性探针会话验证写路径落盘。设计要点：
-   * - 探针 id 前缀 `__probe__`（可识别、用后即焚）：引擎侧 close_session + 本地
-   *   探针文件删除，不污染用户会话列表/别名表/claims（全部在 process-manager
-   *   层内闭环，不经过 EngineRuntimeRegistry）；
-   * - 响应严格校验：success=true 且 data.state.sessionId/sessionFile 为字符串且
-   *   sessionFile 必须就是本探针路径（引擎认领到其它路径视为畸形，不放行）；
-   * - 有界等待：open_session 与文件落盘各受 min(probeWriteTimeoutMs, budgetMs) 上限
-   *   （时钟可注入 now，等待步进走 probe.sleep 可注入）；
-   * - 三态返回：ok / reply_timeout（引擎 RPC 客户端等宿主应答超时，调用方在耐心预算内
-   *   原地重发新探针，见 withStartupPatience）/ failed（其余异常、超时、畸形即门禁
-   *   失败），无挂死风险。 */
-  private async runProbeWriteGate(
-    engine: ProjectEngine,
-    client: EngineClientLike,
-    budgetMs: number,
-  ): Promise<"ok" | "reply_timeout" | "failed"> {
-    const probeId = `__probe__${this.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-    const probeDir = join(this.agentDir, "sessions", encodeProbeSessionDirName(engine.projectPath))
-    const probePath = join(probeDir, `${probeId}.jsonl`)
-    const send = (client as unknown as { send?: (m: unknown) => Promise<unknown> }).send
-    if (typeof send !== "function") return "failed"
-    const capMs = Math.min(this.opts.probeWriteTimeoutMs, Math.max(budgetMs, 1))
-    const startedAt = this.now()
-    try {
-      mkdirSync(probeDir, { recursive: true })
-      const res = await this.bounded(
-        send.call(client, {
-          type: "open_session",
-          sessionPath: probePath,
-          ...(this.opts.defaultProvider && this.opts.defaultModel
-            ? { provider: this.opts.defaultProvider, modelId: this.opts.defaultModel }
-            : {}),
-        }),
-        capMs,
-      )
-      // 响应严格校验（malformed-input 类：垃圾/HTML/非 JSON 形态在此一律失败）
-      const env = res as { success?: unknown; data?: { sessionId?: unknown; state?: unknown } | null } | null | undefined
-      if (!env || env.success !== true || typeof env.data !== "object" || env.data === null) {
-        log.warn("engine", "probe_gate", { proj: engine.projectPath, sess: engine.sessionPath, step: "响应非成功帧", detail: JSON.stringify(env)?.slice(0, 300) })
-        return "failed"
-      }
-      const state = env.data.state
-      if (typeof state !== "object" || state === null) {
-        log.warn("engine", "probe_gate", { proj: engine.projectPath, sess: engine.sessionPath, step: "state 缺失/非对象", detail: JSON.stringify(state)?.slice(0, 200) })
-        return "failed"
-      }
-      const claimedId = (state as { sessionId?: unknown }).sessionId
-      const claimedPath = (state as { sessionFile?: unknown }).sessionFile
-      if (typeof claimedId !== "string" || claimedId === "") {
-        log.warn("engine", "probe_gate", { proj: engine.projectPath, sess: engine.sessionPath, step: "sessionId 非法", detail: JSON.stringify(claimedId)?.slice(0, 100) })
-        return "failed"
-      }
-      // 认领路径必须是本探针路径（防误导性成功：引擎拿其它会话文件充数）
-      if (typeof claimedPath !== "string" || resolve(claimedPath) !== resolve(probePath)) {
-        log.warn("engine", "probe_gate", { proj: engine.projectPath, sess: engine.sessionPath, step: "sessionFile 不匹配", claimed: String(claimedPath).slice(0, 200), probe: probePath })
-        return "failed"
-      }
-      // 有界等待探针文件落盘（t6 同族判定：磁盘为准，不以口头认领为准）；open 响应与
-      // 落盘合计不超 capMs
-      const deadline = startedAt + capMs
-      while (!existsSync(probePath) && this.now() < deadline) {
-        await this.probe.sleep(25)
-      }
-      if (!existsSync(probePath)) {
-        log.warn("engine", "probe_gate", { proj: engine.projectPath, sess: engine.sessionPath, step: "探针文件未落盘", waited: capMs, probe: probePath })
-        return "failed"
-      }
-      return "ok"
-    } catch (e) {
-      log.warn("engine", "probe_gate", { proj: engine.projectPath, sess: engine.sessionPath, step: "异常", detail: (e instanceof Error ? e.message : String(e)).slice(0, 300) })
-      return isEngineReplyTimeout(e) ? "reply_timeout" : "failed"
-    } finally {
-      // 即焚：引擎侧关会话 + 本地探针文件删除（成功失败两向都清，防残留）
-      try {
-        await this.bounded(
-          send.call(client, { type: "close_session", sessionId: undefined }),
-          PROBE_CLOSE_WAIT_MS,
-        )
-      } catch {
-        // 关不掉不阻塞门禁结论（进程即将被丢弃/或已 ready 由后续清理兜底）
-      }
-      try {
-        rmSync(probePath, { force: true })
-      } catch {
-        // 尽力清理
-      }
-      engine.staleProbePaths.push(probePath)
     }
   }
 
   /** 会话绑定 open（multi-session-parallel T1）：open 本引擎键定的会话文件。
    * 不携带 provider/model——与 adapter switchTo 的 open 形态一致，会话沿用自身存档
    * 驾驶参数（createSession 的显式参数经 adapter 二次同路径 open 覆盖，F5）。
-   * 响应校验与 probe gate 同族：success 帧且引擎认领的 sessionFile 就是绑定路径，
-   * 认领其它路径视为失败（防误导性成功）。有界等待 min(probeWriteTimeoutMs, budgetMs)
-   * 防悬挂。失败抛错 → 调用方先判是否「引擎未应答」超时（耐心预算内原地重发），
-   * 否则 → doStart 既有 catch → 退避 → 连续失败达上限 unavailable。 */
-  private async openBoundSession(engine: ProjectEngine, client: EngineClientLike, budgetMs: number): Promise<void> {
+   * 响应校验：success 帧且引擎认领的 sessionFile 就是绑定路径，认领其它路径视为
+   * 失败（防误导性成功）。有界等待只兜客户端 30s 应答超时失效的悬挂，不按剩余预算
+   * 截短（预算由 withStartupPatience 在重发之间把关）。失败抛错 → 调用方先判是否
+   * 「引擎未应答」超时（看进展决定原地重发），否则 → doStart 既有 catch → 退避 →
+   * 连续失败达上限 unavailable。
+   *
+   * 兼就绪试写门禁（任务 7；2026-11-27 起并入，不再另开一次性探针会话）：绑定文件在
+   * open 前不存在（新会话，由引擎在 open 时创建）才有验写条件——open 成功后有界等待
+   * 它落盘，磁盘为准不以口头认领为准（t1 根因）；不落盘抛 probe_gate_failed（与 t6
+   * session_not_persisted 同族的机器可读码）。已存在的会话文件无从在启动期验写，由
+   * 发消息后的 session_not_persisted 校验兜底。开关 probeGate 关闭即跳过。 */
+  private async openBoundSession(engine: ProjectEngine, client: EngineClientLike): Promise<void> {
     const send = (client as unknown as { send?: (m: unknown) => Promise<unknown> }).send
     if (typeof send !== "function") {
       throw new Error(`[session_bind_failed] 引擎 client 无 send 面，无法绑定会话：${engine.sessionPath}`)
     }
+    const mustPersist = this.probeGateEnabled && !existsSync(engine.sessionPath)
     let res: { success?: unknown; data?: { state?: { sessionId?: unknown; sessionFile?: unknown } | null } | null } | null | undefined
     try {
-      res = (await this.bounded(
-        send.call(client, { type: "open_session", sessionPath: engine.sessionPath }),
-        Math.min(this.opts.probeWriteTimeoutMs, Math.max(budgetMs, 1)),
-      )) as typeof res
+      res = (await this.bounded(send.call(client, { type: "open_session", sessionPath: engine.sessionPath }))) as typeof res
     } catch (err) {
       // RPC 级失败（引擎拒绝/超时悬挂有界化）同归结构化码族，与 probe_gate_failed 同约定
       const detail = err instanceof Error ? err.message : String(err)
       throw new Error(`[session_bind_failed] 会话绑定 open 调用失败（${engine.sessionPath}）：${detail.slice(0, 200)}`)
     }
     const state = res?.success === true && typeof res.data === "object" && res.data !== null ? res.data.state : undefined
+    // 宿主在客户端应答期限（30s）之后才处理上一次 open 时，重发的 open 会被拒
+    // session_path_in_use（2026-11-27 隔离实例 5.1.84 实测）：会话工作线程已被宿主判无进展，
+    // 本次启动不可用——给人看得懂的错误，并让调用方按卡死计
+    if (res?.success === false && (res as { error?: unknown }).error === "session_path_in_use") {
+      throw new Error(
+        `[session_bind_failed] 会话绑定 open 被拒（session_path_in_use）：宿主在应答期限之后才处理上一次 open，该会话已不可用（${engine.sessionPath}）`,
+      )
+    }
     const claimedPath = typeof state?.sessionFile === "string" ? state.sessionFile : undefined
     const claimedId = typeof state?.sessionId === "string" ? state.sessionId : undefined
     if (res?.success !== true || !claimedPath || !claimedId || resolve(claimedPath) !== resolve(engine.sessionPath)) {
       throw new Error(
         `[session_bind_failed] 会话绑定 open 未认领绑定路径（${engine.sessionPath}）：${JSON.stringify(res)?.slice(0, 300)}`,
       )
+    }
+    if (!mustPersist) return
+    // 有界等待绑定文件落盘（时钟可注入 now，等待步进走 probe.sleep 可注入；真实时钟
+    // 同步兜底，防注入时钟不走时死循环）
+    const deadline = this.now() + this.opts.bindPersistWaitMs
+    const realDeadline = Date.now() + this.opts.bindPersistWaitMs
+    while (!existsSync(engine.sessionPath) && this.now() < deadline && Date.now() < realDeadline) {
+      await this.probe.sleep(25)
+    }
+    if (!existsSync(engine.sessionPath)) {
+      log.warn("engine", "probe_gate", {
+        proj: engine.projectPath,
+        sess: engine.sessionPath,
+        step: "绑定会话文件未落盘",
+        waitedMs: this.opts.bindPersistWaitMs,
+      })
+      throw new Error(`[probe_gate_failed] 就绪门禁：会话绑定已认领但未落盘（${engine.sessionPath}）`)
     }
   }
 
@@ -1069,81 +1018,78 @@ export class EngineProcessManager {
     })
   }
 
-  /** 启动期 open 的原地等待（2026-11-26）：run 返回 "reply_timeout"（引擎 RPC 客户端等
-   *  宿主应答超时，硬编码 30s）时不杀进程，退避后在同一进程上重发，直到成功、其它
-   *  失败或启动耐心预算（进入 starting 起算）用尽。退避臂走 probe.sleep（测试可注入）；
-   *  进程已退出则无从等待，交还崩溃语义。 */
+  /** 启动期 open 的原地等待（2026-11-26；2026-11-27 改为看进展）：run 返回 "reply_timeout"
+   *  （引擎 RPC 客户端等宿主应答超时，硬编码 30s）时不杀进程，在同一进程上重发。
+   *  慢不算失败——这一窗内引擎进程 CPU 时间在涨（STARTUP_STALL_TICKS）就是还在初始化，
+   *  立即重发等到成功；不涨即卡死（典型：宿主在等一个没人应答的确认），立即判失败
+   *  交还崩溃重拉语义，不再干等。兜底：从进入 starting 起超过 startupPatienceMs 仍未成功
+   *  也判失败；读不到 CPU 时间（无 /proc 的平台）时无从看进展，退回固定预算
+   *  STARTUP_PATIENCE_UNMEASURED_MS（显式配置的预算更短则取配置值）。等待臂走
+   *  probe.sleep（测试可注入）；进程已退出则无从等待。 */
   private async withStartupPatience(
     engine: ProjectEngine,
-    step: "probe_gate" | "session_bind",
-    run: (budgetMs: number) => Promise<"ok" | "reply_timeout" | "failed">,
-  ): Promise<{ ok: boolean; retries: number }> {
-    const deadline = (engine.startingAt ?? this.now()) + this.opts.startupPatienceMs
+    step: "session_bind",
+    run: () => Promise<"ok" | "reply_timeout" | "failed">,
+  ): Promise<{ ok: boolean; retries: number; stalled: boolean }> {
+    const startedAt = engine.startingAt ?? this.now()
     for (let attempt = 1; ; attempt++) {
       // retries = 已原地重发的次数（attempt 从 1 起）
-      const done = (ok: boolean): { ok: boolean; retries: number } => ({ ok, retries: attempt - 1 })
+      const done = (ok: boolean, stalled = false): { ok: boolean; retries: number; stalled: boolean } => ({
+        ok,
+        retries: attempt - 1,
+        stalled,
+      })
       if (engine.pid !== undefined && !this.probe.alive(engine.pid)) return done(false)
-      const remainMs = deadline - this.now()
+      const cpuStart = this.cpuTicksOf(engine)
+      const patienceMs =
+        cpuStart === undefined ? Math.min(STARTUP_PATIENCE_UNMEASURED_MS, this.opts.startupPatienceMs) : this.opts.startupPatienceMs
+      const remainMs = startedAt + patienceMs - this.now()
       if (attempt > 1 && remainMs <= 0) {
         log.warn("engine", "startup_exhausted", {
           proj: engine.projectPath,
           sess: engine.sessionPath,
           step,
           attempts: attempt - 1,
-          patienceMs: this.opts.startupPatienceMs,
+          patienceMs,
+          measured: cpuStart !== undefined,
         })
         return done(false)
       }
-      const outcome = await run(remainMs)
+      const outcome = await run()
       if (outcome !== "reply_timeout") return done(outcome === "ok")
-      const waitMs = Math.min(this.opts.backoffBaseMs * 2 ** (attempt - 1), 5_000, remainMs)
+      const cpuEnd = this.cpuTicksOf(engine)
+      const cpuTicks = cpuStart !== undefined && cpuEnd !== undefined ? cpuEnd - cpuStart : undefined
+      // 读不到 CPU 时间 = 无法证伪「在进展」，按有进展处理（兜底预算会把关）
+      const progressing = cpuTicks === undefined || cpuTicks >= STARTUP_STALL_TICKS
       log.warn("engine", "startup_wait", {
         proj: engine.projectPath,
         sess: engine.sessionPath,
         step,
         attempt,
-        waitMs,
+        cpuMs: cpuTicks === undefined ? undefined : cpuTicks * 10,
+        progressing,
         remainMs,
       })
-      await this.probe.sleep(waitMs)
+      if (!progressing) {
+        log.warn("engine", "startup_stalled", {
+          proj: engine.projectPath,
+          sess: engine.sessionPath,
+          step,
+          attempt,
+          cpuMs: (cpuTicks ?? 0) * 10,
+          stallMs: STARTUP_STALL_TICKS * 10,
+        })
+        return done(false, true)
+      }
+      await this.probe.sleep(Math.min(this.opts.backoffBaseMs, STARTUP_RETRY_MS))
     }
   }
 
-  /** 探针残留清理（2026-11-26）。两类：(1) 本次启动里应答超时那次的探针——宿主仍会按序
-   *  处理完并落盘，等同一连接后发的 open 得到应答（或进程已被丢弃）时文件状态已稳定，
-   *  此时补删；(2) 历次启动的陈旧残留——引擎在 close 之后还会为探针会话补写 lifecycle
-   *  记录并建 artifacts 目录，门禁当场的删除删不净（本项目目录累计 96 个）。顺带清掉同
-   *  目录下修改时间早于 PROBE_RESIDUE_MIN_AGE_MS 的 __probe__ 文件与目录，避开在途探针。
-   *  文件时间是真实时钟，这里不走可注入的 now。 */
-  private purgeStaleProbePaths(engine: ProjectEngine): void {
-    for (const p of engine.staleProbePaths.splice(0)) {
-      try {
-        rmSync(p, { force: true })
-      } catch {
-        // 尽力清理
-      }
-    }
-    const probeDir = join(this.agentDir, "sessions", encodeProbeSessionDirName(engine.projectPath))
-    let names: string[]
-    try {
-      names = readdirSync(probeDir)
-    } catch {
-      return
-    }
-    const cutoff = Date.now() - PROBE_RESIDUE_MIN_AGE_MS
-    for (const name of names) {
-      if (!name.startsWith("__probe__")) continue
-      const p = join(probeDir, name)
-      try {
-        const st = statSync(p)
-        if (st.mtimeMs >= cutoff) continue
-        rmSync(p, { force: true, recursive: st.isDirectory() })
-      } catch {
-        // 尽力清理
-      }
-    }
+  /** 引擎进程累计 CPU 时间（时钟滴答）；pid 缺失、进程已退出或探针不支持返回 undefined。 */
+  private cpuTicksOf(engine: ProjectEngine): number | undefined {
+    if (engine.pid === undefined || !this.probe.cpuTicks) return undefined
+    return this.probe.cpuTicks(engine.pid)
   }
-
   /** 采样引擎宿主常驻内存（/proc/<pid>/status VmRSS，kB）：进程在则刷新缓存，读不到
    * （已退出/探针不支持）保留监督轮询的最近一次。 */
   private sampleRss(engine: ProjectEngine): number | undefined {
@@ -1326,13 +1272,16 @@ export class EngineProcessManager {
     // 换件累计（任务 1 指标面）：实际进入换件调度即计（含达上限 unavailable），
     // 与连续失败计数同点位、不同生命周期（永不清零）
     engine.restartCount += 1
-    if (engine.consecutiveRestarts >= this.opts.maxConsecutiveFailures) {
+    // 连续卡死单独设上限（默认 2）：卡死的启动一次要耗一个应答窗，按 5 次连败要等 4 分多钟
+    const stalled = engine.stalledStarts >= this.opts.maxStalledStarts
+    if (stalled || engine.consecutiveRestarts >= this.opts.maxConsecutiveFailures) {
       this.transition(engine, "unavailable")
       this.emit({
         type: "engine_unavailable",
         projectPath: engine.projectPath,
         sessionPath: engine.sessionPath,
-        reason: engine.lastError ?? `连续失败 ${engine.consecutiveRestarts} 次`,
+        reason: engine.lastError ?? (stalled ? `连续 ${engine.stalledStarts} 次启动卡死` : `连续失败 ${engine.consecutiveRestarts} 次`),
+        ...(stalled ? { stalled: true } : {}),
       })
       return
     }

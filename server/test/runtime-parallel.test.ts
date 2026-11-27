@@ -92,20 +92,7 @@ class FakeEngineRpc {
   async send(message: unknown): Promise<{ success: boolean; data: unknown }> {
     const wire = message as { type?: string; sessionPath?: string }
     if (wire.type === "open_session") {
-      const sessionPath = String(wire.sessionPath ?? "")
-      // 试写门禁探针（__probe__ 前缀，用后即焚）：写盘 + 认领本探针路径（门禁以磁盘
-      // 为准），不占用会话绑定态
-      if (sessionPath.includes("__probe__")) {
-        writeFileSync(
-          sessionPath,
-          `${JSON.stringify({ type: "session", version: 3, id: "probe", cwd: this.spawnOpts.cwd, timestamp: new Date().toISOString() })}\n`,
-        )
-        return {
-          success: true,
-          data: { sessionId: `probe-${this.handle}`, state: { sessionId: "probe-durable", sessionFile: sessionPath } },
-        }
-      }
-      return { success: true, data: this.openAt(sessionPath) }
+      return { success: true, data: this.openAt(String(wire.sessionPath ?? "")) }
     }
     if (wire.type === "close_session") return { success: true, data: {} }
     return { success: true, data: { engineVersion: "fake" } }

@@ -8,9 +8,9 @@ import { describe, expect, test, vi } from "vitest"
 
 // 负载下 fork pool 启动风暴会冻结 worker 数秒：等待上界 12s，用例超时 30s（上界远小于 runner 超时）
 vi.setConfig({ testTimeout: 30_000 })
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { EngineProcessManager, isRegistrableProjectPath, parseProbeGateEnv, resolveEnginePaths, type EngineManagerEvent } from "../src/engine/process-manager"
 import { PidRegistry } from "../src/engine/pid-registry"
 import { RPC_CLIENT_CAPABILITIES_ENV } from "../src/engine/rpc-capabilities"
@@ -1254,6 +1254,8 @@ describe("启动日志（2026-11-26 排查增强：分段耗时与内存占用�
     probe: MemProbe
     agentRoot: string
     registryPath: string
+    /** 本夹具专属的全新会话路径（agentRoot 下，随夹具清理；绑定文件起初不存在） */
+    sess: string
   }
   /** 独立夹具：假时钟可注入（now），每个 fake 进程的常驻内存固定 2_000_000kB（≈ 1953MB）。 */
   function makeLogHarness(opts: {
@@ -1264,6 +1266,7 @@ describe("启动日志（2026-11-26 排查增强：分段耗时与内存占用�
     const fakes: FakeRpcClient[] = []
     const probe = new MemProbe()
     const agentRoot = mkdtempSync(join(tmpdir(), "startup-log-"))
+    const sess = join(agentRoot, "sessions", "s-log.jsonl")
     const registryPath = `/tmp/opencode/w2-pm-test/registry-${Math.random().toString(36).slice(2)}.json`
     const m = new EngineProcessManager({
       registryPath,
@@ -1277,6 +1280,7 @@ describe("启动日志（2026-11-26 排查增强：分段耗时与内存占用�
       readyProbeIntervalMs: 5,
       readyProbeMaxAttempts: 10,
       probeWriteTimeoutMs: 2000,
+      bindPersistWaitMs: 300,
       stopGraceMs: 60,
       crashPollMs: 20,
       probe,
@@ -1288,7 +1292,7 @@ describe("启动日志（2026-11-26 排查增强：分段耗时与内存占用�
         return wireProbe(fake, probe)
       },
     })
-    return { m, fakes, probe, agentRoot, registryPath }
+    return { m, fakes, probe, agentRoot, registryPath, sess }
   }
   async function cleanupLog(h: LogHarness): Promise<void> {
     await h.m.stopAll().catch(() => {})
@@ -1300,14 +1304,14 @@ describe("启动日志（2026-11-26 排查增强：分段耗时与内存占用�
   const lineOf = (spy: { mock: { calls: Array<Array<unknown>> } }, ev: string, sess: string): Fields =>
     spy.mock.calls.find((c) => c[0] === "engine" && c[1] === ev && (c[2] as Fields)?.sess === sess)?.[2] as Fields
 
-  test("(i) 就绪日志：总耗时、四段分段、重发次数、常驻内存，各段数值与假时钟推进一致", async () => {
+  test("(i) 就绪日志：总耗时、三段分段、重发次数、常驻内存，各段数值与假时钟推进一致", async () => {
     let clock = 1_000_000
     const infoSpy = vi.spyOn(log, "info")
     const warnSpy = vi.spyOn(log, "warn")
     const h = makeLogHarness({
       now: () => clock,
       onFake: (fake, probe) => {
-        // 假时钟下人为拉长三段：握手 1.8s、协议 1.2s、探针 24s；绑定不占时
+        // 假时钟下人为拉长两段：握手 1.8s、协议 1.2s；绑定 open 即时落盘不占时
         probe.sleep = () => new Promise((r) => setTimeout(r, 1))
         const origStart = fake.start.bind(fake)
         fake.start = async () => {
@@ -1316,35 +1320,29 @@ describe("启动日志（2026-11-26 排查增强：分段耗时与内存占用�
         }
         const origSend = fake.send.bind(fake)
         let pinged = false
-        let probed = false
         fake.send = async (message) => {
           const msg = message as { type?: string; sessionPath?: string }
-          if (msg.type !== "open_session" && msg.type !== "close_session" && !pinged) {
+          if (msg.type !== "open_session" && !pinged) {
             pinged = true
             clock += 1_200
-          }
-          if (msg.type === "open_session" && String(msg.sessionPath).includes("__probe__") && !probed) {
-            probed = true
-            clock += 24_000
           }
           return origSend(message)
         }
       },
     })
     try {
-      const snap = await h.m.ensureRunning(SESS_A1, PROJ)
+      const snap = await h.m.ensureRunning(h.sess, PROJ)
       expect(snap.state).toBe("ready")
-      expect(lineOf(infoSpy, "ready", SESS_A1)).toMatchObject({
+      expect(lineOf(infoSpy, "ready", h.sess)).toMatchObject({
         pid: h.fakes[0].pid,
-        startupMs: 27_000,
+        startupMs: 3_000,
         handshakeMs: 1_800,
         protocolMs: 1_200,
-        probeMs: 24_000,
         bindMs: 0,
         retries: 0,
         rssMB: 1953,
       })
-      expect(lineOf(warnSpy, "start_failed", SESS_A1)).toBeUndefined()
+      expect(lineOf(warnSpy, "start_failed", h.sess)).toBeUndefined()
     } finally {
       await cleanupLog(h)
       infoSpy.mockRestore()
@@ -1352,15 +1350,15 @@ describe("启动日志（2026-11-26 排查增强：分段耗时与内存占用�
     }
   })
 
-  test("(ii) 探针首次未应答原地重发 → 就绪日志 retries=1", async () => {
+  test("(ii) 绑定 open 首次未应答原地重发 → 就绪日志 retries=1", async () => {
     const infoSpy = vi.spyOn(log, "info")
     const h = makeLogHarness({ onFake: (fake) => {
-      fake.probeOpenReplyTimeouts = 1
+      fake.boundOpenReplyTimeouts = 1
     } })
     try {
-      await h.m.ensureRunning(SESS_A1, PROJ)
-      expect(h.fakes[0].probeOpened).toHaveLength(2)
-      expect(lineOf(infoSpy, "ready", SESS_A1)).toMatchObject({ retries: 1 })
+      await h.m.ensureRunning(h.sess, PROJ)
+      expect(h.fakes[0].boundOpened).toHaveLength(2)
+      expect(lineOf(infoSpy, "ready", h.sess)).toMatchObject({ retries: 1 })
     } finally {
       await cleanupLog(h)
       infoSpy.mockRestore()
@@ -1370,18 +1368,19 @@ describe("启动日志（2026-11-26 排查增强：分段耗时与内存占用�
   test("(iii) 启动失败日志：记下失败发生在哪一段、此前各段耗时与当时内存", async () => {
     const warnSpy = vi.spyOn(log, "warn")
     const h = makeLogHarness({ onFake: (fake, _probe, n) => {
-      if (n === 0) fake.probeClaimOnly = true // 首个引擎口头认领不落盘：门禁失败
+      if (n === 0) fake.bindClaimOnly = true // 首个引擎口头认领不落盘：绑定段落盘校验失败
     } })
     try {
-      const snap = await h.m.ensureRunning(SESS_A1, PROJ)
+      const snap = await h.m.ensureRunning(h.sess, PROJ)
       expect(snap.state).toBe("backoff")
-      const f = lineOf(warnSpy, "start_failed", SESS_A1)
-      expect(f).toMatchObject({ pid: h.fakes[0].pid, step: "probe_gate", retries: 0, rssMB: 1953 })
+      const f = lineOf(warnSpy, "start_failed", h.sess)
+      expect(f).toMatchObject({ pid: h.fakes[0].pid, step: "session_bind", retries: 0, rssMB: 1953 })
       expect(String(f?.err)).toContain("probe_gate_failed")
-      for (const k of ["startupMs", "handshakeMs", "protocolMs", "probeMs", "bindMs"]) {
+      for (const k of ["startupMs", "handshakeMs", "protocolMs", "bindMs"]) {
         expect(typeof f?.[k]).toBe("number")
       }
-      expect(f?.probeMs as number).toBeGreaterThanOrEqual(2000) // 落盘等待等满了门禁窗
+      expect(f?.bindMs as number).toBeGreaterThanOrEqual(300) // 落盘等待等满了校验窗
+      expect(f && "probeMs" in f).toBe(false) // 探针段已并入绑定
     } finally {
       await cleanupLog(h)
       warnSpy.mockRestore()
@@ -1396,15 +1395,15 @@ describe("启动日志（2026-11-26 排查增强：分段耗时与内存占用�
       }
     } })
     try {
-      await h.m.ensureRunning(SESS_A1, PROJ) // 第一个引擎正常就绪（分段有值）
+      await h.m.ensureRunning(h.sess, PROJ) // 第一个引擎正常就绪（分段有值）
       expect(h.fakes.length).toBe(1)
       h.fakes[0].crash()
       // 第二个引擎握手即失败 → backoff → 第三个引擎正常就绪
-      await waitFor(() => h.fakes.length === 3 && h.m.getStatus(SESS_A1)?.state === "ready")
+      await waitFor(() => h.fakes.length === 3 && h.m.getStatus(h.sess)?.state === "ready")
       const failed = warnSpy.mock.calls.filter((c) => c[0] === "engine" && c[1] === "start_failed")
       expect(failed).toHaveLength(1)
-      // 握手段的耗时是失败前的实际耗时（数字）；后三段还没走到，必须是 0
-      expect(failed[0][2]).toMatchObject({ step: "handshake", protocolMs: 0, probeMs: 0, bindMs: 0, retries: 0 })
+      // 握手段的耗时是失败前的实际耗时（数字）；后两段还没走到，必须是 0
+      expect(failed[0][2]).toMatchObject({ step: "handshake", protocolMs: 0, bindMs: 0, retries: 0 })
       expect(typeof (failed[0][2] as Fields)?.handshakeMs).toBe("number")
       expect(String((failed[0][2] as Fields)?.err)).toContain("spawn failed")
     } finally {
@@ -1418,18 +1417,18 @@ describe("启动日志（2026-11-26 排查增强：分段耗时与内存占用�
     const warnSpy = vi.spyOn(log, "warn")
     const h = makeLogHarness()
     try {
-      await h.m.ensureRunning(SESS_A1, PROJ)
+      await h.m.ensureRunning(h.sess, PROJ)
       h.fakes[0].crash()
       // 进程已消失：取就绪/监督轮询缓存的最近一次采样
-      expect(lineOf(warnSpy, "crash", SESS_A1)).toMatchObject({ pid: h.fakes[0].pid, rssMB: 1953 })
+      expect(lineOf(warnSpy, "crash", h.sess)).toMatchObject({ pid: h.fakes[0].pid, rssMB: 1953 })
     } finally {
       await cleanupLog(h)
     }
     const h2 = makeLogHarness({ idleTimeoutMs: 60 })
     try {
-      await h2.m.ensureRunning(SESS_A1, PROJ)
-      await waitFor(() => h2.m.getStatus(SESS_A1)?.state === "stopped")
-      expect(lineOf(infoSpy, "reclaimed", SESS_A1)).toMatchObject({ reason: "idle_timeout", rssMB: 1953 })
+      await h2.m.ensureRunning(h2.sess, PROJ)
+      await waitFor(() => h2.m.getStatus(h2.sess)?.state === "stopped")
+      expect(lineOf(infoSpy, "reclaimed", h2.sess)).toMatchObject({ reason: "idle_timeout", rssMB: 1953 })
     } finally {
       await cleanupLog(h2)
       infoSpy.mockRestore()
@@ -1438,12 +1437,14 @@ describe("启动日志（2026-11-26 排查增强：分段耗时与内存占用�
   })
 })
 
-describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7）", () => {
+describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7；2026-11-27 并入会话绑定 open）", () => {
   function makeGateHarness(opts: {
     probeGate?: boolean
-    fakeSetup?: (fake: FakeRpcClient, n: number) => void
+    fakeSetup?: (fake: FakeRpcClient, n: number, probe: MemProbe) => void
     maxConsecutiveFailures?: number
+    maxStalledStarts?: number
     probeWriteTimeoutMs?: number
+    bindPersistWaitMs?: number
     startupPatienceMs?: number
   } = {}): {
     m: EngineProcessManager
@@ -1452,10 +1453,13 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7）", () => {
     events: EngineManagerEvent[]
     agentRoot: string
     registryPath: string
+    /** 本夹具专属的全新会话路径（agentRoot 下，随夹具清理；绑定文件起初不存在） */
+    sess: string
   } {
     const fakes: FakeRpcClient[] = []
     const probe = new MemProbe()
     const agentRoot = mkdtempSync(join(tmpdir(), "gate-agent-"))
+    const sess = join(agentRoot, "sessions", "s-gate.jsonl")
     const registryPath = `/tmp/opencode/w2-pm-test/registry-${Math.random().toString(36).slice(2)}.json`
     const events: EngineManagerEvent[] = []
     const m = new EngineProcessManager({
@@ -1467,20 +1471,22 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7）", () => {
       readyProbeIntervalMs: 5,
       readyProbeMaxAttempts: 10,
       maxConsecutiveFailures: opts.maxConsecutiveFailures ?? 99,
+      maxStalledStarts: opts.maxStalledStarts,
       probeWriteTimeoutMs: opts.probeWriteTimeoutMs ?? 2000,
+      bindPersistWaitMs: opts.bindPersistWaitMs ?? 300,
       startupPatienceMs: opts.startupPatienceMs,
       stopGraceMs: 60,
       crashPollMs: 20,
       probe,
       clientFactory: (o) => {
         const fake = new FakeRpcClient(o)
-        opts.fakeSetup?.(fake, fakes.length)
+        opts.fakeSetup?.(fake, fakes.length, probe)
         fakes.push(fake)
         return wireProbe(fake, probe)
       },
     })
     m.onEvent((e) => events.push(e))
-    return { m, fakes, probe, events, agentRoot, registryPath }
+    return { m, fakes, probe, events, agentRoot, registryPath, sess }
   }
 
   async function cleanupGate(h: ReturnType<typeof makeGateHarness>) {
@@ -1489,66 +1495,54 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7）", () => {
     rmSync(h.agentRoot, { recursive: true, force: true })
   }
 
-  test("(a) 门禁开 + 探针成功 → ready，单次 spawn，探针即焚无残留", async () => {
+  test("(a) 门禁开 + 绑定会话是新建的 → open 后落盘校验通过 → ready，单次 spawn，只发过一次绑定 open（不再另开探针）", async () => {
     const h = makeGateHarness({ probeGate: true })
     try {
-      const snap = await h.m.ensureRunning(SESS_A1, PROJ)
+      expect(existsSync(h.sess)).toBe(false)
+      const snap = await h.m.ensureRunning(h.sess, PROJ)
       expect(snap.state).toBe("ready")
       expect(h.fakes.length).toBe(1)
-      expect(h.fakes[0].probeOpened.length).toBe(1)
-      expect(h.fakes[0].probeOpened[0]).toContain("__probe__")
-      // 即焚：引擎侧探针会话已关，本地探针文件已删，sessions 目录零残留
-      expect(h.fakes[0].probeSessionsOpen).toEqual([])
-      expect(h.fakes[0].probeCloseCalls).toBe(1)
-      const sessionsDir = join(h.agentRoot, "sessions")
-      const residue = existsSync(sessionsDir) ? readdirSync(sessionsDir).flatMap((d) => readdirSync(join(sessionsDir, d))) : []
-      expect(residue).toEqual([])
+      expect(h.fakes[0].boundOpened).toEqual([h.sess])
+      expect(existsSync(h.sess)).toBe(true)
       // 不污染注册表：只登 eid 引擎 pid
       const rows = new PidRegistry(h.registryPath).load()
       expect(rows.map((r) => r.pid)).toEqual([h.fakes[0].pid])
-      expect(rows.every((r) => !r.projectPath.includes("probe"))).toBe(true)
       expect(h.events.some((e) => e.type === "process_crashed")).toBe(false)
     } finally {
       await cleanupGate(h)
     }
   })
 
-  test("(b) 门禁开 + 认领不落盘（t1 病态）→ 不 ready，崩溃重拉语义 + 结构化错误 + 无残留", async () => {
-    let spawnCount = 0
+  test("(b) 门禁开 + 认领不落盘（t1 病态）→ 不 ready，崩溃重拉语义 + 结构化错误；重拉的健康引擎 ready", async () => {
     const h = makeGateHarness({
       probeGate: true,
       fakeSetup: (fake, n) => {
-        if (n === 0) fake.probeClaimOnly = true // 首个引擎：口头认领不写盘
+        if (n === 0) fake.bindClaimOnly = true // 首个引擎：口头认领不写盘
       },
     })
     try {
-      const snap = await h.m.ensureRunning(SESS_A1, PROJ)
+      const snap = await h.m.ensureRunning(h.sess, PROJ)
       expect(snap.state).not.toBe("ready") // 不标 ready
       expect(snap.state).toBe("backoff") // 崩溃重拉语义：退避已调度
       expect(snap.lastError).toContain("probe_gate_failed") // 结构化码（t6 同族约定）
       expect(snap.lastError).toContain("就绪门禁")
       expect(h.events.some((e) => e.type === "process_crashed" && e.pid === h.fakes[0].pid)).toBe(true)
-      // 调用方拿不到 ready 引擎（ getClient 未开放）
-      expect(h.m.getClient(SESS_A1)).toBeUndefined()
-      // 重拉：第二个（健康）引擎通过门禁后 ready
-      await waitFor(() => h.fakes.length === 2 && h.m.getStatus(SESS_A1)?.state === "ready")
-      expect(h.m.getStatus(SESS_A1)?.pid).toBe(h.fakes[1].pid)
-      // 失败向也无残留：首引擎探针即焚（认领不落盘本无文件，引擎侧会话已关）
-      expect(h.fakes[0].probeSessionsOpen).toEqual([])
-      const sessionsDir = join(h.agentRoot, "sessions")
-      const residue = existsSync(sessionsDir) ? readdirSync(sessionsDir).flatMap((d) => readdirSync(join(sessionsDir, d))) : []
-      expect(residue).toEqual([])
-      void spawnCount
+      // 调用方拿不到 ready 引擎（getClient 未开放）
+      expect(h.m.getClient(h.sess)).toBeUndefined()
+      // 重拉：第二个（健康）引擎真实落盘后 ready
+      await waitFor(() => h.fakes.length === 2 && h.m.getStatus(h.sess)?.state === "ready")
+      expect(h.m.getStatus(h.sess)?.pid).toBe(h.fakes[1].pid)
+      expect(existsSync(h.sess)).toBe(true)
     } finally {
       await cleanupGate(h)
     }
   })
 
   test.each([
-    ["垃圾响应", (f: FakeRpcClient): void => { f.probeOpenGarbage = true }],
-    ["open 挂死（超时有界）", (f: FakeRpcClient): void => { f.probeOpenHang = true }],
-    ["认领其它路径（误导性成功）", (f: FakeRpcClient): void => { f.probeClaimOtherPath = true }],
-  ] as const)("(b 变体) 门禁开 + %s → 不 ready + probe_gate_failed", async (label: string, setup: (f: FakeRpcClient) => void) => {
+    ["垃圾响应", (f: FakeRpcClient): void => { f.bindOpenGarbage = true }],
+    ["open 挂死（超时有界）", (f: FakeRpcClient): void => { f.bindOpenHang = true }],
+    ["认领其它路径（误导性成功）", (f: FakeRpcClient): void => { f.bindClaimOtherPath = true }],
+  ] as const)("(b 变体) 绑定 open %s → 不 ready + session_bind_failed（响应校验在绑定段拦截）", async (label: string, setup: (f: FakeRpcClient) => void) => {
     const h = makeGateHarness({
       probeGate: true,
       probeWriteTimeoutMs: 300, // 挂死臂有界
@@ -1557,28 +1551,47 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7）", () => {
       },
     })
     try {
-      const snap = await h.m.ensureRunning(SESS_A1, PROJ)
+      const snap = await h.m.ensureRunning(h.sess, PROJ)
       expect(snap.state).not.toBe("ready")
-      expect(snap.lastError).toContain("probe_gate_failed")
-      expect(h.fakes[0].probeOpened).toHaveLength(1) // 不是「引擎未应答」超时：不重发
+      expect(snap.lastError).toContain("session_bind_failed")
+      expect(h.fakes[0].boundOpened).toHaveLength(1) // 不是「引擎未应答」超时：不重发
       void label
     } finally {
       await cleanupGate(h)
     }
   })
 
-  test("(c) 门禁关 → 旁路：认领不落盘的引擎照常 ready，探针零发出（与 main 行为一致）", async () => {
+  test("(c) 门禁关 → 旁路：认领不落盘的引擎照常 ready（绑定文件始终不存在），与 main 行为一致", async () => {
     const h = makeGateHarness({
       probeGate: false,
       fakeSetup: (fake) => {
-        fake.probeClaimOnly = true // 若门禁误开，此引擎必被拦
+        fake.bindClaimOnly = true // 若门禁误开，此引擎必被拦
       },
     })
     try {
-      const snap = await h.m.ensureRunning(SESS_A1, PROJ)
+      const snap = await h.m.ensureRunning(h.sess, PROJ)
       expect(snap.state).toBe("ready")
       expect(h.fakes.length).toBe(1)
-      expect(h.fakes[0].probeOpened).toEqual([]) // 未发过探针
+      expect(h.fakes[0].boundOpened).toEqual([h.sess])
+      expect(existsSync(h.sess)).toBe(false)
+      expect(h.events.some((e) => e.type === "process_crashed")).toBe(false)
+    } finally {
+      await cleanupGate(h)
+    }
+  })
+
+  test("(c 续) 门禁开 + 绑定文件已存在（老会话）→ 启动期无从验写：认领不落盘也 ready", async () => {
+    const h = makeGateHarness({
+      probeGate: true,
+      fakeSetup: (fake) => {
+        fake.bindClaimOnly = true
+      },
+    })
+    try {
+      mkdirSync(dirname(h.sess), { recursive: true })
+      writeFileSync(h.sess, `${JSON.stringify({ type: "session", version: 3, id: "old" })}\n`)
+      const snap = await h.m.ensureRunning(h.sess, PROJ)
+      expect(snap.state).toBe("ready")
       expect(h.events.some((e) => e.type === "process_crashed")).toBe(false)
     } finally {
       await cleanupGate(h)
@@ -1610,51 +1623,22 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7）", () => {
   test("(d 续) 构造缺省走环境变量：SENPI_ENGINE_PROBE_GATE=0 → 门禁关旁路生效", async () => {
     const h = makeGateHarness({
       fakeSetup: (fake) => {
-        fake.probeClaimOnly = true
+        fake.bindClaimOnly = true
       },
     })
     try {
       // setup.ts 已把 env 设为 "0"：未显式传 probeGate 的构造走 env 解析
-      const snap = await h.m.ensureRunning(SESS_A1, PROJ)
+      const snap = await h.m.ensureRunning(h.sess, PROJ)
       expect(snap.state).toBe("ready")
-      expect(h.fakes[0].probeOpened).toEqual([])
+      expect(h.fakes[0].boundOpened).toEqual([h.sess])
+      expect(existsSync(h.sess)).toBe(false)
     } finally {
       await cleanupGate(h)
     }
   })
 
-  describe("启动耐心：open 撞引擎未应答超时原地重发（2026-11-26）", () => {
-    /** 探针目录下的残留文件（迟到落盘清理断言用）。 */
-    function listSessions(h: { agentRoot: string }): string[] {
-      const sessionsDir = join(h.agentRoot, "sessions")
-      return existsSync(sessionsDir) ? readdirSync(sessionsDir).flatMap((d) => readdirSync(join(sessionsDir, d))) : []
-    }
-
-    test("(e) 探针 open 首次引擎未应答 → 不杀引擎，退避后同进程重发新探针，单次 spawn 到 ready，迟到落盘被清", async () => {
-      const h = makeGateHarness({
-        probeGate: true,
-        startupPatienceMs: 5_000,
-        fakeSetup: (fake) => {
-          fake.probeOpenReplyTimeouts = 1
-        },
-      })
-      try {
-        const snap = await h.m.ensureRunning(SESS_A1, PROJ)
-        expect(snap.state).toBe("ready")
-        expect(h.fakes.length).toBe(1) // 没有判死换代重拉
-        expect(h.fakes[0].stopCount).toBe(0)
-        expect(h.fakes[0].probeOpened).toHaveLength(2) // 同一进程上重发了一次
-        expect(h.fakes[0].probeOpened[1]).not.toBe(h.fakes[0].probeOpened[0]) // 全新探针 id
-        expect(h.events.some((e) => e.type === "process_crashed")).toBe(false)
-        expect(h.fakes[0].probeSessionsOpen).toEqual([]) // 两次探针会话都被关
-        // 首次超时的探针被宿主迟到处理落了盘：门禁收尾后目录零残留
-        expect(listSessions(h)).toEqual([])
-      } finally {
-        await cleanupGate(h)
-      }
-    })
-
-    test("(f) 会话绑定 open 首次引擎未应答 → 原地重发成功，单次 spawn 到 ready", async () => {
+  describe("启动看进展：open 撞引擎未应答超时（2026-11-26 原地重发；2026-11-27 改看进展）", () => {
+    test("(e) 绑定 open 首次引擎未应答 → 不杀引擎，同进程立即重发，单次 spawn 到 ready", async () => {
       const h = makeGateHarness({
         probeGate: true,
         startupPatienceMs: 5_000,
@@ -1663,63 +1647,120 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7）", () => {
         },
       })
       try {
-        const snap = await h.m.ensureRunning(SESS_A1, PROJ)
+        const snap = await h.m.ensureRunning(h.sess, PROJ)
         expect(snap.state).toBe("ready")
-        expect(h.fakes.length).toBe(1)
-        expect(h.fakes[0].boundOpened).toEqual([SESS_A1, SESS_A1])
+        expect(h.fakes.length).toBe(1) // 没有判死换代重拉
+        expect(h.fakes[0].stopCount).toBe(0)
+        expect(h.fakes[0].boundOpened).toEqual([h.sess, h.sess]) // 同一进程上重发了一次
         expect(h.events.some((e) => e.type === "process_crashed")).toBe(false)
       } finally {
         await cleanupGate(h)
       }
     })
 
-    test("(g) 持续未应答到预算用尽 → probe_gate_failed + 判死一次，重发次数有界，后续引擎照常 ready", async () => {
+    test("(f) 引擎进程 CPU 时间在涨（还在初始化）→ 持续重发直到成功，慢不算失败", async () => {
       const h = makeGateHarness({
-        probeGate: true,
-        startupPatienceMs: 260, // 退避 20→40→80ms：首次之外至多再发 3 次（第 4 次后余量归零）
-        fakeSetup: (fake, n) => {
-          if (n === 0) fake.probeOpenReplyTimeouts = Number.MAX_SAFE_INTEGER
+        startupPatienceMs: 5_000,
+        fakeSetup: (fake, _n, probe) => {
+          fake.boundOpenReplyTimeouts = 4 // 前 4 次未应答，第 5 次成功
+          const orig = fake.send.bind(fake)
+          fake.send = async (message) => {
+            if ((message as { type?: string }).type === "open_session") {
+              // 每个应答窗内干了 1s CPU（100 滴答）：有进展
+              probe.cpuTicksByPid.set(fake.pid, (probe.cpuTicksByPid.get(fake.pid) ?? 0) + 100)
+            }
+            return orig(message)
+          }
         },
       })
       try {
-        const snap = await h.m.ensureRunning(SESS_A1, PROJ)
-        expect(snap.state).toBe("backoff")
-        expect(snap.lastError).toContain("probe_gate_failed")
-        const sent = h.fakes[0].probeOpened.length
-        expect(sent).toBeGreaterThanOrEqual(2) // 首次超时后确实原地重发过
-        expect(sent).toBeLessThanOrEqual(4) // 预算内不无限重发
-        expect(h.events.filter((e) => e.type === "process_crashed")).toHaveLength(1)
-        await waitFor(() => h.fakes.length === 2 && h.m.getStatus(SESS_A1)?.state === "ready")
-        expect(listSessions(h)).toEqual([])
+        const snap = await h.m.ensureRunning(h.sess, PROJ)
+        expect(snap.state).toBe("ready")
+        expect(h.fakes.length).toBe(1)
+        expect(h.fakes[0].boundOpened).toHaveLength(5)
+        expect(h.fakes[0].stopCount).toBe(0)
       } finally {
         await cleanupGate(h)
       }
     })
 
-    test("(h) 门禁收尾顺带清扫陈旧探针残留（jsonl 与 artifacts 目录），新鲜的与在途的不动", async () => {
-      const h = makeGateHarness({ probeGate: true })
+    test("(g) CPU 时间不涨（卡死）→ 不干等：立即判卡死失败，连续两次 → unavailable（事件带 stalled）", async () => {
+      const warnSpy = vi.spyOn(log, "warn")
+      const h = makeGateHarness({
+        startupPatienceMs: 60_000, // 兜底预算远未到：只能是无进展判定收的场
+        fakeSetup: (fake, _n, probe) => {
+          fake.boundOpenReplyTimeouts = Number.MAX_SAFE_INTEGER
+          probe.cpuTicksByPid.set(fake.pid, 5_000) // 恒定：应答窗内零增长
+        },
+      })
       try {
-        await h.m.ensureRunning(SESS_A1, PROJ)
-        const sessionsDir = join(h.agentRoot, "sessions")
-        const probeDir = join(sessionsDir, readdirSync(sessionsDir)[0])
-        // 历次启动留下的残留：文件与 artifacts 目录各一，修改时间在 11 分钟前
-        const staleFile = join(probeDir, "__probe__stale.jsonl")
-        const staleDir = join(probeDir, "__probe__stale-artifacts")
-        const freshFile = join(probeDir, "__probe__fresh.jsonl")
-        writeFileSync(staleFile, "{}\n")
-        mkdirSync(staleDir)
-        writeFileSync(freshFile, "{}\n")
-        const elevenMinutesAgo = new Date(Date.now() - 11 * 60_000)
-        utimesSync(staleFile, elevenMinutesAgo, elevenMinutesAgo)
-        utimesSync(staleDir, elevenMinutesAgo, elevenMinutesAgo)
-        await h.m.stop(SESS_A1)
-        const snap = await h.m.ensureRunning(SESS_A1, PROJ) // 再次冷启动，门禁收尾时清扫
-        expect(snap.state).toBe("ready")
-        expect(existsSync(staleFile)).toBe(false)
-        expect(existsSync(staleDir)).toBe(false)
-        expect(existsSync(freshFile)).toBe(true)
+        const snap = await h.m.ensureRunning(h.sess, PROJ)
+        expect(snap.state).toBe("backoff") // 第一次卡死：stalledStarts=1，退避重拉
+        expect(snap.lastError).toContain("startup_stalled")
+        expect(h.fakes[0].boundOpened).toHaveLength(1) // 无进展不重发
+        await waitFor(() => h.m.getStatus(h.sess)?.state === "unavailable")
+        expect(h.fakes.length).toBe(2)
+        const ev = h.events.find((e) => e.type === "engine_unavailable")
+        expect(ev).toMatchObject({ stalled: true })
+        expect(String((ev as { reason?: string } | undefined)?.reason)).toContain("startup_stalled")
+        expect(warnSpy.mock.calls.filter((c) => c[0] === "engine" && c[1] === "startup_stalled")).toHaveLength(2)
       } finally {
         await cleanupGate(h)
+        warnSpy.mockRestore()
+      }
+    })
+
+    test("(i) 超时后重发被拒 session_path_in_use（宿主迟到处理，进程其实很忙 CPU 判不出卡死）→ 按卡死计：连续两次 → unavailable", async () => {
+      const h = makeGateHarness({
+        startupPatienceMs: 60_000,
+        fakeSetup: (fake, _n, probe) => {
+          fake.boundOpenReplyTimeouts = 1
+          fake.bindInUseAfterTimeout = true
+          const orig = fake.send.bind(fake)
+          fake.send = async (message) => {
+            if ((message as { type?: string }).type === "open_session") {
+              // 每个应答窗内干了 15s CPU：有进展，CPU 判据不成立
+              probe.cpuTicksByPid.set(fake.pid, (probe.cpuTicksByPid.get(fake.pid) ?? 0) + 1500)
+            }
+            return orig(message)
+          }
+        },
+      })
+      try {
+        const snap = await h.m.ensureRunning(h.sess, PROJ)
+        expect(snap.state).toBe("backoff")
+        expect(snap.lastError).toContain("session_path_in_use")
+        expect(snap.lastError).toContain("startup_stalled")
+        expect(h.fakes[0].boundOpened).toHaveLength(2) // 超时 → 重发一次 → 被拒
+        await waitFor(() => h.m.getStatus(h.sess)?.state === "unavailable")
+        expect(h.fakes.length).toBe(2)
+        expect(h.events.find((e) => e.type === "engine_unavailable")).toMatchObject({ stalled: true })
+      } finally {
+        await cleanupGate(h)
+      }
+    })
+
+    test("(h) 读不到 CPU 时间（无 /proc）→ 按有进展处理，预算用尽才判失败（退回固定预算，显式更短取显式值）", async () => {
+      const warnSpy = vi.spyOn(log, "warn")
+      const h = makeGateHarness({
+        startupPatienceMs: 200,
+        fakeSetup: (fake) => {
+          fake.boundOpenReplyTimeouts = Number.MAX_SAFE_INTEGER
+        },
+      })
+      try {
+        const snap = await h.m.ensureRunning(h.sess, PROJ)
+        expect(snap.state).toBe("backoff")
+        expect(snap.lastError).not.toContain("startup_stalled") // 不是无进展判定
+        const sent = h.fakes[0].boundOpened.length
+        expect(sent).toBeGreaterThanOrEqual(2) // 预算内确实重发过
+        expect(sent).toBeLessThanOrEqual(50) // 预算用尽即停，不无限重发
+        const exhausted = warnSpy.mock.calls.filter((c) => c[0] === "engine" && c[1] === "startup_exhausted")
+        expect(exhausted).toHaveLength(1)
+        expect(exhausted[0][2]).toMatchObject({ patienceMs: 200, measured: false })
+      } finally {
+        await cleanupGate(h)
+        warnSpy.mockRestore()
       }
     })
   })

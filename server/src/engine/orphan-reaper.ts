@@ -32,6 +32,9 @@ export interface ProcProbe {
   sleep(ms: number): Promise<void>
   /** /proc/<pid>/status 的 VmRSS（kB）：引擎宿主常驻内存采样；不可读或平台不支持返回 undefined。 */
   rssKb?(pid: number): number | undefined
+  /** /proc/<pid>/stat 的 utime+stime（时钟滴答，用户态固定 100 滴答/秒）：引擎进程累计 CPU 时间，
+   *  启动期“是否有进展”的判据；不可读或平台不支持返回 undefined。 */
+  cpuTicks?(pid: number): number | undefined
 }
 
 export const linuxProcProbe: ProcProbe = {
@@ -76,6 +79,18 @@ export const linuxProcProbe: ProcProbe = {
     try {
       const m = /^VmRSS:\s+(\d+) kB$/m.exec(readFileSync(`/proc/${pid}/status`, "utf8"))
       return m ? Number(m[1]) : undefined
+    } catch {
+      return undefined
+    }
+  },
+  cpuTicks(pid) {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+      // comm 可含空格与括号，取最后一个 ")" 之后：[0]=state，[11]=utime，[12]=stime
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(/\s+/)
+      const utime = Number(fields[11])
+      const stime = Number(fields[12])
+      return Number.isFinite(utime) && Number.isFinite(stime) ? utime + stime : undefined
     } catch {
       return undefined
     }

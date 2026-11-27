@@ -5,14 +5,16 @@
 
 import { type RpcClientEvent, type RpcClientOptions, type EngineClientLike } from "../src/engine/process-manager"
 import type { ProcProbe } from "../src/engine/orphan-reaper"
-import { writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, writeFileSync } from "node:fs"
+import { dirname } from "node:path"
 
 export type WireEvent = RpcClientEvent | (Record<string, unknown> & { type: string })
 
 /** mock 子进程：可手动 emit wire 事件、crash() 模拟 transport 断开、控制健康检查与 stop 行为。
- * 就绪门禁（docs08 任务 7）：默认以「健康引擎」姿态处理探针 open_session（真实写盘
- * + 规范响应）；可编程切换认领不落盘/垃圾响应/挂死/认领其它路径四种病态，以及
- * 「引擎未应答」超时（启动耐心回归，前 N 次抛应答超时）。 */
+ * 会话绑定 open（2026-11-27 起就绪试写门禁并入绑定 open，不再另开探针会话）：默认以
+ * 「健康引擎」姿态处理——绑定文件不存在则真实写盘（引擎在 open 时创建会话文件）+ 规范
+ * 响应；可编程切换认领不落盘/垃圾响应/挂死/认领其它路径四种病态，以及「引擎未应答」
+ * 超时（启动看进展回归，前 N 次抛应答超时）。 */
 export class FakeRpcClient implements EngineClientLike {
   static nextPid = 5000
 
@@ -29,27 +31,22 @@ export class FakeRpcClient implements EngineClientLike {
   /** send 永不落定（测健康守卫 ping 超时臂）。 */
   probeHang = false
   probeAttempts = 0
-  /** 门禁探针：认领成功但不写盘（t1 病态）。 */
-  probeClaimOnly = false
-  /** 门禁探针：open_session 回垃圾响应（非规范结构）。 */
-  probeOpenGarbage = false
-  /** 门禁探针：open_session 挂死不落定。 */
-  probeOpenHang = false
-  /** 门禁探针：认领到其它路径（误导性成功）。 */
-  probeClaimOtherPath = false
-  /** 探针 open_session 收到的 sessionPath（断言门禁确实发过探针）。 */
-  readonly probeOpened: string[] = []
-  /** 门禁探针：前 N 次 open_session 抛「引擎未应答」超时（senpi rpc 客户端 30s 应答上限的线上形态）。 */
-  probeOpenReplyTimeouts = 0
-  /** 会话绑定 open（非探针路径）：前 N 次抛「引擎未应答」超时。 */
+  /** 会话绑定 open：认领成功但不写盘（t1 病态——口头认领；绑定文件是新建的才被门禁拦）。 */
+  bindClaimOnly = false
+  /** 会话绑定 open：回垃圾响应（非规范结构）。 */
+  bindOpenGarbage = false
+  /** 会话绑定 open：挂死不落定。 */
+  bindOpenHang = false
+  /** 会话绑定 open：认领到其它路径（误导性成功）。 */
+  bindClaimOtherPath = false
+  /** 会话绑定 open：前 N 次抛「引擎未应答」超时（senpi rpc 客户端 30s 应答上限的线上形态）。 */
   boundOpenReplyTimeouts = 0
-  /** 非探针 open_session 收到的 sessionPath（绑定重发计数）。 */
+  /** 会话绑定 open：超时之后的 open 被宿主拒 session_path_in_use（宿主在客户端应答期限之后
+   *  才处理上一次 open，5.1.84 隔离实例实测形态）。 */
+  bindInUseAfterTimeout = false
+  private timedOut = false
+  /** 会话绑定 open 收到的 sessionPath（重发计数）。 */
   readonly boundOpened: string[] = []
-  /** 应答超时的探针路径：宿主迟到处理后才落盘，下一次 open 到达时补写（同一连接按序处理）。 */
-  private readonly lateProbePaths: string[] = []
-  /** 引擎侧当前仍打开的探针会话（即焚验证：门禁收尾后应为空）。 */
-  readonly probeSessionsOpen: string[] = []
-  probeCloseCalls = 0
 
   private listeners: Array<(e: RpcClientEvent) => void> = []
   private disconnectCb: ((error: unknown) => void) | undefined
@@ -93,52 +90,28 @@ export class FakeRpcClient implements EngineClientLike {
 
   async send(message: unknown): Promise<{ success: boolean; data: unknown }> {
     const msg = message as { type?: string; sessionPath?: string }
-    // 门禁探针面：独立于健康检查计数（probeAttempts 语义保持不变）
+    // 会话绑定 open 面：独立于健康检查计数（probeAttempts 语义保持不变）
     if (msg?.type === "open_session") {
       const sessionPath = String(msg.sessionPath ?? "")
-      const isProbe = sessionPath.includes("__probe__")
-      if (isProbe) this.probeOpened.push(sessionPath)
-      else this.boundOpened.push(sessionPath)
-      // 上一次应答超时的探针此刻才被宿主处理完（同一连接按序处理）：补上它的迟到落盘
-      for (const late of this.lateProbePaths.splice(0)) {
-        writeFileSync(late, `${JSON.stringify({ type: "session", version: 3, id: "probe", cwd: "/probe" })}\n`)
-      }
-      const timeouts = isProbe ? this.probeOpenReplyTimeouts : this.boundOpenReplyTimeouts
-      if (timeouts > 0) {
-        if (isProbe) {
-          this.probeOpenReplyTimeouts -= 1
-          this.probeSessionsOpen.push(sessionPath)
-          this.lateProbePaths.push(sessionPath)
-        } else {
-          this.boundOpenReplyTimeouts -= 1
-        }
+      this.boundOpened.push(sessionPath)
+      if (this.boundOpenReplyTimeouts > 0) {
+        this.boundOpenReplyTimeouts -= 1
+        this.timedOut = true
         throw engineReplyTimeoutError("open_session")
       }
-      if (!isProbe) {
-        // 非探针 open（门禁外场景）：按健康引擎规范响应但不落盘语义不变
-        return { success: true, data: { sessionId: "rpc-x", state: { sessionId: "d-x", sessionFile: sessionPath } } }
+      if (this.bindInUseAfterTimeout && this.timedOut) {
+        return { success: false, data: {}, error: "session_path_in_use" } as unknown as { success: boolean; data: unknown }
       }
-      this.probeSessionsOpen.push(sessionPath)
-      if (this.probeOpenHang) return new Promise(() => {})
-      if (this.probeOpenGarbage) {
+      if (this.bindOpenHang) return new Promise(() => {})
+      if (this.bindOpenGarbage) {
         return { success: true, data: { html: "<html>garbage</html>" } }
       }
-      const claimed = this.probeClaimOtherPath
-        ? sessionPath.replace("__probe__", "__other__")
-        : sessionPath
-      if (!this.probeClaimOnly) {
-        writeFileSync(claimed, `${JSON.stringify({ type: "session", version: 3, id: "probe", cwd: "/probe" })}\n`)
+      const claimed = this.bindClaimOtherPath ? sessionPath.replace(/\.jsonl$/, "-other.jsonl") : sessionPath
+      if (!this.bindClaimOnly && !existsSync(claimed)) {
+        mkdirSync(dirname(claimed), { recursive: true })
+        writeFileSync(claimed, `${JSON.stringify({ type: "session", version: 3, id: "s-x", cwd: this.spawnOpts.cwd })}\n`)
       }
-      return {
-        success: true,
-        data: { sessionId: `rpc-probe-${this.probeOpened.length}`, state: { sessionId: "__probe__durable", sessionFile: claimed } },
-      }
-    }
-    if (msg?.type === "close_session") {
-      this.probeCloseCalls += 1
-      const idx = this.probeSessionsOpen.length - 1
-      if (idx >= 0) this.probeSessionsOpen.splice(idx, 1)
-      return { success: true, data: {} }
+      return { success: true, data: { sessionId: "rpc-x", state: { sessionId: "d-x", sessionFile: claimed } } }
     }
     this.probeAttempts++
     if (this.probeHang) return new Promise(() => {})
@@ -166,8 +139,11 @@ export class MemProbe implements ProcProbe {
   readonly signals: Array<{ pid: number; sig: NodeJS.Signals }> = []
   /** 可配置的进程常驻内存（kB），rssKb 的取值来源（启动日志回归）。 */
   readonly rssKbByPid = new Map<number, number>()
+  /** 可配置的进程累计 CPU 时间（时钟滴答），cpuTicks 的取值来源（启动看进展回归）；
+   *  缺席 = 读不到（模拟无 /proc 平台），由用例按需递增模拟“在干活”。 */
+  readonly cpuTicksByPid = new Map<number, number>()
 
-  add(pid: number, info: { cwd?: string; argv?: string[] } = {}): void {
+  add(pid: number, info: { cwd?: string; argv?: string[]; zombie?: boolean } = {}): void {
     this.procs.set(pid, info)
   }
 
@@ -195,6 +171,10 @@ export class MemProbe implements ProcProbe {
 
   rssKb(pid: number): number | undefined {
     return this.rssKbByPid.get(pid)
+  }
+
+  cpuTicks(pid: number): number | undefined {
+    return this.cpuTicksByPid.get(pid)
   }
 
   sleep(ms: number): Promise<void> {
