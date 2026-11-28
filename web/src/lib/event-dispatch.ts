@@ -750,6 +750,20 @@ export function dispatchSseEvent(eventType: string, data: string, cursor: number
   }
   const sessionId =
     durableSessionId ?? (wireSessionId !== null ? (wireToDurable.get(wireSessionId) ?? wireSessionId) : null);
+  // 压缩生命周期帧留痕（2026-11-28）：先于路由门记录——信封与 wire 都不带会话身份的帧
+  // 会在下一行被丢弃，「压缩中」进行条因此永不点亮；session=- 即此情形。replay 标重放
+  // 窗口（刷新/重连后的回放）内的帧，与实时到达区分。
+  if (wire.type === "compaction_start" || wire.type === "compaction_end") {
+    diag.info("run", "frame", {
+      session: sessionId?.slice(0, 8) ?? "-",
+      type: wire.type,
+      reason: typeof wire.reason === "string" ? wire.reason : "-",
+      status: typeof wire.status === "string" ? wire.status : "-",
+      replay: useMessagesStore.getState().replayRecovering,
+      durable: durableSessionId?.slice(0, 8) ?? "-",
+      wire: wireSessionId?.slice(0, 8) ?? "-",
+    });
+  }
   if (!sessionId) return; // 无会话路由信息的桥级事件不进 store
 
   // D18 诊断（ul_omo_debug_sse 开关）：帧到达 + 分发目标键 + 与选中键的错配信号。

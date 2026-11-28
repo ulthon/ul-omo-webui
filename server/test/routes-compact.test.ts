@@ -33,6 +33,7 @@ import type {
 } from "../src/adapter/engine-adapter"
 import { ApiError } from "../src/api/http"
 import { COMPACT_HTTP_TIMEOUT_MS } from "../src/api/routes-session"
+import { log, type LogEntry } from "../src/obs/logger"
 
 const COMPACT_RESULT: EngineCompactResult = {
   summary: "压缩摘要",
@@ -227,6 +228,72 @@ describe("POST /api/sessions/:id/compact 超时映射（docs08-r6 任务 18 ④�
     const body = (await res.json()) as { error: { code: string; message: string } };
     expect(body.error.code).toBe("already_processing");
     expect(body.error.message).toBe("回合进行中");
+  });
+});
+
+/** 本进程 logger 环形缓冲里的 [compact] 行，按会话 id 隔离（同文件其余用例走 s1） */
+function compactLogs(session: string, ev: "settled" | "timeout"): LogEntry[] {
+  return log.entries().filter((e) => e.mod === "compact" && e.ev === ev && e.f?.session === session);
+}
+
+describe("POST /api/sessions/:id/compact 链路日志（2026-11-28）", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test("引擎侧成功 → settled 一行 info：ok/before/after/ms", async () => {
+    const res = await buildApp(new FakeGateway()).request("/api/sessions/log-ok/compact", { method: "POST" });
+    expect(res.status).toBe(200);
+    const hits = compactLogs("log-ok", "settled");
+    expect(hits).toHaveLength(1);
+    expect(hits[0].lvl).toBe("info");
+    expect(hits[0].f).toMatchObject({ ok: true, before: 32881, after: 9120 });
+    expect(typeof hits[0].f?.ms).toBe("number");
+  });
+
+  test("网关拒绝 → settled 一行 warn：ApiError 带 status/code，其余带 error 原文", async () => {
+    const gateway = new FakeGateway();
+    gateway.compactError = new ApiError(409, "already_processing", "回合进行中");
+    const res = await buildApp(gateway).request("/api/sessions/log-409/compact", { method: "POST" });
+    expect(res.status).toBe(409);
+    const rejected = compactLogs("log-409", "settled");
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].lvl).toBe("warn");
+    expect(rejected[0].f).toMatchObject({ ok: false, status: 409, code: "already_processing" });
+    expect(rejected[0].f?.error).toBeUndefined();
+
+    const gateway2 = new FakeGateway();
+    gateway2.compactError = new Error("RPC socket hung up");
+    const res2 = await buildApp(gateway2).request("/api/sessions/log-500/compact", { method: "POST" });
+    expect(res2.status).toBe(500);
+    const crashed = compactLogs("log-500", "settled");
+    expect(crashed).toHaveLength(1);
+    expect(crashed[0].f).toMatchObject({ ok: false, error: "RPC socket hung up" });
+    expect(crashed[0].f?.code).toBeUndefined();
+  });
+
+  test("HTTP 期限先到 → timeout 一行；引擎迟到成败仍落 settled（此前静默吞掉）", async () => {
+    vi.useFakeTimers();
+    const gateway = new FakeGateway();
+    let settleEngine: ((v: { result: EngineCompactResult; usage: EngineUsageStats }) => void) | undefined;
+    (gateway as unknown as { compact: (id: string) => Promise<{ result: EngineCompactResult; usage: EngineUsageStats }> }).compact =
+      () => new Promise((resolve) => {
+        settleEngine = resolve;
+      });
+    const resPromise = buildApp(gateway).request("/api/sessions/log-late/compact", { method: "POST" });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(COMPACT_HTTP_TIMEOUT_MS + 5);
+    expect((await resPromise).status).toBe(504);
+    const timeouts = compactLogs("log-late", "timeout");
+    expect(timeouts).toHaveLength(1);
+    expect(timeouts[0].lvl).toBe("warn");
+    expect(compactLogs("log-late", "settled")).toHaveLength(0);
+
+    settleEngine?.({ result: COMPACT_RESULT, usage: USAGE });
+    await vi.advanceTimersByTimeAsync(0);
+    const late = compactLogs("log-late", "settled");
+    expect(late).toHaveLength(1);
+    expect(late[0].f).toMatchObject({ ok: true, before: 32881, after: 9120 });
   });
 });
 

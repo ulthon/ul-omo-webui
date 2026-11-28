@@ -1,9 +1,10 @@
 // /compact 执行与刷新协调（docs08-r5 任务 8）。composer 与斜杠命令下拉共用：
 // 直调压缩端点 → 游标增量刷新消息 → 广播 usage 刷新（水位环/状态条重拉权威快照）。
-// 错误不上捕获（原样上抛 ApiError），由调用方行内/toast 明示——失败保留输入语义在
+// 错误仅留痕后原样上抛（ApiError），由调用方行内/toast 明示——失败保留输入语义在
 // 调用方落地。
 import { fmtInt, type MessageKey } from "@/i18n/i18n";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
+import { diag } from "@/lib/diag";
 import { useMessagesStore } from "@/stores/messages";
 import type { CompactReceipt } from "@/lib/api";
 
@@ -31,7 +32,31 @@ export function broadcastUsageRefresh(): void {
  * （context-ring / status-bar）重拉权威快照，水位环即时反映压缩效果。
  */
 export async function runCompact(sessionId: string): Promise<CompactReceipt> {
-  const receipt = await api.compactSession(sessionId);
+  // 手动压缩链路留痕（2026-11-28）：request 记用户动作时刻；result 记服务端回执——成功
+  // 带前后水位与耗时，失败带 HTTP 状态与业务码（409 already_processing=回合进行中被拒、
+  // 504 compact_timeout=HTTP 期限先到、后台仍在压缩）。与服务端 [compact] settled 及
+  // fe.run 的 compaction 帧对照，即「前台操作 → 后台结果 → 界面是否收到帧」全链。
+  const startedAt = Date.now();
+  diag.info("compact", "request", { session: sessionId.slice(0, 8) });
+  let receipt: CompactReceipt;
+  try {
+    receipt = await api.compactSession(sessionId);
+  } catch (err) {
+    diag.warn("compact", "result", {
+      session: sessionId.slice(0, 8),
+      ok: false,
+      ms: Date.now() - startedAt,
+      ...(err instanceof ApiError ? { status: err.status, code: err.code } : {}),
+    });
+    throw err;
+  }
+  diag.info("compact", "result", {
+    session: sessionId.slice(0, 8),
+    ok: true,
+    ms: Date.now() - startedAt,
+    before: receipt.tokensBefore,
+    after: receipt.tokensAfter ?? receipt.usage.contextUsage?.tokens,
+  });
   const cur = useMessagesStore.getState().bySession[sessionId];
   const cursor = cur?.loaded ? (cur.cursor ?? undefined) : undefined;
   try {

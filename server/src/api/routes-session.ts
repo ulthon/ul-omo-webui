@@ -47,6 +47,7 @@ import {
   type CompactionSummaryRow,
 } from "../adapter/session-file";
 import { debugPerfOn } from "../conf/diagnostics-flags";
+import { log } from "../obs/logger";
 import { logPerfHttp } from "./perf";
 
 const THINKING_LEVELS: ReadonlySet<string> = new Set(["low", "high", "max"]);
@@ -795,8 +796,32 @@ export function createSessionRoutes(deps: ApiDeps & { titleGen?: TitleGenService
     // 同步 RPC 入口保留（fire-and-forget 红线：仍是 await 整链回执）；仅加超时映射——
     // 期限内网关拒绝（409 already_processing 等）原样先到上抛，语义零改动；
     // 超时后放弃等待，迟到成败静默吞掉（防 unhandled rejection，结果由事件流补偿）
+    const startedAt = Date.now();
     const compactPromise = deps.engines.compact(id);
-    void compactPromise.catch(() => {});
+    // 压缩链路留痕（2026-11-28）：引擎侧成败记一行 settled——此前仅 5xx 经 route 包装
+    // 落日志，成功与 409 拒绝（回合进行中/已压缩过）零痕迹，超时后的迟到成败也被吞掉，
+    // 「手动 /compact 界面不进压缩态」无从归因。本行同时承担防 unhandled rejection。
+    void compactPromise.then(
+      ({ result }) => {
+        log.info("compact", "settled", {
+          session: id,
+          ok: true,
+          ms: Date.now() - startedAt,
+          before: result.tokensBefore,
+          after: result.estimatedTokensAfter,
+        });
+      },
+      (err: unknown) => {
+        log.warn("compact", "settled", {
+          session: id,
+          ok: false,
+          ms: Date.now() - startedAt,
+          ...(err instanceof ApiError
+            ? { status: err.status, code: err.code }
+            : { error: err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200) }),
+        });
+      },
+    );
     let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       const { result, usage } = await Promise.race([
@@ -816,6 +841,12 @@ export function createSessionRoutes(deps: ApiDeps & { titleGen?: TitleGenService
         ...(result.estimatedTokensAfter !== undefined ? { tokensAfter: result.estimatedTokensAfter } : {}),
         usage,
       });
+    } catch (err) {
+      // HTTP 期限先到：与引擎侧 settled（迟到）分行记录，两行时间差即后台压缩剩余时长
+      if (err instanceof ApiError && err.code === "compact_timeout") {
+        log.warn("compact", "timeout", { session: id, ms: Date.now() - startedAt });
+      }
+      throw err;
     } finally {
       if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
     }

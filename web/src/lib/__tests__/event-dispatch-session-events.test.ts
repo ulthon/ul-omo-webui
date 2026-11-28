@@ -2,7 +2,7 @@
 // messages store sessionEvents 含对应事件行；重放窗口与同模型重申不追加；纯 UI 反馈
 // （复制成功）不进消息流只走 toast；notify 错误语义分级纠偏（tone=error → error 常驻）。
 // @ts-nocheck
-import { describe, expect, test, beforeEach, afterEach } from "vitest";
+import { describe, expect, test, beforeEach, afterEach, vi } from "vitest";
 
 const { useMessagesStore } = await import("@/stores/messages");
 const { useQueueStore } = await import("@/stores/queue");
@@ -11,6 +11,7 @@ const { useUiStore } = await import("@/stores/ui");
 const { dispatchSseEvent, resetDispatchState } = await import("@/lib/event-dispatch");
 const { mergeSessionEventLines } = await import("@/components/chat/message-items");
 const { api } = await import("@/lib/api");
+const { diag } = await import("@/lib/diag");
 
 const ORIGINAL_LIST = api.listMessages;
 
@@ -78,6 +79,45 @@ describe("r10 todo 7：三类事件进消息流", () => {
     emit("s1", { type: "compaction_end", status: "completed" }, 102);
     dispatchSseEvent("replay_done", "{}", 103);
     expect(linesOf("s1")).toHaveLength(0);
+  });
+
+  test("(a4) 压缩生命周期帧进 fe.run 日志：reason/status/路由键原样；缺会话身份的帧也留痕（session=-）且不置位进行条", () => {
+    const infoSpy = vi.spyOn(diag, "info");
+    try {
+      useMessagesStore.setState({ bySession: { s1: slot() }, replayRecovering: false });
+      emit("s1", { type: "compaction_start", reason: "manual" });
+      emit("s1", { type: "compaction_end", status: "completed" });
+      // 信封与 wire 都不带会话身份：路由门丢弃，日志仍记一行
+      dispatchSseEvent("wire", JSON.stringify({ event: { type: "compaction_start", reason: "manual" } }), 104);
+      // 丢帧后果：进行条不置位（上一帧 end 已清，无身份的帧不改态）
+      expect(useMessagesStore.getState().bySession.s1.compacting).toBe(false);
+      // 重放窗口内的帧（刷新/重连后的回放）以 replay=true 区分
+      useMessagesStore.setState({ bySession: { s1: slot() }, replayRecovering: false });
+      dispatchSseEvent("replay_begin", "{}", 105);
+      emit("s1", { type: "compaction_start", reason: "threshold" }, 106);
+      dispatchSseEvent("replay_done", "{}", 107);
+
+      const frames = infoSpy.mock.calls.filter(([mod, ev]) => mod === "run" && ev === "frame");
+      expect(frames.map(([, , f]) => f.type)).toEqual([
+        "compaction_start",
+        "compaction_end",
+        "compaction_start",
+        "compaction_start",
+      ]);
+      expect(frames[0][2]).toMatchObject({
+        session: "s1",
+        type: "compaction_start",
+        reason: "manual",
+        status: "-",
+        replay: false,
+        durable: "s1",
+      });
+      expect(frames[1][2]).toMatchObject({ session: "s1", type: "compaction_end", reason: "-", status: "completed", replay: false });
+      expect(frames[2][2]).toMatchObject({ session: "-", durable: "-", wire: "-" });
+      expect(frames[3][2]).toMatchObject({ session: "s1", reason: "threshold", replay: true });
+    } finally {
+      infoSpy.mockRestore();
+    }
   });
 
   test("(b) 排队→引擎队列交接（ordered 新增项）→ queued 事件行携首行片段；重复全量与投递不重复报", () => {

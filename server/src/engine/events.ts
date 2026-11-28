@@ -98,6 +98,21 @@ export class EventBus {
   publish(projectPath: string, event: RpcClientEvent, sessionPath?: string): BridgeEvent {
     this.cursor += 1
     const bridge: BridgeEvent = { id: this.cursor, projectPath, sessionPath, event }
+    // 压缩生命周期帧留痕（2026-11-28）：compaction_start/end 是前端「压缩中」进行条的
+    // 唯一驱动源，info 级常开——手动 /compact（reason=manual）与自动压缩的帧是否到达
+    // 事件桥、带不带会话身份（wire=路由句柄、sp=绑定会话文件），此前日志零痕迹。只读
+    // 帧体，不改写帧序（FIFO 契约不受影响）。
+    const wire = event as { type?: unknown; reason?: unknown; status?: unknown; sessionId?: unknown }
+    if (wire.type === "compaction_start" || wire.type === "compaction_progress" || wire.type === "compaction_end") {
+      log.info("compact", "frame", {
+        id: bridge.id,
+        type: wire.type as string,
+        reason: typeof wire.reason === "string" ? wire.reason : undefined,
+        status: typeof wire.status === "string" ? wire.status : undefined,
+        sp: sessionPath,
+        wire: typeof wire.sessionId === "string" ? wire.sessionId.slice(0, 16) : undefined,
+      })
+    }
     // 采集增强批：帧级观测（debug 级，默认零输出）；debug 门控先行省字段构造
     if (log.isDebugEnabled()) {
       const rawType = (event as { type?: unknown }).type
