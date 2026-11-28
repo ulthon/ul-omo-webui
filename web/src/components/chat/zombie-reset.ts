@@ -66,6 +66,7 @@ export async function reconcilePendingState(
       const askedAtMs = typeof frame.askedAtMs === "number" ? frame.askedAtMs : Date.now();
       useQuestionsStore.getState().reconcileRequest(sessionId, {
         id: frame.id,
+        toolCallId: frame.toolCallId,
         waitForAnswer: frame.waitForAnswer === true,
         questions: frame.questions,
         deadlineAtMs: frame.deadlineAtMs,

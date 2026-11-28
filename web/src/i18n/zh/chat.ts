@@ -234,6 +234,16 @@ export const chat = {
     hintPending: "有待答提问",
     hintCount: "共 {n} 个",
     hintView: "查看",
+    // 提问记录卡（question-history-card.tsx，2026-11-28）
+    historyAnswered: "已回答",
+    historyTimedOut: "已超时",
+    historyCancelled: "已取消",
+    historyPending: "答案稍后送达",
+    historyNoResult: "无回答记录",
+    historyAnswer: "回答",
+    historyComment: "补充说明",
+    historyCollapse: "收起提问记录",
+    historyExpand: "展开提问记录",
   },
   // permission-card.tsx 权限卡片 chrome（引擎传入的 title/message 不在域内）。
   // kindChoice（docs08-r6 任务 6 ③）：非权限 select（提问降级/登录选择）的中性标题

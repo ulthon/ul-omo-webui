@@ -10,6 +10,7 @@ import type { WireEntry, WireMessage } from "@/lib/api";
 import type { MessageKey } from "@/i18n/i18n";
 import { memoryMarkerOf, type MemoryMarker } from "@/lib/memory-entries";
 import type { QuestionRequest, QuestionResolvedSummary } from "@/stores/questions";
+import { settledAskUserIds } from "./question-history-data";
 
 /** 压缩摘要标记（docs08-r6 任务 18 ③）：顶层 type:"compaction" 条目派生。字段形态
  *  钉死于 task-3 枚举（.omo/evidence/docs08-r6/task-3-enumeration.md §三）：summary
@@ -405,8 +406,10 @@ export function mergeSessionEventLines(
 /** 提问卡合成层（r11 todo 6d）：每张 pending 卡各自渲染于各自锚点 entry 之后（不做
  *  多卡折叠收敛）；锚点解析不出（提问先于任何消息/锚条目被压缩出窗/显式 null）时挂
  *  消息流末尾（流式气泡之前——提问先于其后的流式输出发生）。落定瞬态摘要行
- *  （r11 todo 6e）同规则插在同一锚点位。纯函数：不改入参，无重复列（卡片只来源于
- *  questions store，帧重投由 pushRequest 同 id 去重兑底）。 */
+ *  （r11 todo 6e）同规则插在同一锚点位；2026-11-28 起该行只兜工具结果条目到达前的空档：
+ *  会话条目里已有同 id 提问结果时回看卡（QuestionHistoryCard）已承载题目与答案，摘要行
+ *  不再插入以免重复。纯函数：不改入参，无重复列（卡片只来源于 questions store，帧重投由
+ *  pushRequest 同 id 去重兑底）。 */
 export function mergeQuestionCards(
   items: ChatListItem[],
   entries: readonly WireEntry[],
@@ -414,6 +417,7 @@ export function mergeQuestionCards(
   resolvedSummaries: ReadonlyArray<QuestionResolvedSummary> = [],
 ): ChatListItem[] {
   if (requests.length === 0 && resolvedSummaries.length === 0) return items;
+  const settled = resolvedSummaries.length > 0 ? settledAskUserIds(entries) : null;
   const ordOf = new Map<string, number>();
   entries.forEach((e, i) => {
     if (typeof e.id === "string" && e.id !== "" && !ordOf.has(e.id)) ordOf.set(e.id, i);
@@ -467,13 +471,14 @@ export function mergeQuestionCards(
       total: requests.length,
     })),
   );
-  resolvedSummaries.forEach((summary) =>
+  resolvedSummaries.forEach((summary) => {
+    if (settled?.has(summary.toolCallId ?? summary.id)) return;
     insertAtAnchor(summary.anchorEntryId, () => ({
       key: `question-resolved-${summary.id}`,
       kind: "questionResolved",
       summary,
-    })),
-  );
+    }));
+  });
   return out;
 }
 

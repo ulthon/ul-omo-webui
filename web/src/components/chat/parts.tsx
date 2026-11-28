@@ -1,6 +1,8 @@
 // part 渲染分发（todo 16 建分发点；todo 17 起工具卡片接管）：
 //   text → Markdown；thinking → ThinkingBlock；toolCall → name=todo 走 TodoList 结构化清单
-//   （todo-list.tsx，details 缺失时组件内自行降级 ToolCard），其余工具 → ToolCard（tool-card.tsx，
+//   （todo-list.tsx，details 缺失时组件内自行降级 ToolCard），name=ask_user_question 走
+//   QuestionHistoryCard 只读回看卡（question-history-card.tsx，2026-11-28：题目/选项/所选从会话
+//   落盘条目派生，刷新与翻历史可回看；待答期让位流内交互卡），其余工具 → ToolCard（tool-card.tsx，
 //   含结果折叠展示，toolResult 消息经 toolCallId 关联进卡片，不再单独渲染 ToolResultLine）；
 //   image → 内联缩略 + 灯箱；image_ref → 占位降级（todo 23）；error → 红色错误卡
 //   （message-error-part，模型侧错误 429 限流/额度用完/上下文超限等：文本鸭子形提取
@@ -20,6 +22,8 @@ import { ThinkingBlock } from "./thinking-block";
 import { ToolCard } from "./tool-card";
 import { ImagePart, ImageRefPlaceholder } from "./image-lightbox";
 import { TodoList } from "./todo-list";
+import { QuestionHistoryCard } from "./question-history-card";
+import { isAskUserToolCall } from "./question-history-data";
 import { CircleAlert } from "lucide-react";
 import { errorCategoryOf, ERROR_KIND_KEYS } from "./message-items";
 
@@ -158,6 +162,11 @@ export function PartView({
             args={part.arguments}
             live={live}
           />
+        );
+      }
+      if (isAskUserToolCall(part)) {
+        return (
+          <QuestionHistoryCard sessionId={sessionId} toolCallId={toolCallId} args={part.arguments} live={live} />
         );
       }
       return (

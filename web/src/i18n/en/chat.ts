@@ -235,6 +235,16 @@ export const chat = {
     hintPending: "Questions pending",
     hintCount: "{n} total",
     hintView: "View",
+    // question-history-card.tsx (2026-11-28)
+    historyAnswered: "Answered",
+    historyTimedOut: "Timed out",
+    historyCancelled: "Cancelled",
+    historyPending: "Answer will arrive later",
+    historyNoResult: "No answer recorded",
+    historyAnswer: "Answer",
+    historyComment: "Notes",
+    historyCollapse: "Collapse question record",
+    historyExpand: "Expand question record",
   },
   // permission-card.tsx
   permissionCard: {

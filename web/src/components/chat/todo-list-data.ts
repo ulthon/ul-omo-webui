@@ -72,7 +72,7 @@ export function parseTodoSnapshot(message: WireMessage | null, runResult: unknow
 /** entries 中按 toolCallId 反向找配对的 toolResult 消息（引用稳定：命中返回消息对象本身）。
  *  entry.type 双形态：GET messages 定格条目 "message"，SSE 实时入列 wire 原样 "message_start"/"message_end"。 */
 export function findToolResultMessage(
-  entries: { type: string; message?: unknown }[],
+  entries: readonly { type: string; message?: unknown }[],
   toolCallId: string,
 ): WireMessage | null {
   for (let i = entries.length - 1; i >= 0; i--) {

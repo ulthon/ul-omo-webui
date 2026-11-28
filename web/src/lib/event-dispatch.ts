@@ -878,6 +878,7 @@ export function dispatchSseEvent(eventType: string, data: string, cursor: number
         if (wire.waitForAnswer === true) sessions.setRunState(sessionId, "waiting", "frame:extension_ui_request/question");
         const request: QuestionRequest = {
           id: wire.id,
+          toolCallId: typeof wire.toolCallId === "string" ? wire.toolCallId : null,
           waitForAnswer: wire.waitForAnswer === true,
           questions,
           deadlineAtMs: typeof wire.deadlineAtMs === "number" ? wire.deadlineAtMs : Date.now() + 30 * 60_000,

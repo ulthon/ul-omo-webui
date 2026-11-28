@@ -32,8 +32,10 @@ export interface QuestionSpec {
 }
 
 export interface QuestionRequest {
-  /** wire extension_ui_request 的 id（应答回传用） */
+  /** wire extension_ui_request 的 id（应答回传用；RPC 桥自生成的 uuid，不等于 toolCallId） */
   id: string;
+  /** wire 帧 toolCallId（= ask_user_question 工具调用的 toolCallId，回看卡据此让位；老引擎缺席为 null） */
+  toolCallId: string | null;
   /** true=阻塞回合等答案；false=回合继续、答案稍后以用户消息回投 */
   waitForAnswer: boolean;
   questions: QuestionSpec[];
@@ -69,6 +71,8 @@ export interface QuestionResolvedSummary {
   anchorEntryId: string | null;
   /** wire question_resolved.outcome（answered/timed_out/cancelled/…；文案映射在渲染层） */
   outcome: string;
+  /** 落定前请求的 toolCallId（回看卡已承载同调用时摘要行不再插入） */
+  toolCallId: string | null;
   /** 首题题干首行截断（摘要行提示用） */
   snippet: string;
 }
@@ -133,7 +137,7 @@ export const useQuestionsStore = create<QuestionsState>()((set) => ({
           ...s.bySession,
           [sessionId]: queue.map((r) =>
             r.id === request.id
-              ? { ...r, anchorEntryId: request.anchorEntryId, askedAtMs: request.askedAtMs, deadlineAtMs: request.deadlineAtMs }
+              ? { ...r, toolCallId: request.toolCallId, anchorEntryId: request.anchorEntryId, askedAtMs: request.askedAtMs, deadlineAtMs: request.deadlineAtMs }
               : r,
           ),
         },
@@ -186,7 +190,7 @@ export const useQuestionsStore = create<QuestionsState>()((set) => ({
         bySession: { ...s.bySession, [sessionId]: queue!.filter((r) => r.id !== id) },
         resolvedSummaries: {
           ...s.resolvedSummaries,
-          [sessionId]: [...lines, { id, anchorEntryId: req.anchorEntryId, outcome, snippet }],
+          [sessionId]: [...lines, { id, toolCallId: req.toolCallId, anchorEntryId: req.anchorEntryId, outcome, snippet }],
         },
         drafts,
       };
