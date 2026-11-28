@@ -193,9 +193,13 @@ interface UiState {
   /** 斜杠命令集版本号（批次三）：commands_changed 帧到达即 +1，composer 下拉
    *  开着时据此重拉 getCommands（服务端缓存已被同事件失效，立取新值） */
   slashCommandsVersion: number;
-  /** 输入框回填注入（速清批 27c）：排队条「编辑」撤销后取回文本进输入框；ifEmpty
-   *  （2026-11-27）：仅输入框为空时回填（启动期排队失败退回原文，不覆盖用户新打的内容） */
-  composerInject: { seq: number; text: string; ifEmpty?: boolean } | null;
+  /** 输入框回填注入，按会话存（速清批 27c；2026-11-28 改按会话：此前全局一份且用完不作废，
+   *  切换会话后输入框重建会把最后一条回填再写一遍，原文串进别的会话并存成草稿）：排队条
+   *  「编辑」撤销后取回文本、启动期排队失败退回原文；ifEmpty：仅输入框为空时回填。
+   *  目标会话的输入框取走即作废（写入或因非空放弃），不会带到别的会话 */
+  composerInjects: Record<string, { text: string; ifEmpty?: boolean }>;
+  /** 回填注入的变化信号：每注入一条 +1，输入框据此检查自己会话的那条（同文本重复注入也能触发） */
+  composerInjectSeq: number;
   /** 草稿回填信号（session-branching todo 8）：编辑重发/从此此处分支 putDraft 落库后
    *  bump，输入框（use-draft）按 sessionId 命中重拉服务端草稿回填。单一回填源纪律
    *  （F20）：信号只触发拉取，文本永远来自服务端草稿，不经内存直传；空才回填守卫
@@ -241,7 +245,9 @@ interface UiState {
   setSiteName(name: string | null): void;
   setOverviewNotesCount(n: number): void;
   bumpSlashCommandsVersion(): void;
-  injectComposerDraft(text: string, opts?: { ifEmpty?: boolean }): void;
+  injectComposerDraft(sessionId: string, text: string, opts?: { ifEmpty?: boolean }): void;
+  /** 取走本会话的回填（没有则 null）；取走即作废 */
+  takeComposerInject(sessionId: string): { text: string; ifEmpty?: boolean } | null;
   bumpDraftRefill(sessionId: string): void;
   showToast(text: string, kind?: "info" | "error"): void;
   dismissToast(id: number): void;
@@ -287,7 +293,7 @@ function clearToastTimer(id: number): void {
   }
 }
 
-export const useUiStore = create<UiState>()((set) => ({
+export const useUiStore = create<UiState>()((set, get) => ({
   connection: "online",
   drawerOpen: false,
   projects: [],
@@ -319,7 +325,8 @@ export const useUiStore = create<UiState>()((set) => ({
   siteName: null,
   overviewNotesCount: DEFAULT_OVERVIEW_NOTES_COUNT,
   slashCommandsVersion: 0,
-  composerInject: null,
+  composerInjects: {},
+  composerInjectSeq: 0,
   draftRefill: null,
   toasts: [],
   notifications: [],
@@ -359,10 +366,22 @@ export const useUiStore = create<UiState>()((set) => ({
   setSiteName: (siteName) => set({ siteName }),
   setOverviewNotesCount: (overviewNotesCount) => set({ overviewNotesCount }),
   bumpSlashCommandsVersion: () => set((s) => ({ slashCommandsVersion: s.slashCommandsVersion + 1 })),
-  injectComposerDraft: (text, opts) =>
+  injectComposerDraft: (sessionId, text, opts) =>
     set((s) => ({
-      composerInject: { seq: (s.composerInject?.seq ?? 0) + 1, text, ...(opts?.ifEmpty ? { ifEmpty: true } : {}) },
+      composerInjects: { ...s.composerInjects, [sessionId]: { text, ...(opts?.ifEmpty ? { ifEmpty: true } : {}) } },
+      composerInjectSeq: s.composerInjectSeq + 1,
     })),
+  takeComposerInject: (sessionId) => {
+    const hit = get().composerInjects[sessionId];
+    if (hit === undefined) return null;
+    set((s) => {
+      if (!(sessionId in s.composerInjects)) return s;
+      const composerInjects = { ...s.composerInjects };
+      delete composerInjects[sessionId];
+      return { composerInjects };
+    });
+    return hit;
+  },
   bumpDraftRefill: (sessionId) =>
     set((s) => ({ draftRefill: { sessionId, seq: (s.draftRefill?.seq ?? 0) + 1 } })),
   showToast: (text, kind = "info") => {

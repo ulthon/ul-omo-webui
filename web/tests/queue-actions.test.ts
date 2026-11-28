@@ -216,16 +216,19 @@ describe("QueueBar 渲染契约（双操作 testid）", () => {
     expect(html).not.toContain('data-testid="queue-bar"');
   });
 
-  test("编辑回填注入通道：injectComposerDraft seq 递增同文本可重复触发（27c）", async () => {
+  test("编辑回填注入通道：按会话存，seq 递增同文本可重复触发，取走即作废（27c；2026-11-28 改按会话）", async () => {
     const { useUiStore } = await import("@/stores/ui");
-    useUiStore.setState({ composerInject: null });
-    useUiStore.getState().injectComposerDraft("改后的排队消息");
-    let inject = useUiStore.getState().composerInject;
-    expect(inject).toEqual({ seq: 1, text: "改后的排队消息" });
+    useUiStore.setState({ composerInjects: {}, composerInjectSeq: 0 });
+    useUiStore.getState().injectComposerDraft("s-a", "改后的排队消息");
+    expect(useUiStore.getState().composerInjects).toEqual({ "s-a": { text: "改后的排队消息" } });
+    expect(useUiStore.getState().composerInjectSeq).toBe(1);
     // 同文本再次注入（连续编辑同一条）seq 仍递增，composer effect 可再次触发
-    useUiStore.getState().injectComposerDraft("改后的排队消息");
-    inject = useUiStore.getState().composerInject;
-    expect(inject?.seq).toBe(2);
-    useUiStore.setState({ composerInject: null });
+    useUiStore.getState().injectComposerDraft("s-a", "改后的排队消息");
+    expect(useUiStore.getState().composerInjectSeq).toBe(2);
+    // 取走即作废：输入框写入后，同会话再次检查（输入框重建）拿不到，也不会带到别的会话
+    expect(useUiStore.getState().takeComposerInject("s-b")).toBeNull();
+    expect(useUiStore.getState().takeComposerInject("s-a")).toEqual({ text: "改后的排队消息" });
+    expect(useUiStore.getState().takeComposerInject("s-a")).toBeNull();
+    useUiStore.setState({ composerInjects: {}, composerInjectSeq: 0 });
   });
 });

@@ -162,7 +162,7 @@ describe("启动期排队消息终态（2026-11-27：服务端合成 queued_prom
 
   test("(f) queued_prompt_failed：按原文撤待发占位 + 原文退回输入框（空才回填）+ 常驻错误卡带服务端原因", () => {
     useMessagesStore.setState({ bySession: { s1: slotWithErrors() } });
-    useUiStore.setState({ composerInject: null });
+    useUiStore.setState({ composerInjects: {}, composerInjectSeq: 0 });
     useQueueStore.getState().addPending("s1", "启动后帮我查天气", "followUp");
     expect(itemsOf("s1")).toHaveLength(1);
     emit("s1", {
@@ -173,7 +173,7 @@ describe("启动期排队消息终态（2026-11-27：服务端合成 queued_prom
       text: "启动后帮我查天气",
     });
     expect(itemsOf("s1")).toHaveLength(0);
-    expect(useUiStore.getState().composerInject).toMatchObject({ text: "启动后帮我查天气", ifEmpty: true });
+    expect(useUiStore.getState().composerInjects.s1).toMatchObject({ text: "启动后帮我查天气", ifEmpty: true });
     expect(errorsOf("s1")).toHaveLength(1);
     expect(errorsOf("s1")[0].text).toContain("消息未发出");
     expect(errorsOf("s1")[0].text).toContain("[startup_stalled] 引擎启动卡死");
@@ -182,11 +182,11 @@ describe("启动期排队消息终态（2026-11-27：服务端合成 queued_prom
 
   test("(g) queued_prompt_timeout：同样撤占位 + 退回原文 + 错误卡；缺 reason 回退通用原因", () => {
     useMessagesStore.setState({ bySession: { s1: slotWithErrors() } });
-    useUiStore.setState({ composerInject: null });
+    useUiStore.setState({ composerInjects: {}, composerInjectSeq: 0 });
     useQueueStore.getState().addPending("s1", "超时消息", "followUp");
     emit("s1", { type: "queued_prompt_timeout", code: "queued_timeout", text: "超时消息" });
     expect(itemsOf("s1")).toHaveLength(0);
-    expect(useUiStore.getState().composerInject).toMatchObject({ text: "超时消息", ifEmpty: true });
+    expect(useUiStore.getState().composerInjects.s1).toMatchObject({ text: "超时消息", ifEmpty: true });
     expect(errorsOf("s1")).toHaveLength(1);
     expect(errorsOf("s1")[0].text).toContain("消息未发出");
     expect(errorsOf("s1")[0].text).toContain("引擎未能启动");
@@ -207,16 +207,35 @@ describe("启动期排队消息终态（2026-11-27：服务端合成 queued_prom
     expect(useQueueStore.getState().takeStartupFailure("s1", "第八题")).toBe(false);
   });
 
+  test("(j) 回填按会话存、取走即作废（2026-11-28）：只认目标会话，别的会话取不到；取走后输入框重建不再带入", () => {
+    useUiStore.setState({ composerInjects: {}, composerInjectSeq: 0 });
+    useUiStore.getState().injectComposerDraft("s1", "给 s1 的原文", { ifEmpty: true });
+    const seq = useUiStore.getState().composerInjectSeq;
+    expect(seq).toBeGreaterThan(0);
+    // 别的会话取不到（此前全局一份：切换会话后原文被写进别的会话并存成草稿）
+    expect(useUiStore.getState().takeComposerInject("s2")).toBeNull();
+    expect(useUiStore.getState().composerInjects.s1).toMatchObject({ text: "给 s1 的原文", ifEmpty: true });
+    // 目标会话取到，且取走即作废：同会话再次检查（输入框重建）拿不到
+    expect(useUiStore.getState().takeComposerInject("s1")).toEqual({ text: "给 s1 的原文", ifEmpty: true });
+    expect(useUiStore.getState().takeComposerInject("s1")).toBeNull();
+    expect(useUiStore.getState().composerInjects).toEqual({});
+    // 两个会话各自一条互不覆盖
+    useUiStore.getState().injectComposerDraft("s1", "一");
+    useUiStore.getState().injectComposerDraft("s2", "二");
+    expect(useUiStore.getState().composerInjects).toEqual({ s1: { text: "一" }, s2: { text: "二" } });
+    expect(useUiStore.getState().composerInjectSeq).toBe(seq + 2);
+  });
+
   test("(h) 只撤同文占位（其它待发项保留）；无原文的畸形帧不碰占位与输入框", () => {
     useMessagesStore.setState({ bySession: { s1: slotWithErrors() } });
-    useUiStore.setState({ composerInject: null });
+    useUiStore.setState({ composerInjects: {}, composerInjectSeq: 0 });
     useQueueStore.getState().addPending("s1", "保留的待发", "followUp");
     useQueueStore.getState().addPending("s1", "失败的那条", "followUp");
     emit("s1", { type: "queued_prompt_failed", reason: "x", text: "失败的那条" });
     expect(itemsOf("s1").map((i) => i.text)).toEqual(["保留的待发"]);
-    useUiStore.setState({ composerInject: null });
+    useUiStore.setState({ composerInjects: {}, composerInjectSeq: 0 });
     emit("s1", { type: "queued_prompt_failed", reason: "y" });
-    expect(useUiStore.getState().composerInject).toBeNull();
+    expect(useUiStore.getState().composerInjects).toEqual({});
     expect(itemsOf("s1")).toHaveLength(1);
     expect(errorsOf("s1")).toHaveLength(2);
   });

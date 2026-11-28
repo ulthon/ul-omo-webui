@@ -989,7 +989,7 @@ export function dispatchSseEvent(eventType: string, data: string, cursor: number
     if (text) {
       useQueueStore.getState().noteStartupFailure(sessionId, text);
       useQueueStore.getState().removePending(sessionId, text);
-      useUiStore.getState().injectComposerDraft(text, { ifEmpty: true });
+      useUiStore.getState().injectComposerDraft(sessionId, text, { ifEmpty: true });
     }
     useMessagesStore.getState().pushError(sessionId, t("chat.streamError.startupPromptFailed", { reason }));
   }

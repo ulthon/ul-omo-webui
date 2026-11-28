@@ -190,17 +190,17 @@ export function Composer({
   // 绝不覆盖用户正在输入的内容。useDraft 的恢复是网络异步回调，判定函数挂载即就绪。
   const canRestoreRef = useRef<() => boolean>(() => true);
   const { text, textRef, update, clear: clearDraft } = useDraft(sessionId, canRestoreRef);
-  // 排队条「编辑」回填注入（速清批 27c）：撤销成功后 ui.composerInject 携文本注入，
-  // 回填输入框并聚焦；seq 递增保证同文本重复编辑也能触发（deps 只挂 seq，避免重渲染环）。
-  const composerInjectSeq = useUiStore((s) => s.composerInject?.seq ?? 0);
+  // 回填注入（速清批 27c；2026-11-28 改按会话、取走即作废）：排队条「编辑」或启动期排队失败
+  // 把原文送进本会话的输入框。seq 只负责触发检查；取走即作废，切换会话后重建的输入框不会再带入。
+  const composerInjectSeq = useUiStore((s) => s.composerInjectSeq);
   useEffect(() => {
     if (composerInjectSeq === 0) return;
-    const inject = useUiStore.getState().composerInject;
+    const inject = useUiStore.getState().takeComposerInject(sessionId);
     if (!inject) return;
-    // 条件回填（启动期排队失败退回原文，2026-11-27）：输入框已有内容（用户在打新内容）不覆盖
+    // 条件回填（启动期排队失败退回原文）：输入框已有内容（用户在打新内容）不覆盖，此时该条作废
     update(inject.text, inject.ifEmpty ? { ifEmpty: true } : undefined);
     requestAnimationFrame(() => textareaRef.current?.focus());
-  }, [composerInjectSeq, update]);
+  }, [composerInjectSeq, update, sessionId]);
   useEffect(() => {
     canRestoreRef.current = () => {
       const el = textareaRef.current;

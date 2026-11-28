@@ -85,11 +85,11 @@ export function QueueBar({ sessionId }: { sessionId: string }) {
               title={t("chat.queue.editTitle")}
               disabled={busy}
               onClick={() => {
-                // 编辑（速清批 27c）：撤销该条 + 取回文本进输入框再改（注入通道 ui.composerInject）
+                // 编辑（速清批 27c）：撤销该条 + 取回文本进本会话输入框再改（注入通道 ui.composerInjects，按会话）
                 const text = item.text;
                 run(async () => {
                   await restructureQueue(sessionId, list, item, false);
-                  useUiStore.getState().injectComposerDraft(text);
+                  useUiStore.getState().injectComposerDraft(sessionId, text);
                 }, "chat.queue.cancelFailed");
               }}
               className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
