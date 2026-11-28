@@ -766,6 +766,9 @@ class ProjectRuntime {
    *  already_processing 与在途回合同族；键=sessionPath 与回合表同口径，别名/durable
    *  同文件同判）。 */
   private readonly queuedStartupPrompts = new Map<string, QueuedStartupPrompt>();
+  /** 显式恢复进行中的会话（kickColdOpen：recover 先于车道登记，恢复流程里 unavailable→stopped
+   *  的一瞬不是终态；2026-11-28 线上实录重发 3ms 后被误判“引擎已被停止”） */
+  private readonly recovering = new Set<string>();
   /** manager state_changed 订阅（按需挂/卸：仅排队存在期间持有，队列清空即退订，
    *  无排队零常驻监听）。 */
   private offManagerEvent: (() => void) | null = null;
@@ -1781,7 +1784,14 @@ class ProjectRuntime {
       // 用户主动发消息 = 显式重试（2026-11-27）：unavailable 不自动重启是为防死循环，不拦
       // 用户动作——否则一次卡死后每次发送都立即失败，只能重启服务才能恢复
       if (this.manager.getStatus(sessionPath)?.state === "unavailable") {
-        await this.manager.recover(sessionPath);
+        // 恢复流程先 unavailable→stopped 再 starting，而车道要等恢复完才登记：这一瞬的 stopped
+        // 不是终态（2026-11-28 线上实录：重发 3ms 后被误判“引擎已被停止”），标记恢复中让监听器放过
+        this.recovering.add(sessionPath);
+        try {
+          await this.manager.recover(sessionPath);
+        } finally {
+          this.recovering.delete(sessionPath);
+        }
       }
       await this.openLaneResolved(sessionPath, { durableHint });
     })()
@@ -1849,7 +1859,7 @@ class ProjectRuntime {
           "engine_unavailable",
           `引擎启动失败，已停止自动重试：${this.manager.getStatus(event.sessionPath)?.lastError ?? "原因未知"}`,
         );
-      } else if (event.to === "stopped" && !this.openLanes.has(event.sessionPath)) {
+      } else if (event.to === "stopped" && !this.openLanes.has(event.sessionPath) && !this.recovering.has(event.sessionPath)) {
         this.failQueuedStartupPrompt(event.sessionPath, "engine_stopped", "引擎已被停止，消息未发出");
       }
     };

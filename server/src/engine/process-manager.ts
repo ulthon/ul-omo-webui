@@ -872,7 +872,8 @@ export class EngineProcessManager {
       // session_path_in_use（宿主迟到的 open 处理 + 工作线程无进展隔离）——后者进程其实很忙，
       // CPU 判不出来，按重发后仍失败识别，同样计入连续卡死
       const bindMsg = bindError instanceof Error ? bindError.message : ""
-      const doomed = bind.stalled || (bind.retries > 0 && bindMsg.includes("session_path_in_use"))
+      const held = bindMsg.startsWith("[session_held]")
+      const doomed = bind.stalled || held || (bind.retries > 0 && bindMsg.includes("session_path_in_use"))
       engine.stalledStarts = doomed ? engine.stalledStarts + 1 : 0
       if (!bind.ok) {
         if (bindError instanceof Error && bindError.message.startsWith("[probe_gate_failed]")) {
@@ -884,9 +885,22 @@ export class EngineProcessManager {
             consecutiveRestarts: engine.consecutiveRestarts + 1,
           })
         }
-        if (doomed) {
+        if (bind.stalled) {
           throw new Error(
-            `[startup_stalled] 引擎启动卡死：会话绑定 open ${bind.stalled ? "未应答，且引擎进程在一个应答窗内无进展（CPU 时间未增长）" : "超时后重发被宿主拒绝（session_path_in_use）"}。上次错误：${
+            `[startup_stalled] 引擎启动卡死：会话绑定 open 未应答，且引擎进程在一个应答窗内无进展（CPU 时间未增长）。上次错误：${
+              bindMsg || String(bindError)
+            }`,
+          )
+        }
+        if (held) {
+          // 会话被别的进程占着是确定的事实：原因文案已带占用者，原样抛出；按卡死计，两次转不可用
+          throw bindError as Error;
+        }
+        if (doomed) {
+          // 2026-11-28：这种形态线上也出现在“会话正被命令行开着”时（打开请求等满 30s 才被拒），
+          // 不一定是卡死，原因文案要把两种可能都说清
+          throw new Error(
+            `[session_in_use] 会话绑定失败：打开请求超时后，重发被引擎拒绝（session_path_in_use）。这个会话可能正被另一个引擎打开着（命令行或另一个网页版实例开着同一会话），如果是请先在那边退出再重发；也可能是宿主在应答期限之后才处理上一次打开请求。上次错误：${
               bindMsg || String(bindError)
             }`,
           )
@@ -965,12 +979,22 @@ export class EngineProcessManager {
       throw new Error(`[session_bind_failed] 会话绑定 open 调用失败（${engine.sessionPath}）：${detail.slice(0, 200)}`)
     }
     const state = res?.success === true && typeof res.data === "object" && res.data !== null ? res.data.state : undefined
+    // 会话正被另一个引擎进程占住（2026-11-28 隔离实例实测：宿主立刻拒，错误码 session_held，
+    // errorData.holders 带占用进程 pid 与目录）——说清楚是谁占着，不让它走 5 次重拉
+    if (res?.success === false && (res as { error?: unknown }).error === "session_held") {
+      const holders = ((res as { errorData?: { holders?: unknown } }).errorData?.holders ?? []) as Array<{ pid?: unknown; cwd?: unknown }>;
+      const who =
+        holders
+          .map((h) => `pid ${String(h.pid)}${typeof h.cwd === "string" ? `，目录 ${h.cwd}` : ""}`)
+          .join("；") || "未知进程";
+      throw new Error(`[session_held] 会话正被另一个引擎进程占用（${who}）：请先在那边关闭这个会话再重发（${engine.sessionPath}）`);
+    }
     // 宿主在客户端应答期限（30s）之后才处理上一次 open 时，重发的 open 会被拒
     // session_path_in_use（2026-11-27 隔离实例 5.1.84 实测）：会话工作线程已被宿主判无进展，
     // 本次启动不可用——给人看得懂的错误，并让调用方按卡死计
     if (res?.success === false && (res as { error?: unknown }).error === "session_path_in_use") {
       throw new Error(
-        `[session_bind_failed] 会话绑定 open 被拒（session_path_in_use）：宿主在应答期限之后才处理上一次 open，该会话已不可用（${engine.sessionPath}）`,
+        `[session_bind_failed] 会话绑定 open 被拒（session_path_in_use）：会话正被另一个引擎打开着（命令行或另一个网页版实例开着同一会话），或宿主在应答期限之后才处理上一次 open（${engine.sessionPath}）`,
       )
     }
     const claimedPath = typeof state?.sessionFile === "string" ? state.sessionFile : undefined

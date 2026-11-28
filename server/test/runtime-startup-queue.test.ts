@@ -147,11 +147,13 @@ class FakeManager {
   lastError: string | undefined
   /** 显式恢复调用计数（真实管理器 recover：清零连败计数并立即重试启动） */
   recoverCalls = 0
-  /** 显式恢复：切回启动旅程（车道随后等 ready 事件） */
-  recover = async (): Promise<void> => {
+  /** 显式恢复：按真实管理器的次序先 unavailable→stopped 再 starting（后者随后等 ready 事件）；
+   *  stopped 那一瞬不是终态（2026-11-28 线上实录：重发 3ms 后被误判“引擎已被停止”） */
+  recover = async (sessionPath: string): Promise<void> => {
     this.recoverCalls += 1
     this.ensureRunningWillFail = false
-    this.state = "starting"
+    this.emitState(sessionPath, "unavailable", "stopped")
+    this.emitState(sessionPath, "stopped", "starting")
   }
   private readonly listeners = new Set<(e: unknown) => void>()
   constructor(private readonly rpc: FakeQueueRpc) {}

@@ -44,6 +44,8 @@ export class FakeRpcClient implements EngineClientLike {
   /** 会话绑定 open：超时之后的 open 被宿主拒 session_path_in_use（宿主在客户端应答期限之后
    *  才处理上一次 open，5.1.84 隔离实例实测形态）。 */
   bindInUseAfterTimeout = false
+  /** 会话绑定 open：宿主立刻拒 session_held（会话正被另一个引擎进程占住，带占用者 pid 与目录）。 */
+  bindHeld = false
   private timedOut = false
   /** 会话绑定 open 收到的 sessionPath（重发计数）。 */
   readonly boundOpened: string[] = []
@@ -101,6 +103,14 @@ export class FakeRpcClient implements EngineClientLike {
       }
       if (this.bindInUseAfterTimeout && this.timedOut) {
         return { success: false, data: {}, error: "session_path_in_use" } as unknown as { success: boolean; data: unknown }
+      }
+      if (this.bindHeld) {
+        return {
+          success: false,
+          data: {},
+          error: "session_held",
+          errorData: { holders: [{ pid: 4242, cwd: "/x/proj", host_instance: "h1" }] },
+        } as unknown as { success: boolean; data: unknown }
       }
       if (this.bindOpenHang) return new Promise(() => {})
       if (this.bindOpenGarbage) {

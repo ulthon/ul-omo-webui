@@ -1730,8 +1730,31 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7；2026-11-27 
         const snap = await h.m.ensureRunning(h.sess, PROJ)
         expect(snap.state).toBe("backoff")
         expect(snap.lastError).toContain("session_path_in_use")
-        expect(snap.lastError).toContain("startup_stalled")
+        expect(snap.lastError).toContain("session_in_use")
+        expect(snap.lastError).not.toContain("引擎启动卡死") // 不一定是卡死（线上也见于会话被命令行占用）
         expect(h.fakes[0].boundOpened).toHaveLength(2) // 超时 → 重发一次 → 被拒
+        await waitFor(() => h.m.getStatus(h.sess)?.state === "unavailable")
+        expect(h.fakes.length).toBe(2)
+        expect(h.events.find((e) => e.type === "engine_unavailable")).toMatchObject({ stalled: true })
+      } finally {
+        await cleanupGate(h)
+      }
+    })
+
+    test("(j) 会话正被另一个引擎进程占住（宿主立刻拒 session_held）→ 原因带占用者且不重发；连续两次 → unavailable", async () => {
+      const h = makeGateHarness({
+        fakeSetup: (fake) => {
+          fake.bindHeld = true
+        },
+      })
+      try {
+        const snap = await h.m.ensureRunning(h.sess, PROJ)
+        expect(snap.state).toBe("backoff")
+        expect(snap.lastError).toContain("[session_held]")
+        expect(snap.lastError).toContain("pid 4242")
+        expect(snap.lastError).toContain("/x/proj")
+        expect(snap.lastError).not.toContain("errorData") // 不把宿主原始 JSON 甩给用户
+        expect(h.fakes[0].boundOpened).toHaveLength(1) // 明确拒绝：不重发
         await waitFor(() => h.m.getStatus(h.sess)?.state === "unavailable")
         expect(h.fakes.length).toBe(2)
         expect(h.events.find((e) => e.type === "engine_unavailable")).toMatchObject({ stalled: true })
