@@ -12,6 +12,14 @@ export const notes = {
   actionFailed: "Operation failed",
   loadFailedBrief: "Failed to load note",
   retry: "Retry",
+  // notes-sheet mobile bottom sheet (capsule entry at the composer's top-right)
+  sheet: {
+    capsuleAria: "Open notes",
+    newTab: "New",
+    listTab: "List",
+    done: "Done",
+    savedToast: "Saved to notes",
+  },
   view: {
     count: { one: "{n} note", other: "{n} notes" },
     moreActions: "More note actions",

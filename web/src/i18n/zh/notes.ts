@@ -15,6 +15,14 @@ export const notes = {
   actionFailed: "操作失败",
   loadFailedBrief: "笔记加载失败",
   retry: "重试",
+  // notes-sheet 手机档底部笔记页（输入框右上角胶囊入口）
+  sheet: {
+    capsuleAria: "打开笔记",
+    newTab: "新建",
+    listTab: "列表",
+    done: "完成",
+    savedToast: "已存为笔记",
+  },
   // notes-view 列表态
   view: {
     count: { one: "{n} 条", other: "{n} 条" },

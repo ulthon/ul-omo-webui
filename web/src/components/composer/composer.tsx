@@ -19,7 +19,7 @@
 // 原文插入输入框（内容永不丢）+toast。三按钮选择条退役；占位符改语法教学（桌面长版/
 // 手机短版按视口）。
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { ArrowUp, AtSign, ChevronDown, ChevronUp, FileText, History, Hourglass, ImagePlus, Loader2, MessageSquareText, Paperclip, Plus, RotateCcw, Square, TriangleAlert, X } from "lucide-react";
+import { ArrowUp, AtSign, ChevronDown, ChevronUp, FileText, History, Hourglass, ImagePlus, Loader2, MessageSquareText, NotebookPen, Paperclip, Plus, RotateCcw, Square, TriangleAlert, X } from "lucide-react";
 import { ApiError, api, type CommandsResponse, type InputHistoryItem, type PromptReceipt } from "@/lib/api";
 import { WAITING_HINT_SILENCE_MS } from "@/lib/event-dispatch";
 import { diag, sendTrace } from "@/lib/diag";
@@ -43,6 +43,7 @@ import { insertMention } from "@/components/file-tree/file-tree-logic";
 import { parseSlashCommand } from "@/components/chat/commands";
 import { compactToastText, runCompact } from "@/components/chat/compact-run";
 import { useIsMobile } from "@/lib/use-is-mobile";
+import { NotesSheet } from "@/components/notes/notes-sheet";
 import {
   EMPTY_SLASH_GROUPS,
   MAX_IMAGES,
@@ -259,6 +260,10 @@ export function Composer({
   // 入口（胶囊左端"+"），展开的工具行在胶囊上方；textarea 聚焦即收起展开区（只留
   // 胶囊+发送），blur 后可再点"+"展开。桌面档（sm+）布局与本状态无涉。
   const isCompact = useIsMobile("(max-width: 639.98px)");
+  // 笔记底部页（2026-11-28，仅手机档）：输入框右上角胶囊一跳入口，开合为局部态；
+  // 页内新建/列表与编辑器自管，关闭时不碰输入框草稿
+  const [notesSheetOpen, setNotesSheetOpen] = useState(false);
+  const closeNotesSheet = useCallback(() => setNotesSheetOpen(false), []);
   const [toolsOpen, setToolsOpen] = useState(false);
 
   // 排队发送模式：预声明切换钮（followUp/steer 双态）已退役（2026-11-18 用户定夺，
@@ -1500,9 +1505,9 @@ export function Composer({
         {snippetDropdownNode}
         {/* 上行：textarea 整行宽（testid 沿用 composer-capsule，等待提示/中断口等既有断言不随重排漂移）；
             右上角模型胶囊已退役（2026-11-03：模型信息迁底栏中间模型区） */}
-        <div
-          data-testid="composer-capsule"
-        >
+        {/* 「笔记」胶囊（2026-11-28）：骑在 textarea 右上角的上边框线上（一半在框外一半在框内），
+            输入框整行宽度都可输入；不放进框内——那会让右侧整块无法打字 */}
+        <div data-testid="composer-capsule" className="relative">
           <textarea
             ref={textareaRefCb}
             data-testid="composer-input"
@@ -1516,6 +1521,18 @@ export function Composer({
             onFocus={() => setToolsOpen(false)}
             className="max-h-48 min-h-9 w-full resize-none overflow-y-auto rounded-xl border border-input bg-background px-2.5 py-2 text-sm outline-none transition-colors placeholder:text-muted-foreground focus:border-ring focus:ring-3 focus:ring-ring/50 disabled:opacity-50"
           />
+          <button
+            type="button"
+            data-testid="composer-notes-btn"
+            aria-label={t("notes.sheet.capsuleAria")}
+            title={t("notes.sheet.capsuleAria")}
+            aria-expanded={notesSheetOpen}
+            onClick={() => setNotesSheetOpen(true)}
+            className="absolute -top-3.5 right-2 z-10 flex h-7 items-center gap-1 rounded-full border border-border bg-background px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground before:absolute before:-inset-1.5"
+          >
+            <NotebookPen className="size-3.5" />
+            {t("notes.panelTitle")}
+          </button>
         </div>
         <div className="flex items-center gap-1">
           {snippetButtonSm}
@@ -1562,6 +1579,7 @@ export function Composer({
         {filePickerNode}
         {/* snippetDropdownNode 已在上方条区渲染（docs08-r5 任务 9），不重复挂载 */}
         {snippetPanelNode}
+        {notesSheetOpen && <NotesSheet onClose={closeNotesSheet} />}
       </div>
     );
   }

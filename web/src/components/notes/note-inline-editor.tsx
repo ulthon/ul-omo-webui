@@ -70,9 +70,23 @@ export interface NoteInlineEditorProps {
   onCancel: () => void;
   /** 删除成功：宿主刷新列表 */
   onDeleted: () => void;
+  /** 挂载即聚焦正文（手机档底部笔记页：开页键盘随点击手势同步弹出，须在点击任务内聚焦） */
+  autoFocusContent?: boolean;
+  /** 宿主可调的收起句柄（收起=自动保存/空稿取消）：Esc 等无外点事件的关闭路径先落稿 */
+  collapseRef?: { current: (() => void) | null };
 }
 
-export function NoteInlineEditor({ noteId, project, dirtyRef, initial = null, onSaved, onCancel, onDeleted }: NoteInlineEditorProps) {
+export function NoteInlineEditor({
+  noteId,
+  project,
+  dirtyRef,
+  initial = null,
+  onSaved,
+  onCancel,
+  onDeleted,
+  autoFocusContent = false,
+  collapseRef,
+}: NoteInlineEditorProps) {
   const t = useT();
   const draft = noteId === null;
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -82,7 +96,7 @@ export function NoteInlineEditor({ noteId, project, dirtyRef, initial = null, on
   // 失焦时强制结束组合）落定、末次 input 刷进受控状态后再执行保存。
   const composingRef = useRef(false);
   const collapsePendingRef = useRef(false);
-  const collapseRef = useRef<() => void>(() => {});
+  const collapseFnRef = useRef<() => void>(() => {});
   const [note, setNote] = useState<NoteData | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retrySeq, setRetrySeq] = useState(0);
@@ -90,6 +104,9 @@ export function NoteInlineEditor({ noteId, project, dirtyRef, initial = null, on
   const [baseline, setBaseline] = useState<InlineDraft | null>(draft ? DRAFT_BASELINE : null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // 保存互斥走 ref：收起句柄可能被外点监听与宿主关闭路径各调一次（底部笔记页），
+  // 闭包里的 saving 在两次调用间未必已重渲染，ref 保证只发一次请求
+  const savingRef = useRef(false);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [versions, setVersions] = useState<NoteVersionInfo[] | null>(null);
   const [versionsError, setVersionsError] = useState<string | null>(null);
@@ -164,7 +181,7 @@ export function NoteInlineEditor({ noteId, project, dirtyRef, initial = null, on
   }, [dirty]);
 
   const collapse = () => {
-    if (saving) return;
+    if (savingRef.current) return;
     // 组合中不立即收起：挂起等 compositionend（否则保存捕获的是部分上屏文本）
     if (composingRef.current) {
       collapsePendingRef.current = true;
@@ -185,7 +202,8 @@ export function NoteInlineEditor({ noteId, project, dirtyRef, initial = null, on
   };
 
   const save = async () => {
-    if (edit === null || saving) return;
+    if (edit === null || savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     setSaveError(null);
     // 失败的 chip 没有文件，不进清单（用户可重试或移除后再保存）
@@ -206,6 +224,7 @@ export function NoteInlineEditor({ noteId, project, dirtyRef, initial = null, on
         onSaved(updated.id, false);
       }
     } catch (err) {
+      savingRef.current = false;
       if (!disposedRef.current) {
         setSaveError(apiErrorMessage(err, "notes.actionFailed"));
         setSaving(false);
@@ -263,7 +282,8 @@ export function NoteInlineEditor({ noteId, project, dirtyRef, initial = null, on
   // 点外部（收起=自动保存）：radix 菜单/弹层渲染在 portal（容器外），忽略之，
   // 否则点「···」菜单项会同时触发收起与菜单动作竞态
   useEffect(() => {
-    collapseRef.current = collapse;
+    collapseFnRef.current = collapse;
+    if (collapseRef) collapseRef.current = collapse;
   });
   // 输入法组合感知：组合结束若挂起了收起，宏任务延后一步让末次 input 先刷进受控
   // 状态再走保存（不同浏览器 compositionend 与末次 input 先后不一，延后避序；
@@ -275,7 +295,7 @@ export function NoteInlineEditor({ noteId, project, dirtyRef, initial = null, on
     composingRef.current = false;
     if (collapsePendingRef.current) {
       collapsePendingRef.current = false;
-      setTimeout(() => collapseRef.current(), 0);
+      setTimeout(() => collapseFnRef.current(), 0);
     }
   };
 
@@ -347,7 +367,7 @@ export function NoteInlineEditor({ noteId, project, dirtyRef, initial = null, on
     if (uploading) return;
     if (!collapsePendingRef.current) return;
     collapsePendingRef.current = false;
-    setTimeout(() => collapseRef.current(), 0);
+    setTimeout(() => collapseFnRef.current(), 0);
   }, [uploading]);
   useEffect(() => {
     const onPointerDown = (e: PointerEvent) => {
@@ -513,6 +533,7 @@ export function NoteInlineEditor({ noteId, project, dirtyRef, initial = null, on
             onCompositionStart={onCompositionStart}
             onCompositionEnd={onCompositionEnd}
             onPaste={onPaste}
+            autoFocus={autoFocusContent}
             placeholder={t("notes.edit.contentPlaceholder")}
             aria-label={t("notes.edit.contentAria")}
             data-testid="note-content-input"
