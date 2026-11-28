@@ -403,9 +403,12 @@ export function QuestionCard({
                     </button>
                   );
                 })}
-                <input
+                {/* 自定义答案多行（2026-11-28）：textarea 回车换行、可拖高；此前是单行 input，
+                    连粘贴进来的换行都会被浏览器剥掉 */}
+                <textarea
                   data-testid={`question-text-${current.id}`}
                   value={texts[current.id] ?? ""}
+                  rows={2}
                   disabled={busy || expired || submitted}
                   placeholder={t("chat.questionCard.customPlaceholder")}
                   onChange={(e) => {
@@ -416,7 +419,7 @@ export function QuestionCard({
                     const value = e.target.value;
                     setTexts((prev) => ({ ...prev, [current.id]: value }));
                   }}
-                  className="min-h-11 w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
+                  className="w-full resize-y rounded-lg border border-input bg-transparent px-3 py-2 text-sm outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
                 />
               </div>
             </div>

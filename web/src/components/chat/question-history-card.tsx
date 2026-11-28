@@ -126,7 +126,7 @@ export function QuestionHistoryCard({
                 </div>
               )}
               {q.text && (
-                <p data-testid="question-history-text" className="mt-1.5 text-sm break-words text-foreground">
+                <p data-testid="question-history-text" className="mt-1.5 text-sm break-words whitespace-pre-wrap text-foreground">
                   <span className="mr-1.5 text-xs text-muted-foreground">{t("chat.questionCard.historyAnswer")}</span>
                   {q.text}
                 </p>
@@ -134,7 +134,7 @@ export function QuestionHistoryCard({
             </div>
           ))}
           {history.comment && (
-            <p data-testid="question-history-comment" className="border-t pt-2 text-sm break-words text-foreground">
+            <p data-testid="question-history-comment" className="border-t pt-2 text-sm break-words whitespace-pre-wrap text-foreground">
               <span className="mr-1.5 text-xs text-muted-foreground">{t("chat.questionCard.historyComment")}</span>
               {history.comment}
             </p>
