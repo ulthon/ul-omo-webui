@@ -55,12 +55,15 @@ export function NavRail({
   sessionId,
   scrollRef,
   virtualizer,
+  onJumpStart,
   fetchPage,
 }: {
   items: ChatListItem[];
   sessionId: string;
   scrollRef: React.RefObject<HTMLDivElement | null>;
   virtualizer: Virtualizer<HTMLDivElement, Element>;
+  /** 跳转前回调：MessageList 传入解除跟随（用户发起的导航） */
+  onJumpStart?: () => void;
   /** 翻页注入面（backfillModelTimeline 同款）：面板内分页共用，测试传桩免 mock api 模块 */
   fetchPage: (opts: { before?: string; full?: boolean }) => Promise<MessagesPage>;
 }) {
@@ -236,7 +239,7 @@ export function NavRail({
     if (el) list.scrollTop = el.offsetTop - (a.prevTop - a.prevScrollTop);
   }, [ticks]);
 
-  const jumpToKey = useNavRailJump(scrollRef, virtualizer);
+  const jumpToKey = useNavRailJump(scrollRef, virtualizer, onJumpStart);
 
   // 点击行：跳转 + 目标 pin 高亮 + 活动 pin 2500ms；面板不关，选中 = 所点行滚到中央
   const onRowClick = (i: number) => {

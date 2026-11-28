@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import { useT } from "@/i18n/i18n";
 import { mergeMemoryItems, mergeQuestionCards, mergeSessionEventLines, mergeStreamErrors, isAnchorCoveredByRange, shouldShowStickyUser, stickyCandidateAboveViewport, ERROR_KIND_KEYS, type ChatListItem, type CompactionMarker, type ReflectionParkedNotice, type SessionEventLine, type StreamErrorItem, detectProjectionSwap } from "./message-items";
 import type { SiblingPosition } from "./branch-path-data";
-import { decideFollowOnScroll } from "./scroll-follow";
+import { classifyScrollSource, createRecordingScrollTo, decideFollowOnScroll, isUserDisengageKey, recordScrollWrite, type ScrollSource } from "./scroll-follow";
 import { CustomMessageBubble, EntryBubble, LoopGuardGroupBubble, RestoreDigestLine, StreamingBubble } from "./message-bubble";
 import { QuestionCard } from "./question-card";
 import { TipCard } from "./tip-card";
@@ -321,19 +321,17 @@ const STICKY_TOP_PAD = 16;
 const NO_QUESTIONS: QuestionRequest[] = [];
 const NO_SUMMARIES: QuestionResolvedSummary[] = [];
 
-/** 用户输入解除跟随的触发键（PageUp/Home/ArrowUp：都是往回看的滚动键） */
-const USER_DISENGAGE_KEYS = new Set(["PageUp", "Home", "ArrowUp"]);
-
 /**
  * 用户输入直接解除流式跟随（fix 2026-11-11）：输出中/思考中用户向上滚动被程序滚动
  * 护栏拽回的修复。根因：scrollToAnchor 自触发的 scroll 事件在护栏窗内被忽略防误翻，
  * 用户恰在窗内上滚时其 scroll 事件同样被忽略，跟随态保持 true，下次流式变化再拽底。
- * 修法：用户输入信号（wheel 向上 / 触摸向下拖 / 回看键）绕过程序护栏直接解除跟随；
- * 滚回底部仍由既有 scroll 判定重新置 true。返回清理函数。
+ * 修法：用户输入信号（wheel 向上 / 触摸向下拖 / 回看键）直接解除跟随（不经 scroll 事件的
+ * 来源分类）；滚回底部仍由既有 scroll 判定重新置 true。返回清理函数。
  */
+export type UserDisengageSrc = "user-wheel" | "user-touch" | "user-key";
 export function attachUserScrollDisengage(
   el: HTMLElement,
-  onDisengage: (src: "user-wheel" | "user-touch" | "user-key") => void,
+  onDisengage: (src: UserDisengageSrc) => void,
 ): () => void {
   // wheel：仅向上（deltaY<0）解除；向下不拦，滚回底部由 scroll 判定恢复跟随
   const onWheel = (e: WheelEvent): void => {
@@ -367,7 +365,7 @@ export function attachUserScrollDisengage(
   // 键盘（全局回看键）：输入法/编辑场景（input/textarea/contenteditable）不解除，
   // 避免输入框里按 ArrowUp 编辑文本误关跟随
   const onKeyDown = (e: KeyboardEvent): void => {
-    if (!USER_DISENGAGE_KEYS.has(e.key)) return;
+    if (!isUserDisengageKey(e)) return;
     const target = e.target as HTMLElement | null;
     if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
     onDisengage("user-key");
@@ -417,10 +415,11 @@ export function MessageList({
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const followRef = useRef(true);
-  // 程序滚动护栏（#26，职责收窄 fix 2026-11-11）：只护置 true 方向——程序滚锚自触发的
-  // scroll 事件不把跟随态提前翻回跟随（锚点暂不在渲染窗属正常）；解除方向改由用户输入
-  // 监听（wheel/touch/key，见 attachUserScrollDisengage）直接负责，不受护栏影响。
-  const programmaticUntilRef = useRef(0);
+  // 滚动条按住标记（2026-11-28）：pointerdown 落在容器滚动条槽到 pointerup 为真，期间
+  // scroll 事件一律用户来源（拖滚动条没有 wheel/touch/key 信号）
+  const scrollbarDragRef = useRef(false);
+  // 平滑回底在途标记：回底钮 smooth 滚动的中间帧位置对不上写入目标，按程序回读处理
+  const smoothUntilRef = useRef(0);
   // 上一滚动事件的 scrollTop（2026-11-25）：判定位置是否真的往上走（用户回看）的依据
   // ——内容变高不改它、锚定补位只让它增大；切会话清空，首个事件不判方向
   const lastScrollTopRef = useRef<number | null>(null);
@@ -474,12 +473,17 @@ export function MessageList({
   // 回底消失：atBottom 恒隐藏，回底钮滚底后随之消失。
   const [stickyUser, setStickyUser] = useState<{ key: string; text: string } | null>(null);
 
+  // 程序写入记账（2026-11-28）：虚拟列表所有写入（我们的滚锚、3.19 在途命令的重对准、
+  // 行高补偿）都经 scrollToFn，记账目标位置后 handleScroll 把紧随的 scroll 事件判为程序
+  // 回读而不是用户上滚（见 scroll-follow.ts）
+  const recordWriteScrollTo = useMemo(() => createRecordingScrollTo(), []);
   const virtualizer = useVirtualizer({
     count: mergedItems.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 120,
     overscan: 6,
     getItemKey: (index) => mergedItems[index].key,
+    scrollToFn: recordWriteScrollTo,
   });
 
   // 滚动跟随锚点（#26）：跟随态锚定到流内最新一条条目（key 存 store 每会话槽）。
@@ -498,27 +502,59 @@ export function MessageList({
     return idx >= 0 ? idx : mergedItems.length - 1;
   }, [mergedItems, anchorId, lastItemKey]);
 
-  // 用户输入解除跟随（fix 2026-11-11）：用户 wheel 向上/触摸向下拖/回看键直接解除，
-  // 不受程序滚动护栏影响——护栏只防程序滚动自身的 scroll 误判，不该吞掉用户输入。
+  // 用户输入解除跟随（fix 2026-11-11）：用户 wheel 向上/触摸向下拖/回看键/拖滚动条，以及
+  // 用户发起的导航（提问卡定位、导航栏跳转）直接解除；同时取消虚拟列表在途命令
+  // （3.19：scrollToIndex 后最长 5 秒内测量一变就重新对准，iOS 手指按下期间排队、抬手
+  // 才写入），否则解除后仍会被它拽回底部。
   const disengageFollow = useCallback(
-    (src: "user-wheel" | "user-touch" | "user-key") => {
+    (src: UserDisengageSrc | "nav") => {
       if (!followRef.current) return;
       diag.info("scroll", "follow_flip", { from: true, to: false, src, anchorIndex, items: mergedItems.length });
       followRef.current = false;
+      virtualizer.cancelScroll();
+      diag.info("scroll", "cancel_command", { src });
       setShowJump(true);
     },
-    [anchorIndex, mergedItems.length],
+    [anchorIndex, mergedItems.length, virtualizer],
   );
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     return attachUserScrollDisengage(el, disengageFollow);
   }, [disengageFollow]);
+  // 滚动条按住检测（2026-11-28）：按下目标是容器自身（内容区按下的目标是子元素）且落点
+  // 在滚动条槽（offsetWidth - clientWidth）内即视为拖滚动条；松开/取消归零。叠加式滚动条
+  // （手机）无槽，走触摸通道。
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const onPointerDown = (e: PointerEvent): void => {
+      if (e.target !== el) return;
+      const gutter = el.offsetWidth - el.clientWidth;
+      if (gutter <= 0 || e.clientX < el.getBoundingClientRect().right - gutter) return;
+      scrollbarDragRef.current = true;
+    };
+    const onRelease = (): void => {
+      scrollbarDragRef.current = false;
+    };
+    el.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("pointerup", onRelease);
+    window.addEventListener("pointercancel", onRelease);
+    return () => {
+      el.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerup", onRelease);
+      window.removeEventListener("pointercancel", onRelease);
+      scrollbarDragRef.current = false;
+    };
+  }, []);
 
   // 待答提问卡定位（r11 todo 6d）：提示条点击 → 流内卡 scrollIntoView；虚拟化窗外
   // （未挂载）先 scrollToIndex 挂载该行，下一帧再定位
   const scrollToQuestion = useCallback(
     (requestId: string) => {
+      // 用户发起的导航：先解除跟随（定位卡的 scrollIntoView 是原生写入不经记账，不解除
+      // 会被下一个增量拽回底部）
+      disengageFollow("nav");
       const selector = `[data-question-card-id="${requestId}"]`;
       const el = scrollRef.current?.querySelector(selector);
       if (el) {
@@ -532,21 +568,22 @@ export function MessageList({
         scrollRef.current?.querySelector(selector)?.scrollIntoView({ behavior: "smooth", block: "center" });
       });
     },
-    [mergedItems, virtualizer],
+    [mergedItems, virtualizer, disengageFollow],
   );
   useImperativeHandle(ref, () => ({ scrollToQuestion }), [scrollToQuestion]);
 
   // 滚动对齐锚点（#26）：跟随/恢复/回底统一走 scrollToIndex(锚点, align:end)，不再
   // scrollTo(scrollHeight)——虚拟列表测量异步完成时 scrollHeight 是旧值，#26 停在旧
   // 位置的直接根因。锚点缺席（空列表/未同步）兑底直接滚底。smooth 路径保留落点校验环
-  //（手机档测量涨高补滚，docs08-r7 任务 11）：校验判据同锚点覆盖，用户上滚即退出。
+  //（手机档测量涨高补滚，docs08-r7 任务 11）：校验判据同锚点覆盖，用户上滚（解除跟随）即
+  // 退出。写入经 scrollToFn 记账（2026-11-28），其 scroll 回读不再靠时间窗。
   const scrollToAnchor = useCallback(
     (smooth = false) => {
       const el = scrollRef.current;
       if (!el) return;
       // 滚动跟随域埋点（速清批 26d，第五域）：每次程序滚锚执行即记起点，校验器退出时记落点
       diag.info("scroll", "to_anchor", { src: smooth ? "smooth" : "auto", anchorIndex, items: mergedItems.length, distance: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight) });
-      programmaticUntilRef.current = Date.now() + (smooth ? 2500 : 600);
+      if (smooth) smoothUntilRef.current = Date.now() + 2500;
       if (anchorIndex >= 0) {
         virtualizer.scrollToIndex(anchorIndex, { align: "end", behavior: smooth ? "smooth" : "auto" });
       } else {
@@ -560,9 +597,9 @@ export function MessageList({
       const started = Date.now();
       const timer = window.setInterval(() => {
         const el2 = scrollRef.current;
-        if (!el2 || Date.now() - started > 2000) {
+        if (!el2 || Date.now() - started > 2000 || !followRef.current) {
           window.clearInterval(timer);
-          if (el2) diag.info("scroll", "to_anchor_settled", { ended: "timeout", distance: Math.round(el2.scrollHeight - el2.scrollTop - el2.clientHeight) });
+          if (el2) diag.info("scroll", "to_anchor_settled", { ended: followRef.current ? "timeout" : "disengaged", distance: Math.round(el2.scrollHeight - el2.scrollTop - el2.clientHeight) });
           return;
         }
         const top = el2.scrollTop;
@@ -634,7 +671,7 @@ export function MessageList({
   // 上一提交记录的首个可见 virtualItem（key+内容位 start）即本次落地前的视口快照
   // （相对容器顶偏移 = start - 落地时实时 scrollTop，用户提交间滚动也计入）。换代检测
   // store 级信号优先（swapSeq）、items 长度差后备（detectProjectionSwap）；仅非跟随态
-  // 补偿，rAF 内 scrollToIndex(key, align:start) 再补偏移差，纳入程序滚动护栏窗。
+  // 补偿，rAF 内 scrollToIndex(key, align:start) 再补偏移差，写入经 scrollToFn/记账归为程序回读。
   useEffect(() => {
     mergedItemsRef.current = mergedItems;
     const seq = useMessagesStore.getState().bySession[sessionId]?.swapSeq ?? 0;
@@ -678,12 +715,16 @@ export function MessageList({
         offset,
         items: mergedItemsRef.current.length,
       });
-      programmaticUntilRef.current = Date.now() + 600;
       virtualizer.scrollToIndex(index, { align: "start", behavior: "auto" });
       // 补偏移差：scrollToIndex(align:start) 同步把 scrollTop 推到锚行新坐标 start（
       // virtual-core 同步 elementScroll 语义），恢复原视位 = S_new − d（d = 快照 start −
-      // 落地前 scrollTop，锚行屏位），落在 el.scrollTop − offset
-      if (offset !== 0) el.scrollTo({ top: el.scrollTop - offset, behavior: "auto" });
+      // 落地前 scrollTop，锚行屏位），落在 el.scrollTop − offset；直写也记账（scrollToIndex
+      // 的记账被这次覆盖，scroll 事件报的是最终位置）
+      if (offset !== 0) {
+        const top = el.scrollTop - offset;
+        recordScrollWrite(el, top);
+        el.scrollTo({ top, behavior: "auto" });
+      }
     });
   }, [mergedItems, sessionId, virtualizer]);
 
@@ -709,35 +750,37 @@ export function MessageList({
     const maxScroll = Math.max(el.scrollHeight - el.clientHeight, 0);
     const remaining = el.scrollHeight - Math.min(el.scrollTop, maxScroll) - el.clientHeight;
     const atBottom = remaining < 8 && (covered || virtualItems.length === 0);
-    const programmatic = Date.now() < programmaticUntilRef.current;
-    // followRef 决策（2026-11-25 收窄，纯函数 decideFollowOnScroll）：scroll 事件本身不再
-    // 解除跟随——离底只剩两类：位置真的往上走（用户滚轮/触摸/回看键/拖滚动条；前三者
-    // 另有直接解除通道，此处兜底同口径）解除；内容变高把视角顶离底部（位置不动、
-    // scrollHeight 涨）或浏览器滚动锚定补位（scrollTop 增大）保持跟随并回底。此前
-    // 「离底即解除」把行高晚到都当成用户上滚，打开会话后视角停在旧位置。程序护栏
-    // 窗口内不改跟随态（程序滚锚途中锚点暂未入渲染窗属正常）；埋点只在翻转那一刻记。
+    // followRef 决策（2026-11-28 只认用户输入，纯函数 decideFollowOnScroll 按来源分）：
+    // scroll 事件先分类——程序写入的回读（位置对得上经 scrollToFn 记账的目标：我们的
+    // 滚锚、虚拟列表重对准与行高补偿，含内容变矮的负向补偿）永不翻开关；拖滚动条期间
+    // 一律用户；其余外部来源只在位置真的往上走时兜底解除（滚轮/触摸/回看键另有直接
+    // 通道）。此前「离底即解除」「位置上移即解除 + 600ms 护栏窗」两版，前者把行高晚到
+    // 当成用户上滚，后者在输出期窗被每个增量续期、拖滚动条永远关不掉跟随。平滑回底
+    // 在途的中间帧按程序回读处理；埋点只在翻转那一刻记。
     const prevTop = lastScrollTopRef.current;
     lastScrollTopRef.current = el.scrollTop;
-    if (!programmatic) {
-      const movedUp = prevTop !== null && el.scrollTop < prevTop - 1;
-      const decision = decideFollowOnScroll({ follow: followRef.current, atBottom, movedUp });
-      if (decision.changed) {
-        diag.info("scroll", "follow_flip", {
-          from: !decision.follow,
-          to: decision.follow,
-          src: "scroll",
-          movedUp,
-          anchorIndex,
-          items: mergedItems.length,
-          scrollTop: Math.round(el.scrollTop),
-        });
-      }
-      followRef.current = decision.follow;
-      if (decision.repin) scheduleFollowScroll();
+    const movedUp = prevTop !== null && el.scrollTop < prevTop - 1;
+    const scrollbarHeld = scrollbarDragRef.current;
+    const classified = classifyScrollSource(el, el.scrollTop, maxScroll, scrollbarHeld);
+    const source: ScrollSource = !scrollbarHeld && Date.now() < smoothUntilRef.current ? "program" : classified;
+    const decision = decideFollowOnScroll({ follow: followRef.current, atBottom, movedUp, source });
+    if (decision.changed) {
+      diag.info("scroll", "follow_flip", {
+        from: !decision.follow,
+        to: decision.follow,
+        src: "scroll",
+        source,
+        movedUp,
+        anchorIndex,
+        items: mergedItems.length,
+        scrollTop: Math.round(el.scrollTop),
+        remaining: Math.round(remaining),
+      });
     }
-    // 回底钮可见性不受程序化护栏拦截（护栏只护 followRef 不被中途解除）：用户在程序
-    // 滚动途中上滚时回底钮必须即时出现，否则 600ms 窗口内滚动状态不可见（02a629e
-    // 回归症状之一）。
+    followRef.current = decision.follow;
+    if (decision.repin) scheduleFollowScroll();
+    // 回底钮可见性按纯几何（!atBottom），不参与跟随态的来源判定：程序滚动途中用户上滚
+    // 时回底钮必须即时出现（02a629e 回归症状之一）。
     setShowJump(!atBottom);
     // 粘性用户条（r9 wave1 视口锚定）：候选=视口上缘上方最近含文本 user 气泡，随滚动
     // 实时反查（不再恒取尾部）；回底消失判据不变。测量缺失（未挂载/计数未同步）不钉。
@@ -797,6 +840,8 @@ export function MessageList({
   useEffect(() => {
     followRef.current = true;
     lastScrollTopRef.current = null;
+    scrollbarDragRef.current = false;
+    smoothUntilRef.current = 0;
     setShowJump(false);
     // 换代补偿状态不跨会话携带（任务 3）：重武装（下一提交重建基线）并撤销未决补偿
     swapArmedRef.current = false;
@@ -909,6 +954,7 @@ export function MessageList({
         sessionId={sessionId}
         scrollRef={scrollRef}
         virtualizer={virtualizer}
+        onJumpStart={() => disengageFollow("nav")}
         fetchPage={(opts) => api.listMessages(sessionId, opts)}
       />
 

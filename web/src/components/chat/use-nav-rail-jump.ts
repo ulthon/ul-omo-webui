@@ -12,9 +12,13 @@ const HIGHLIGHT_MS = 2500;
 export function useNavRailJump(
   scrollRef: React.RefObject<HTMLDivElement | null>,
   virtualizer: Virtualizer<HTMLDivElement, Element>,
+  /** 跳转前回调（2026-11-28）：跳转是用户发起的导航，先解除流式跟随——跳转写入经虚拟
+   *  列表 scrollToFn 记账，scroll 回读会被判程序来源而不解除，不解除就被下个增量拽回底部 */
+  onJumpStart?: () => void,
 ) {
   const highlightRef = useRef<{ el: HTMLElement; timer: number } | null>(null);
   const jumpToKey = (key: string, index: number) => {
+    onJumpStart?.();
     const m = virtualizer.measurementsCache[index];
     if (m) virtualizer.scrollToOffset(m.start, { align: "start" });
     let tries = 0;
