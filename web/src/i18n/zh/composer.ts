@@ -22,6 +22,10 @@ export const composer = {
   backgroundTaskHint: "有后台任务运行中：停止钮只作用于当前回合，不影响后台任务；任务完成后状态自动回落",
   placeholderTeach: "@ 引用文件 / 斜杠命令 / # 代码片段",
   placeholderTeachMobile: "@ 文件 / 命令 / # 片段",
+  // 发送方式占位提示（2026-11-28）：桌面档按 sendMode 二选一拼在教学文案后；手机档不拼
+  sendHintCtrlEnter: "Ctrl+回车发送",
+  sendHintEnter: "回车发送",
+  sendModeMenuAria: "切换发送方式",
   historyAria: "输入历史",
   historyTitle: "输入历史（↑ 翻阅）",
   fileRefAria: "引用文件",
@@ -53,6 +57,7 @@ export const composer = {
   sendAria: "发送",
   sendQueuedAria: "排队发送",
   sendQueuedTitle: "回合进行中：发送将排队（当前回合结束后执行）",
+  sendTitle: "发送（{keys}）",
   chips: {
     searchPlaceholder: "搜索模型…",
     noMatch: "无匹配模型",

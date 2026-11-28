@@ -225,6 +225,12 @@ export const login = {
     pasteImageInline: "总是内联",
     pasteImageNote: "控制粘贴截图时的发送方式：自动分流与总是内联将图片随消息内联发送（视觉模型可见）；总是附件将图片上传后以附件引用路径发送。粘贴后的预览图上会标注实际去向。",
     pasteImageSaveFailed: "保存粘贴图片设置失败",
+    sendModeHeading: "发送方式",
+    sendModeLabel: "按回车键的行为",
+    sendModeCtrlEnter: "Ctrl+回车发送（回车换行）",
+    sendModeEnter: "回车发送（Shift+回车换行）",
+    sendModeNote: "缺省 Ctrl+回车发送，回车插入换行；Mac 上 Cmd+回车等同，选回车发送时 Ctrl+回车同样可发。手机端回车始终为换行，不受此设置影响。桌面输入区发送按钮旁的下拉可快速切换。",
+    sendModeSaveFailed: "保存发送方式失败",
     // 上传上限分区（2026-11-20：三条 composer 上限可调，MB 整数 1..1024）
     uploadLimitsHeading: "上传上限",
     uploadLimitFileLabel: "文件附件上限（MB）",

@@ -18,6 +18,7 @@ import { PROJECT_SORT_KV, SESSION_SORT_KV, type ProjectSortMode, type SessionSor
 import { ModelsDiscoverSection } from "@/components/models/models-discover-section";
 import { RebindSection } from "@/components/settings/rebind-section";
 import { ToolsSection } from "@/components/settings/tools-section";
+import { SendModeSection } from "@/components/settings/send-mode-section";
 import { TrafficSection } from "@/components/stats/traffic-section";
 import { ExtensionsSection } from "@/components/extensions/extensions-section";
 import { AuthSection } from "@/components/settings/auth-section";
@@ -1006,7 +1007,7 @@ const SETTINGS_GROUPS: ReadonlyArray<{
   {
     id: "appearance",
     labelKey: "login.settingsPage.group.appearance",
-    sections: [SiteNameSection, SidebarSortSection, SessionSortSection, TagDisplaySection, PasteImageModeSection, UploadLimitsSection, ConversationSection, TipsSection, LanguageSection],
+    sections: [SiteNameSection, SidebarSortSection, SessionSortSection, TagDisplaySection, PasteImageModeSection, SendModeSection, UploadLimitsSection, ConversationSection, TipsSection, LanguageSection],
   },
   {
     id: "integration",

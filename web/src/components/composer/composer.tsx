@@ -19,12 +19,14 @@
 // 原文插入输入框（内容永不丢）+toast。三按钮选择条退役；占位符改语法教学（桌面长版/
 // 手机短版按视口）。
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { ArrowUp, AtSign, ChevronDown, ChevronUp, FileText, History, Hourglass, ImagePlus, Loader2, MessageSquareText, NotebookPen, Paperclip, Plus, RotateCcw, Square, TriangleAlert, X } from "lucide-react";
+import { ArrowUp, Check, AtSign, ChevronDown, ChevronUp, FileText, History, Hourglass, ImagePlus, Loader2, MessageSquareText, NotebookPen, Paperclip, Plus, RotateCcw, Square, TriangleAlert, X } from "lucide-react";
 import { ApiError, api, type CommandsResponse, type InputHistoryItem, type PromptReceipt } from "@/lib/api";
 import { WAITING_HINT_SILENCE_MS } from "@/lib/event-dispatch";
 import { diag, sendTrace } from "@/lib/diag";
 import { useT } from "@/i18n/i18n";
-import { isSendKey } from "@/lib/shortcuts";
+import { isSendKey, sendKeyLabels } from "@/lib/shortcuts";
+import { SEND_MODE_OPTIONS, persistSendMode, sendModePlaceholderKey } from "@/lib/send-mode";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { apiErrorMessage } from "@/i18n/errors";
 import { useUiStore } from "@/stores/ui";
 import { useMessagesStore } from "@/stores/messages";
@@ -260,6 +262,8 @@ export function Composer({
   // 入口（胶囊左端"+"），展开的工具行在胶囊上方；textarea 聚焦即收起展开区（只留
   // 胶囊+发送），blur 后可再点"+"展开。桌面档（sm+）布局与本状态无涉。
   const isCompact = useIsMobile("(max-width: 639.98px)");
+  // 发送方式（2026-11-28）：桌面档发送键判定 / 占位提示 / 发送钮旁下拉共用；手机档回车恒换行不读
+  const sendMode = useUiStore((s) => s.sendMode);
   // 笔记底部页（2026-11-28，仅手机档）：输入框右上角胶囊一跳入口，开合为局部态；
   // 页内新建/列表与编辑器自管，关闭时不碰输入框草稿
   const [notesSheetOpen, setNotesSheetOpen] = useState(false);
@@ -1038,7 +1042,8 @@ export function Composer({
           return;
         }
       }
-      if (isSendKey(e)) {
+      // 手机档回车一律换行（软键盘无 Ctrl，发送只靠发送钮），不读发送方式设置
+      if (!isCompact && isSendKey(e, sendMode)) {
         e.preventDefault();
         void send();
         return;
@@ -1068,7 +1073,7 @@ export function Composer({
         closeHistory();
       }
     },
-    [history, send, historyOlder, historyNewer, closeHistory, openHistory, openPicker, applyText, slashOpen, slashItems, safeHighlight, selectSlashItem],
+    [history, send, historyOlder, historyNewer, closeHistory, openHistory, openPicker, applyText, slashOpen, slashItems, safeHighlight, selectSlashItem, sendMode, isCompact],
   );
 
   // ---------- 权限锁形态（原 busy 整锁：权限未决禁一切输入动作，语义不放宽） ----------
@@ -1598,7 +1603,7 @@ export function Composer({
         data-testid="composer-input"
         value={text}
         rows={1}
-        placeholder={t("composer.placeholderTeach")}
+        placeholder={`${t("composer.placeholderTeach")} · ${t(sendModePlaceholderKey(sendMode))}`}
         disabled={sending}
         onChange={(e) => applyText(e.target.value)}
         onKeyDown={onKeyDown}
@@ -1628,7 +1633,7 @@ export function Composer({
             type="button"
             data-testid="send-btn"
             aria-label={queueAvailable ? t("composer.sendQueuedAria") : t("composer.sendAria")}
-            title={queueAvailable ? t("composer.sendQueuedTitle") : t("composer.sendAria")}
+            title={queueAvailable ? t("composer.sendQueuedTitle") : t("composer.sendTitle", { keys: sendKeyLabels(sendMode).join(" / ") })}
             disabled={!canSend}
             onClick={() => void send()}
             className={`flex size-11 shrink-0 items-center justify-center rounded-lg border transition-colors disabled:pointer-events-none disabled:opacity-50 ${
@@ -1639,6 +1644,34 @@ export function Composer({
           >
             <ArrowUp className="size-5" />
           </button>
+          {/* 发送方式快捷切换（2026-11-28）：与设置页「发送方式」分区同 kv 同 store，仅桌面档
+              （手机档回车恒换行，此设置无意义故不挂）；点圆钮仍是发送，箭头只开菜单 */}
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                data-testid="send-mode-trigger"
+                aria-label={t("composer.sendModeMenuAria")}
+                title={t("composer.sendModeMenuAria")}
+                className="flex h-11 w-6 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              >
+                <ChevronDown className="size-3.5" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" style={{ width: "14rem" }}>
+              {SEND_MODE_OPTIONS.map((opt) => (
+                <DropdownMenuItem
+                  key={opt.value}
+                  data-testid={`send-mode-option-${opt.value}`}
+                  className={opt.value === sendMode ? "font-medium" : undefined}
+                  onSelect={() => void persistSendMode(opt.value)}
+                >
+                  {t(opt.labelKey)}
+                  {opt.value === sendMode && <Check className="ml-auto size-4" />}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
       {errorLine}

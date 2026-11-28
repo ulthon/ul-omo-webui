@@ -20,6 +20,10 @@ export const composer = {
   backgroundTaskHint: "Background task running: the stop button only affects the current turn, not the background task; the state settles automatically on completion",
   placeholderTeach: "@ file references / slash commands / # code snippets",
   placeholderTeachMobile: "@ files / commands / # snippets",
+  // Send mode placeholder hint (2026-11-28): desktop only, appended to the teach text by sendMode
+  sendHintCtrlEnter: "Ctrl+Enter to send",
+  sendHintEnter: "Enter to send",
+  sendModeMenuAria: "Switch send mode",
   historyAria: "Input history",
   historyTitle: "Input history (browse with Up)",
   fileRefAria: "Reference file",
@@ -51,6 +55,7 @@ export const composer = {
   sendAria: "Send",
   sendQueuedAria: "Queue send",
   sendQueuedTitle: "Turn in progress: the send will be queued (runs after the current turn ends)",
+  sendTitle: "Send ({keys})",
   chips: {
     searchPlaceholder: "Search models…",
     noMatch: "No matching models",

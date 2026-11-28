@@ -3,7 +3,8 @@
 // 对话框语义复用 ui/dialog.tsx（radix：role=dialog/焦点圈/Escape 关闭/aria-labelledby），
 // 不自造焦点管理。触发 hook 在 lib/use-shortcuts-help.ts（shell 挂载）；
 // 开关状态落 ui store（顶栏帮助钮与全局键触发共用，modelPickerOpen 先例）。
-import { SHORTCUT_GROUPS } from "@/lib/shortcuts";
+import { shortcutGroups } from "@/lib/shortcuts";
+import { useUiStore } from "@/stores/ui";
 import {
   Dialog,
   DialogContent,
@@ -16,6 +17,8 @@ import { useT } from "@/i18n/i18n";
 /** 帮助对话框：注册表驱动渲染（注册表空则仅剩标题，不崩）；条目数随注册表走。 */
 export function ShortcutsDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const t = useT();
+  // 发送/换行两条键位随发送方式档位出（2026-11-28），其余分组静态
+  const sendMode = useUiStore((s) => s.sendMode);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md" data-testid="shortcuts-dialog">
@@ -24,7 +27,7 @@ export function ShortcutsDialog({ open, onOpenChange }: { open: boolean; onOpenC
           <DialogDescription>{t("shortcuts.description")}</DialogDescription>
         </DialogHeader>
         <div className="-mx-1 max-h-[60vh] overflow-y-auto px-1">
-          {SHORTCUT_GROUPS.map((group) => (
+          {shortcutGroups(sendMode).map((group) => (
             <section key={group.id} className="mt-2 first:mt-0" data-testid={`shortcut-group-${group.id}`}>
               <h3 className="mb-1 text-[11px] font-medium tracking-wide text-muted-foreground">
                 {t(group.titleKey)}

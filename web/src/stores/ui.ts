@@ -3,6 +3,7 @@ import { create } from "zustand";
 import type { ModelInfo, ProjectMeta } from "@/lib/api";
 import type { ProjectSortMode, SessionSortMode } from "@/components/session-list/global-list-data";
 import type { TagDisplayMode } from "@/components/session-list/tag-data";
+import type { SendMode } from "@/lib/shortcuts";
 
 export type ConnectionStatus = "online" | "reconnecting";
 
@@ -72,6 +73,18 @@ export type PasteImageMode = "auto" | "attach" | "inline";
 export function parsePasteImageMode(raw: string | null | undefined): PasteImageMode {
   // #29：键缺失/非法回退 attach（2026-11-08 用户定调"优先不进模型"）；存量显式存的档位（含 auto）不动
   return raw === "attach" || raw === "inline" || raw === "auto" ? raw : "attach";
+}
+
+/** 发送方式（2026-11-28 发送方式可设置）：meta_kv 键，"ctrl-enter"|"enter" 字符串存储，
+ * 缺省 ctrl-enter。ctrl-enter = 桌面输入区仅 Ctrl/⌘+Enter 发送，回车与 Shift+Enter 换行；
+ * enter = 回车发送，Shift+Enter 换行。手机档回车恒换行不读此档。bootstrap 读
+ * GET /api/settings 填充，设置页「发送方式」分区与桌面发送钮旁下拉共同消费（判定与
+ * 键位语义在 lib/shortcuts）。 */
+export const SEND_MODE_KV = "composer.sendMode";
+
+/** 仅精确 "enter" 视为回车发送；键缺失/其他任何值回退 ctrl-enter（缺省不发） */
+export function parseSendMode(raw: string | null | undefined): SendMode {
+  return raw === "enter" ? "enter" : "ctrl-enter";
 }
 
 // ---------- 上传上限三档（2026-11-20 设置页可调批） ----------
@@ -180,6 +193,9 @@ interface UiState {
   /** 粘贴图片发送方式：meta_kv composer.pasteImageMode 持久（缺省 attach=优先不进模型，#29）；
    * composer onPaste 路由与图片 chip 徽标共同消费。 */
   pasteImageMode: PasteImageMode;
+  /** 发送方式：meta_kv composer.sendMode 持久（缺省 ctrl-enter）；composer 发送判定、
+   * 占位提示、发送钮旁下拉、帮助面板键位与设置页分区共同消费。 */
+  sendMode: SendMode;
   /** 上传上限三档（MB，kv composer.*MaxMb 持久，缺省 10/5/1）：composer 预检消费
    * （文件附件 chip 出列门与图片内联校验门），服务端同 kv 强制；设置页改档即 PUT。 */
   fileAttachmentMaxMb: number;
@@ -241,6 +257,7 @@ interface UiState {
   setTagDisplayMode(mode: TagDisplayMode): void;
   setTipsEnabled(enabled: boolean): void;
   setPasteImageMode(mode: PasteImageMode): void;
+  setSendMode(mode: SendMode): void;
   setUploadLimits(limits: Partial<Pick<UiState, "fileAttachmentMaxMb" | "imageInlineMaxMb" | "textPasteMaxMb">>): void;
   setSiteName(name: string | null): void;
   setOverviewNotesCount(n: number): void;
@@ -319,6 +336,7 @@ export const useUiStore = create<UiState>()((set, get) => ({
   tagDisplayMode: "text",
   tipsEnabled: true,
   pasteImageMode: "auto",
+  sendMode: "ctrl-enter",
   fileAttachmentMaxMb: DEFAULT_FILE_ATTACHMENT_MAX_MB,
   imageInlineMaxMb: DEFAULT_IMAGE_INLINE_MAX_MB,
   textPasteMaxMb: DEFAULT_TEXT_PASTE_MAX_MB,
@@ -361,6 +379,7 @@ export const useUiStore = create<UiState>()((set, get) => ({
   setTagDisplayMode: (tagDisplayMode) => set({ tagDisplayMode }),
   setTipsEnabled: (tipsEnabled) => set({ tipsEnabled }),
   setPasteImageMode: (pasteImageMode) => set({ pasteImageMode }),
+  setSendMode: (sendMode) => set({ sendMode }),
   setUploadLimits: (limits: Partial<Pick<UiState, "fileAttachmentMaxMb" | "imageInlineMaxMb" | "textPasteMaxMb">>) =>
     set(limits),
   setSiteName: (siteName) => set({ siteName }),

@@ -224,6 +224,12 @@ export const login = {
     pasteImageInline: "Always inline",
     pasteImageNote: "Controls how pasted screenshots are sent: Auto and Always inline send images inline with the message (visible to vision models); Always attach uploads the image and sends it as an attachment reference path. The preview chip shows the actual destination.",
     pasteImageSaveFailed: "Failed to save paste image settings",
+    sendModeHeading: "Send mode",
+    sendModeLabel: "Enter key behavior",
+    sendModeCtrlEnter: "Ctrl+Enter to send (Enter for newline)",
+    sendModeEnter: "Enter to send (Shift+Enter for newline)",
+    sendModeNote: "By default Ctrl+Enter sends and Enter inserts a newline; Cmd+Enter works the same on Mac, and Ctrl+Enter still sends when Enter-to-send is selected. On mobile, Enter always inserts a newline regardless of this setting. The dropdown next to the send button in the desktop composer switches it quickly.",
+    sendModeSaveFailed: "Failed to save send mode",
     // Upload limits section (2026-11-20: three composer limits, integer MB 1..1024)
     uploadLimitsHeading: "Upload limits",
     uploadLimitFileLabel: "File attachment limit (MB)",
