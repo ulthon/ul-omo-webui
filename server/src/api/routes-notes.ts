@@ -90,6 +90,12 @@ function bySortThenUpdated(a: NoteMeta, b: NoteMeta): number {
   return sa - sb || (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
 }
 
+/** 回收站排序（2026-11-28）：删除时间倒序，最近删的在前便于找回；手动 sort 与 updated_at
+ * 不参与。同毫秒并列时稳定排序保留库层 rowid 倒序，结论仍是后删在前。 */
+function byDeletedAtDesc(a: NoteMeta, b: NoteMeta): number {
+  return (b.deletedAt ?? "").localeCompare(a.deletedAt ?? "");
+}
+
 export function createNotesRoutes(deps: ApiDeps): Hono {
   const app = new Hono();
   const noteRoot = () => deps.noteAttachmentsRoot ?? noteAttachmentsRoot();
@@ -134,6 +140,7 @@ export function createNotesRoutes(deps: ApiDeps): Hono {
   // 列表：project 必填（读不要求已注册）；deleted=0 活动 |1 回收站（其他值 400）；
   // tag 可选包含过滤；列表项含 content 全文（2026-11-07 平铺直编批：列表即全文的
   // 数据源；单条 64KB 上限不变，项目内条数有限可接受，preview 保留兼容既有展示）。
+  // 回收站与活动列表同形，仅排序不同：活动按 sort/updated_at，回收站按删除时间倒序。
   app.get("/api/notes", route(async (c: Context) => {
     const project = normalizeProjectKey(c.req.query("project"));
     const deleted = c.req.query("deleted") ?? "0";
@@ -143,7 +150,7 @@ export function createNotesRoutes(deps: ApiDeps): Hono {
     const tag = c.req.query("tag");
     const notes = (deleted === "1" ? deps.meta.listTrashedNotes(project) : deps.meta.listNotes(project))
       .filter((n) => (tag ? n.tags.includes(tag) : true))
-      .sort(bySortThenUpdated);
+      .sort(deleted === "1" ? byDeletedAtDesc : bySortThenUpdated);
     return c.json({
       notes: notes.map((n) => ({
         id: n.id,

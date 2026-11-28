@@ -1,4 +1,9 @@
-// 笔记平铺卡片（2026-11-07 平铺直编批）：列表即全文的展示形态——标题+正文全文平铺\n// 摊开（正文纯文本换行语义 whitespace-pre-wrap，不走 Markdown），无折叠无摘要。\n// 单击卡片任意处进入就地编辑（宿主把卡片换成 NoteInlineEditor，同容器同密度，\n// 无形态跳变）；操作按钮与拖拽手柄由宿主以 footerExtra/dragHandle 注入（页签全量，\n// 总览精简）。导出 .md / 复制的文本组装也在此（与展示同源；附件路径行随正文一起复制/
+// 笔记平铺卡片（2026-11-07 平铺直编批）：列表即全文的展示形态——标题+正文全文平铺
+// 摊开（正文纯文本换行语义 whitespace-pre-wrap，不走 Markdown），无折叠无摘要。
+// 单击卡片任意处进入就地编辑（宿主把卡片换成 NoteInlineEditor，同容器同密度，
+// 无形态跳变）；onClick 缺省为只读卡片（回收站：全文可看不可改，无点击态）。
+// 操作按钮与拖拽手柄由宿主以 footerExtra/dragHandle 注入（页签全量，
+// 总览精简）。timeLabel 覆盖底部时间行文案（回收站显示「删除于 xx」）。导出 .md / 复制的文本组装也在此（与展示同源；附件路径行随正文一起复制/
 // 导出，粘到对话框智能体按路径读取）。附件条目行（2026-11-26）：文件名新标签页预览/下载 +
 // 复制路径。
 import { Copy, CopyPlus, Download } from "lucide-react";
@@ -44,11 +49,12 @@ export function downloadNoteMarkdown(note: NoteListItem, untitledLabel: string):
 const ACTION_BTN =
   "flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground";
 
-/** 平铺卡片。onClick 由宿主提供（进入就地编辑）；footerExtra 注入宿主特有动作。 */
+/** 平铺卡片。onClick 由宿主提供（进入就地编辑），缺省只读；footerExtra 注入宿主特有动作。 */
 export function NoteFlatCard({
   note,
   project,
   onClick,
+  timeLabel,
   footerExtra,
   dragHandle,
   testid = "note-item",
@@ -56,7 +62,10 @@ export function NoteFlatCard({
   note: NoteListItem;
   /** 所属项目：附件条目的服务地址按项目定位 */
   project: string;
-  onClick: () => void;
+  /** 进入就地编辑；缺省为只读卡片（无点击态、不可编辑） */
+  onClick?: () => void;
+  /** 底部时间行文案覆盖；缺省为更新时间 */
+  timeLabel?: string;
   footerExtra?: React.ReactNode;
   dragHandle?: React.ReactNode;
   testid?: string;
@@ -66,6 +75,8 @@ export function NoteFlatCard({
   const pushGlobalError = useUiStore((s) => s.pushGlobalError);
   const untitled = t("notes.view.untitled");
   const displayTitle = deriveDisplayTitle(note.title, note.preview, untitled);
+  const clickable = onClick !== undefined;
+  const timeText = timeLabel ?? relTime(note.updatedAt);
 
   const copyContent = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -89,27 +100,33 @@ export function NoteFlatCard({
   return (
     <div
       onClick={onClick}
-      className="flex cursor-text flex-col gap-1.5 rounded-lg border bg-background px-3 py-2.5 transition-colors hover:border-muted-foreground/30"
+      className={`flex flex-col gap-1.5 rounded-lg border bg-background px-3 py-2.5 transition-colors hover:border-muted-foreground/30${clickable ? " cursor-text" : ""}`}
       data-testid={testid}
       data-note-id={note.id}
     >
       <div className="flex items-start gap-1">
         {dragHandle}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onClick();
-          }}
-          aria-label={t("notes.view.editHint", { title: displayTitle })}
-          className="min-w-0 flex-1 cursor-text text-left"
-        >
-          <span className="block whitespace-pre-wrap break-words text-sm font-medium leading-relaxed">
-            {displayTitle}
+        {clickable ? (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onClick();
+            }}
+            aria-label={t("notes.view.editHint", { title: displayTitle })}
+            className="min-w-0 flex-1 cursor-text text-left"
+          >
+            <span className="block whitespace-pre-wrap break-words text-sm font-medium leading-relaxed">
+              {displayTitle}
+            </span>
+          </button>
+        ) : (
+          <span className="min-w-0 flex-1 text-left">
+            <span className="block whitespace-pre-wrap break-words text-sm font-medium leading-relaxed">{displayTitle}</span>
           </span>
-        </button>
+        )}
       </div>
-      <span className="min-w-0 cursor-text text-left">
+      <span className={`min-w-0 text-left${clickable ? " cursor-text" : ""}`}>
         {note.content.trim().length > 0 && (
           <span className="block whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground/90">
             {note.content}
@@ -130,7 +147,7 @@ export function NoteFlatCard({
               {tag}
             </span>
           ))}
-          <span className="text-[10px] text-muted-foreground">{relTime(note.updatedAt)}</span>
+          <span className="text-[10px] text-muted-foreground">{timeText}</span>
         </span>
         <span className="flex shrink-0 items-center gap-0.5">
           <button

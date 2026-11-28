@@ -228,6 +228,23 @@ describe("GET /api/notes 列表", () => {
     expect((await bad.json()).error.code).toBe("invalid_deleted");
   });
 
+  test("回收站按删除时间倒序：最近删的在前，不受手动 sort / updated_at 影响", async () => {
+    const { app, projectDir, register, createNote } = setup();
+    register();
+    const a = (await (await createNote({ title: "先删", content: "1" })).json()).note;
+    const b = (await (await createNote({ title: "后删", content: "2" })).json()).note;
+    // 手动排序把「先删」放首位：活动列表按 sort 升序 → a 在前
+    const reordered = await app.request("/api/notes/reorder", json({ project: projectDir, ids: [a.id, b.id] }, "PUT"));
+    expect(reordered.status).toBe(200);
+    const liveIds = (await (await app.request(`/api/notes?project=${encodeURIComponent(projectDir)}`)).json()).notes.map((n: { id: string }) => n.id);
+    expect(liveIds).toEqual([a.id, b.id]);
+    // 先删 a 再删 b：回收站按删除时间倒序 → 后删的 b 在前（若沿用 sort/updated_at 排序会错成 a 在前）
+    await app.request(`/api/notes/${a.id}`, { method: "DELETE" });
+    await app.request(`/api/notes/${b.id}`, { method: "DELETE" });
+    const trashedIds = (await (await app.request(`/api/notes?project=${encodeURIComponent(projectDir)}&deleted=1`)).json()).notes.map((n: { id: string }) => n.id);
+    expect(trashedIds).toEqual([b.id, a.id]);
+  });
+
   test("tag 过滤：JSON tags 包含即命中", async () => {
     const { app, projectDir, register, createNote } = setup();
     register();

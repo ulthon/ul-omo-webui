@@ -1,67 +1,62 @@
-// 回收站列表（todo 15）：软删笔记列表（删除时间）+ 行内恢复/彻底删除按钮。
-// 从 notes-view 拆出（250 LOC 上限）：独立加载态，恢复/删除逻辑由父组件经回调持有。
-import { useEffect, useState } from "react";
+// 回收站卡片（2026-11-28 回收站并入主列表）：复用 NoteFlatCard 的全文平铺形态——与活动
+// 列表同款卡片，只读（onClick 缺省：回收站里不就地编辑，编辑一条已删除的笔记语义不清），
+// 底部时间行改为「删除于 xx」，行内动作换成恢复 / 彻底删除（复制 / 导出沿用卡片自带）。
+// 恢复 / 彻底删除的请求与提示由宿主（notes-view）经回调持有。
 import { RotateCcw, Trash2 } from "lucide-react";
 import { useT } from "@/i18n/i18n";
-import { notesApi, type NoteListItem } from "./notes-api";
-import { relTime } from "./notes-logic";
+import { NoteFlatCard } from "./note-flat-card";
+import type { NoteListItem } from "./notes-api";
+import { deriveDisplayTitle, relTime } from "./notes-logic";
 
-interface TrashListProps {
+const ACTION_BTN =
+  "flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/60";
+
+export function TrashNoteCard({
+  note,
+  project,
+  onRestore,
+  onPurge,
+}: {
+  note: NoteListItem;
+  /** 所属项目：附件条目的服务地址按项目定位 */
   project: string;
-  reloadSeq: number;
   onRestore: (note: NoteListItem) => void;
   onPurge: (note: NoteListItem) => void;
-}
-
-export function TrashList({ project, reloadSeq, onRestore, onPurge }: TrashListProps) {
-  const [notes, setNotes] = useState<NoteListItem[] | null>(null);
-
-  useEffect(() => {
-    let stale = false;
-    notesApi
-      .list(project, { deleted: true })
-      .then((r) => {
-        if (!stale) setNotes(r.notes);
-      })
-      .catch(() => {
-        if (!stale) setNotes([]);
-      });
-    return () => {
-      stale = true;
-    };
-  }, [project, reloadSeq]);
-
+}) {
   const t = useT();
-  if (notes === null) {
-    return <div className="flex h-full items-center justify-center p-6 text-center text-sm text-muted-foreground">{t("notes.trash.loading")}</div>;
-  }
-  if (notes.length === 0) {
-    return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
-        <Trash2 className="size-10 text-muted-foreground/40" />
-        <div>
-          <p className="text-sm font-medium">{t("notes.trash.emptyTitle")}</p>
-          <p className="mt-1 text-xs text-muted-foreground">{t("notes.trash.emptyHint")}</p>
-        </div>
-      </div>
-    );
-  }
+  const title = deriveDisplayTitle(note.title, note.preview, t("notes.view.untitled"));
+  const restoreLabel = t("notes.trash.restoreItem", { title });
+  const purgeLabel = t("notes.trash.purgeItem", { title });
   return (
-    <div className="py-1" data-testid="notes-trash-list">
-      {notes.map((note) => (
-        <div key={note.id} className="flex min-h-11 items-center gap-2 px-3 py-1.5" data-testid="trash-item">
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-sm">{note.title}</p>
-            <p className="text-[10px] text-muted-foreground">{t("notes.trash.deletedAt", { time: relTime(note.deletedAt) })}</p>
-          </div>
-          <button type="button" onClick={() => onRestore(note)} aria-label={t("notes.trash.restoreItem", { title: note.title })} className="flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground lg:size-8">
+    <NoteFlatCard
+      note={note}
+      project={project}
+      timeLabel={t("notes.trash.deletedAt", { time: relTime(note.deletedAt) })}
+      testid="trash-item"
+      footerExtra={
+        <>
+          <button
+            type="button"
+            onClick={() => onRestore(note)}
+            aria-label={restoreLabel}
+            title={restoreLabel}
+            data-testid={`note-restore-${note.id}`}
+            className={`${ACTION_BTN} hover:text-foreground`}
+          >
             <RotateCcw className="size-3.5" />
           </button>
-          <button type="button" onClick={() => onPurge(note)} aria-label={t("notes.trash.purgeItem", { title: note.title })} className="flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/50 hover:text-destructive lg:size-8">
+          <button
+            type="button"
+            onClick={() => onPurge(note)}
+            aria-label={purgeLabel}
+            title={purgeLabel}
+            data-testid={`note-purge-${note.id}`}
+            className={`${ACTION_BTN} hover:text-destructive`}
+          >
             <Trash2 className="size-3.5" />
           </button>
-        </div>
-      ))}
-    </div>
+        </>
+      }
+    />
   );
 }
