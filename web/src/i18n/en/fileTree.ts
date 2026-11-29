@@ -1,29 +1,9 @@
 // fileTree 域词条（en）：与 zh/fileTree.ts 键集一致。
 export const fileTree = {
+  // 目录树与目录选择（file-tree 本体的加载失败/空态文案；添加项目弹框文案在 login.addProjectDialog）
   tree: {
-    collapse: "Collapse",
-    expand: "Expand",
-    addedBadge: "Added",
     loadFailed: "Failed to load directory",
-    serverTreeAria: "Server directories",
     empty: "Directory is empty",
-    notAbsolute: "Path must be absolute (e.g. /home/user/proj or D:\\projects\\proj)",
-    notReadable: "Directory is not readable",
-    notFound: "Path not found: {path} (you can create and add it)",
-    createFailed: "Failed to create, please retry",
-    dialogTitle: "Browse directories",
-    dialogHint: "Type a path and press Enter to jump, click to select, double-click to enter; added projects are greyed out but can still be entered by double-click",
-    pathPlaceholder: "e.g. /home/user/my-project or D:\\projects\\my-project",
-    pathAria: "Directory path",
-    listAria: "Directory list",
-    showHidden: "Show hidden directories",
-    allHiddenNote: "(all entries are hidden directories; use the switch above to show them)",
-    addedTitle: "Added: can still be entered by double-click",
-    noSelection: "No directory selected yet",
-    cancel: "Cancel",
-    creating: "Creating…",
-    createAndAdd: "Create and add",
-    pickThis: "Choose this directory",
   },
   preview: {
     loadFailed: "Failed to load file",

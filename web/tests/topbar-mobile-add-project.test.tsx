@@ -53,6 +53,8 @@ function mockEmptyFetch(): void {
     const url = String(input);
     if (url.includes("/api/sessions")) return okJson({ project: null, archived: "false", sessions: [] });
     if (url.includes("/api/tags")) return okJson({ global: [], project: [] });
+    // 添加项目弹框打开即拉起始目录（GET /api/fs/browse），按接口形状回空列表
+    if (url.includes("/api/fs/browse")) return okJson({ entries: [] });
     return okJson({ ok: true });
   }) as typeof fetch;
 }

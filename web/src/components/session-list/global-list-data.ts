@@ -184,6 +184,17 @@ export function sessionActivityKey(s: Pick<SessionListItem, "lastActiveAt" | "mo
   return s.lastActiveAt && s.lastActiveAt !== "" ? s.lastActiveAt : s.modified;
 }
 
+/** 项目最近会话：未归档行按 sessionActivityKey 取最大（“最近”只看真实活跃，与侧栏排序档位
+ * 无关）；无未归档行 → null。添加项目后自动开启会话用（openProjectWithLatestSession）。 */
+export function latestSession(sessions: SessionListItem[]): SessionListItem | null {
+  let best: SessionListItem | null = null;
+  for (const s of sessions) {
+    if (s.archivedAt) continue;
+    if (!best || sessionActivityKey(s).localeCompare(sessionActivityKey(best)) > 0) best = s;
+  }
+  return best;
+}
+
 /** 组内会话排序（三模式语义，纯函数）。
  * auto：仅按 sessionActivityKey 降序（置顶标记忽略）。
  * pin：置顶行优先，置顶组内按活跃序降序，其余活跃序降序。

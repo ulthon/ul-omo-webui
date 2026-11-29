@@ -1185,8 +1185,9 @@ export const api = {
     return request(`/api/fs/file?project=${encodeURIComponent(project)}&path=${encodeURIComponent(path)}`);
   },
 
-  /** 受限目录浏览（/api/fs/browse）：仅列子目录、base=realpath(home)；path 缺省 = home。
-   * 越界 403 由调用方静默处理（路径补全不建议）；EACCES → 200 + entries:[] + error 字段。 */
+  /** 目录浏览（/api/fs/browse，添加项目弹框消费）：单层列出子目录（真目录 + 指向目录的
+   *  符号链接，附 realPath/symlink；base 缺省文件系统根）；path 缺省 = "/"。
+   *  目录不存在 404（调用方据此提供“新建并添加”）；越界 403；EACCES → 200 + entries:[] + error 字段。 */
   async fsBrowse(path?: string): Promise<FsBrowseResponse> {
     const qs = path ? `?path=${encodeURIComponent(path)}` : "";
     return request(`/api/fs/browse${qs}`);
@@ -1541,9 +1542,13 @@ export interface ScheduleListResponse {
 
 export interface FsBrowseEntry {
   name: string;
-  /** 绝对路径（服务端按 realpath 拼接），补全回填与树逐级下钻直接回传 */
+  /** 用户行走的路径：父目录已 realpath，符号链接本身保留链接路径 */
   path: string;
   hidden: boolean;
+  /** 指向目录的符号链接（服务端只收目录链接，悬空/越出 base 的不入列表） */
+  symlink: boolean;
+  /** realpath 归一形态，与项目注册口径一致（“已添加”比对用） */
+  realPath: string;
 }
 
 export interface FsBrowseResponse {
