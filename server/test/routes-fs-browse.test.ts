@@ -1,8 +1,8 @@
 // 目录浏览端点单测（todo 7，W5 todo 14 放开到文件系统根）：GET /api/fs/browse
-// 覆盖：正常列出（仅目录）、默认根（工厂注入 base，不依赖环境）、注入 base 缺省、
-// 出界 403、符号链接出界 403、隐藏目录标注、目录级 EACCES 空+标注、
-// entry 级失败跳过（悬空 symlink）、malformed 输入（NUL/不存在/非目录/空串）、
-// 根特例前缀（/data 直达）、非根列表头部合成 ".."（根列表不含）、symlink realpath 归一。
+// 覆盖：正常列出（真目录 + 指向目录的符号链接，附 realPath/symlink）、默认根（工厂注入 base，
+// 不依赖环境）、注入 base 缺省、出界 403、符号链接出界 403（且越界链接不入列表）、隐藏目录标注、
+// 目录级 EACCES 空+标注、entry 级失败跳过（悬空 symlink / 指向文件）、malformed 输入
+// （NUL/不存在/非目录/空串）、根特例前缀（/data 直达）、不再合成 ".."、symlink realpath 归一。
 import { describe, expect, test } from "vitest";
 import {
   chmodSync,
@@ -40,18 +40,23 @@ interface BrowseEntry {
   name: string;
   path: string;
   hidden: boolean;
+  symlink: boolean;
+  realPath: string;
 }
 
 describe("GET /api/fs/browse", () => {
-  test("正常列出：仅子目录、绝对路径、隐藏标注、失败 entry 跳过", async () => {
+  test("正常列出：真目录 + 指向目录的符号链接（附 realPath），文件/悬空/指向文件的链接跳过", async () => {
     const root = makeTempRoot("fs-browse-list-");
     try {
       mkdirSync(join(root, "alpha"));
       mkdirSync(join(root, "beta"));
       mkdirSync(join(root, ".hidden-dir"));
       writeFileSync(join(root, "file.txt"), "x");
-      // 悬空 symlink：dirent 非目录，代表"单 entry 失败跳过"场景（root 环境无法构造 EACCES entry）
+      // 悬空 symlink（stat 失败）与指向文件的 symlink：均不收录
       symlinkSync(join(root, "missing"), join(root, "dangling"));
+      symlinkSync(join(root, "file.txt"), join(root, "file-link"));
+      // 指向目录的符号链接：收录，path 保留链接路径，realPath 为归一后的目标
+      symlinkSync(join(root, "beta"), join(root, "beta-link"));
 
       const res = await buildApp(root).request(
         `/api/fs/browse?path=${encodeURIComponent(root)}`,
@@ -59,15 +64,19 @@ describe("GET /api/fs/browse", () => {
       expect(res.status).toBe(200);
       const body = (await res.json()) as { entries: BrowseEntry[] };
       const names = body.entries.map((e) => e.name).sort();
-      expect(names).toEqual([".hidden-dir", "alpha", "beta"]);
+      expect(names).toEqual([".hidden-dir", "alpha", "beta", "beta-link"]);
       const alpha = body.entries.find((e) => e.name === "alpha");
-      expect(alpha).toEqual({ name: "alpha", path: join(root, "alpha"), hidden: false });
+      expect(alpha).toEqual({ name: "alpha", path: join(root, "alpha"), hidden: false, symlink: false, realPath: join(root, "alpha") });
       const hidden = body.entries.find((e) => e.name === ".hidden-dir");
       expect(hidden).toEqual({
         name: ".hidden-dir",
         path: join(root, ".hidden-dir"),
         hidden: true,
+        symlink: false,
+        realPath: join(root, ".hidden-dir"),
       });
+      const link = body.entries.find((e) => e.name === "beta-link");
+      expect(link).toEqual({ name: "beta-link", path: join(root, "beta-link"), hidden: false, symlink: true, realPath: join(root, "beta") });
     } finally {
       cleanup(root);
     }
@@ -103,7 +112,7 @@ describe("GET /api/fs/browse", () => {
     }
   });
 
-  test("相对路径相对 base 解析（补全场景；非根列表头部合成 ..）", async () => {
+  test("相对路径相对 base 解析（不再合成 .. 行，上行导航由前端自渲染）", async () => {
     const root = makeTempRoot("fs-browse-rel-");
     try {
       mkdirSync(join(root, "parent"));
@@ -111,9 +120,8 @@ describe("GET /api/fs/browse", () => {
       const res = await buildApp(root).request("/api/fs/browse?path=parent");
       expect(res.status).toBe(200);
       const body = (await res.json()) as { entries: BrowseEntry[] };
-      expect(body.entries.map((e) => e.name)).toEqual(["..", "child"]);
-      expect(body.entries[0]).toEqual({ name: "..", path: root, hidden: false });
-      expect(body.entries[1]?.path).toBe(join(root, "parent", "child"));
+      expect(body.entries.map((e) => e.name)).toEqual(["child"]);
+      expect(body.entries[0]?.path).toBe(join(root, "parent", "child"));
     } finally {
       cleanup(root);
     }
@@ -133,7 +141,7 @@ describe("GET /api/fs/browse", () => {
     }
   });
 
-  test("符号链接出界 403（单次 realpath 复核）", async () => {
+  test("符号链接出界 403（单次 realpath 复核），且越界链接不出现在父目录列表", async () => {
     const root = makeTempRoot("fs-browse-symlink-");
     try {
       symlinkSync("/etc", join(root, "out-link"));
@@ -143,6 +151,9 @@ describe("GET /api/fs/browse", () => {
       expect(res.status).toBe(403);
       const body = (await res.json()) as { error: { code: string } };
       expect(body.error.code).toBe("path_escape");
+      const list = await buildApp(root).request(`/api/fs/browse?path=${encodeURIComponent(root)}`);
+      const listed = (await list.json()) as { entries: BrowseEntry[] };
+      expect(listed.entries.some((e) => e.name === "out-link")).toBe(false);
     } finally {
       cleanup(root);
     }
@@ -212,7 +223,7 @@ describe("GET /api/fs/browse", () => {
     };
     const drives = listWinDrives(fakeStat);
     expect(drives.map((d) => d.name)).toEqual(["A:\\", "C:\\", "D:\\", "Z:\\"]);
-    expect(drives[1]).toEqual({ name: "C:\\", path: "C:\\", hidden: false });
+    expect(drives[1]).toEqual({ name: "C:\\", path: "C:\\", hidden: false, symlink: false, realPath: "C:\\" });
   });
 
   test("malformed：NUL 字节 400", async () => {
@@ -288,9 +299,8 @@ describe("GET /api/fs/browse", () => {
     const res = await buildApp().request("/api/fs/browse?path=/data");
     expect(res.status).toBe(200);
     const body = (await res.json()) as { entries: BrowseEntry[] };
-    // /data 非根：头部合成 ..（父 = 根 /）
-    expect(body.entries[0]).toEqual({ name: "..", path: "/", hidden: false });
-    // 工作区所在目录必然存在
+    // 工作区所在目录必然存在；非根目录不再合成 ..
+    expect(body.entries.some((e) => e.name === "..")).toBe(false);
     const projects = body.entries.find((e) => e.name === "projects");
     expect(projects?.path).toBe("/data/projects");
   });
@@ -302,7 +312,7 @@ describe("GET /api/fs/browse", () => {
     expect(body.entries.some((e) => e.name === "..")).toBe(false);
   });
 
-  test("symlink 目标经 realpath 归一后正常列出（根 base；.. 指向 realpath 父目录）", async () => {
+  test("symlink 目标经 realpath 归一后正常列出（子条目 path 按真实父目录拼接）", async () => {
     const target = makeTempRoot("fs-browse-link-target-");
     const link = join(tmpdir(), `fs-browse-link-${Date.now()}-${Math.random().toString(36).slice(2)}`);
     try {
@@ -311,10 +321,14 @@ describe("GET /api/fs/browse", () => {
       const res = await buildApp().request(`/api/fs/browse?path=${encodeURIComponent(link)}`);
       expect(res.status).toBe(200);
       const body = (await res.json()) as { entries: BrowseEntry[] };
-      // 列表按 realpath 拼接（非 symlink 路径）：.. = realpath 的父目录
-      expect(body.entries[0]).toEqual({ name: "..", path: join(target, ".."), hidden: false });
+      expect(body.entries.some((e) => e.name === "..")).toBe(false);
       const sub = body.entries.find((e) => e.name === "sub");
       expect(sub?.path).toBe(join(target, "sub"));
+      // 列 tmpdir 时链接本身入列表：symlink 标记 + realPath 指向目标
+      const parent = await buildApp().request(`/api/fs/browse?path=${encodeURIComponent(tmpdir())}`);
+      const listed = (await parent.json()) as { entries: BrowseEntry[] };
+      const linkEntry = listed.entries.find((e) => e.path === link);
+      expect(linkEntry).toEqual({ name: linkEntry?.name, path: link, hidden: false, symlink: true, realPath: target });
     } finally {
       rmSync(link, { force: true });
       cleanup(target);

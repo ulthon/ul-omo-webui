@@ -2,11 +2,13 @@
 // 路径逃逸校验（计划 184 行硬条件）：resolve 后必须仍在项目目录内；
 // 符号链接目标经 realpath 复核（paths.ts resolveInsideProject）。
 // todo 7 追加目录浏览（/api/fs/browse）：同一两步校验模式。
-// W5 todo 14：base 从 realpath(home) 放开到文件系统根 /（可注入替换 base 供测试），
-// 非根目录列表头部合成 ".." 父目录项供树上行导航。
+// W5 todo 14：base 从 realpath(home) 放开到文件系统根 /（可注入替换 base 供测试）。
+// 条目收录（2026-11-29 添加项目弹框改版）：真目录 + 指向目录的符号链接（悬空/指向非目录/
+// 解析后越出 base 的一律不收，列表里的每一行都能点进去），每行附 realpath 归一的 realPath
+// （与项目注册口径一致，前端据此比对“已添加”）；不再合成 ".." 行，上行导航由前端自渲染。
 import { readdirSync, realpathSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { Hono, type Context } from "hono";
 import { ApiError, route } from "./http";
 import type { ApiDeps } from "./deps";
@@ -20,22 +22,58 @@ type DirentLike = {
   isSymbolicLink(): boolean;
 };
 
-/** win32 盘根形态：D:\ 或 D:/（realpath 归一后为反斜杠形态） */
-const WIN_DRIVE_ROOT = /^[A-Za-z]:[\\/]$/;
+/** browse 条目：path 为用户行走的路径（父目录已 realpath，符号链接本身保留链接路径），
+ *  realPath 为归一后的真实路径；symlink 标记供前端渲染链接图标 */
+export interface BrowseEntry {
+  name: string;
+  path: string;
+  hidden: boolean;
+  symlink: boolean;
+  realPath: string;
+}
 
 /** 盘符探测的最小 stat 面（statSync 结构兼容；单测可注入伪造盘） */
 type DriveStat = (path: string) => { isDirectory(): boolean };
 
 /**
+ * 子目录条目收录：真目录 + 指向目录的符号链接；悬空链接、指向非目录、realpath 失败、
+ * 以及解析后越出 base（inside 判定，注入 base 的测试态才有意义；base="/" 时恒在内）
+ * 的一律跳过。名称字典序。
+ */
+function listDirEntries(real: string, dirents: DirentLike[], inside: (realPath: string) => boolean): BrowseEntry[] {
+  const out: BrowseEntry[] = [];
+  for (const d of dirents) {
+    const name = (d as unknown as { name: string }).name;
+    const full = join(real, name);
+    let realPath = full;
+    if (d.isSymbolicLink()) {
+      try {
+        if (!statSync(full).isDirectory()) continue;
+        realPath = realpathSync(full);
+      } catch {
+        continue;
+      }
+      if (!inside(realPath)) continue;
+    } else if (!d.isDirectory()) {
+      continue;
+    }
+    out.push({ name, path: full, hidden: name.startsWith("."), symlink: d.isSymbolicLink(), realPath });
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
  * win32 盘符枚举（A:-Z: 逐个 statSync 探测，无更优纯 Node 手段）。
  * stat 可注入（单测伪造盘）；不存在/无介质（ENOENT、EIO 等）一律跳过。
  */
-export function listWinDrives(stat: DriveStat = statSync): Array<{ name: string; path: string; hidden: boolean }> {
-  const out: Array<{ name: string; path: string; hidden: boolean }> = [];
+export function listWinDrives(stat: DriveStat = statSync): BrowseEntry[] {
+  const out: BrowseEntry[] = [];
   for (let code = 65; code <= 90; code++) {
     const drive = `${String.fromCharCode(code)}:\\`;
     try {
-      if (stat(drive).isDirectory()) out.push({ name: drive, path: drive, hidden: false });
+      if (stat(drive).isDirectory()) {
+        out.push({ name: drive, path: drive, hidden: false, symlink: false, realPath: drive });
+      }
     } catch {
       // 无此盘 / 无介质：跳过
     }
@@ -139,19 +177,19 @@ export function createFsRoutes(deps: ApiDeps, browseHome?: string): Hono {
     });
   }));
 
-  // 目录浏览（todo 7，W5 todo 14 放开）：目录树与路径补全共用。单层列出子目录（仅目录，不递归）。
-  // path 缺省 = "/"（文件系统根）；base = realpath(注入值 ?? "/")（base 本身是符号链接时以 realpath 为 base，
-  // 测试经工厂第二参注入替换 base）。安全边界照抄 paths.ts resolveInsideProject 两步模式：
+  // 目录浏览（todo 7，W5 todo 14 放开）：添加项目弹框消费。单层列出子目录（不递归，
+  // 条目口径见 listDirEntries）。path 缺省 = "/"（文件系统根）；base = realpath(注入值 ?? "/")
+  // （base 本身是符号链接时以 realpath 为 base，测试经工厂第二参注入替换 base）。
+  // 安全边界照抄 paths.ts resolveInsideProject 两步模式：
   // 1. resolve 后必须 base 前缀包含（出界 → 403；与 fs/tree 的项目内语义不同，
-  //    此处 path 接受绝对路径——补全回填的 entry.path 直接传回，不注入 "./" 中和前导 /）；
+  //    此处 path 接受绝对路径——回填的 entry.path 直接传回，不注入 "./" 中和前导 /）；
   //    base="/" 时前缀即 "/" 本身：直接写 base + "/" 会得到 "//" 使 startsWith 恒假（除根外全 403），
   //    故根特例 prefix = "/"。
   // 2. 单次 realpathSync 复核（一次调用解析全部符号链接，出界 → 403）。
   // win32 分支（见路由体首段）：缺省根为盘符列表，盘内不再做前缀越界检查（每个盘各自成根，
-  // 与 POSIX base="/" 的"全文件系统即边界"语义等价）；盘根 ".." 回盘符列表。
+  // 与 POSIX base="/" 的"全文件系统即边界"语义等价）。
   // 目录不可读（EACCES）→ 200 {entries:[], error:"eacces"} 而非 500；
-  // 单 entry 失败跳过：仅按 dirent 类型收录目录，悬空/不可 stat 条目天然不入选；
-  // 非根目录列表头部合成 ".."（path = 父目录），根目录列表不含。
+  // 目标不存在 404 not_found（前端据此提示“将创建”）。
   app.get("/api/fs/browse", route(async (c: Context) => {
     const raw = c.req.query("path") ?? "";
     if (raw.includes("\0")) throw new ApiError(400, "invalid_path", "path 不能包含 NUL 字节");
@@ -181,20 +219,7 @@ export function createFsRoutes(deps: ApiDeps, browseHome?: string): Hono {
         if (fsErrorCode(err)) return c.json({ entries: [], error: "eacces" });
         throw err;
       }
-      const entries = dirents
-        .filter((d) => d.isDirectory())
-        .map((d) => {
-          const name = (d as unknown as { name: string }).name;
-          return { name, path: join(real, name), hidden: name.startsWith(".") };
-        })
-        .sort((a, b) => a.name.localeCompare(b.name));
-      // 盘根的 ".." 回到盘符列表（"/"），盘内其余层级 ".." = 父目录
-      entries.unshift({
-        name: "..",
-        path: WIN_DRIVE_ROOT.test(real) ? "/" : dirname(real),
-        hidden: false,
-      });
-      return c.json({ entries });
+      return c.json({ entries: listDirEntries(real, dirents, () => true) });
     }
 
     const base = realpathSync(browseHome ?? "/");
@@ -229,18 +254,7 @@ export function createFsRoutes(deps: ApiDeps, browseHome?: string): Hono {
       if (fsErrorCode(err)) return c.json({ entries: [], error: "eacces" });
       throw err;
     }
-    const entries = dirents
-      .filter((d) => d.isDirectory())
-      .map((d) => {
-        const name = (d as unknown as { name: string }).name;
-        return { name, path: join(real, name), hidden: name.startsWith(".") };
-      })
-      .sort((a, b) => a.name.localeCompare(b.name));
-    // 非根目录：头部合成 ".." 父目录项（join 规范化，real="/data" → path="/"），根目录无
-    if (real !== base) {
-      entries.unshift({ name: "..", path: join(real, ".."), hidden: false });
-    }
-    return c.json({ entries });
+    return c.json({ entries: listDirEntries(real, dirents, (p) => p === base || p.startsWith(prefix)) });
   }));
 
   return app;
