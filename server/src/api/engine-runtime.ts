@@ -2328,15 +2328,30 @@ class ProjectRuntime {
     // 自定义覆盖自然携带；活跃会话路径由 mergeUpstreamIds 按 provider/id 补齐。
     // T3：项目级「活跃会话」= 任一绑定会话已 open 的就绪引擎（每会话一引擎）。
     const ready = this.readyEngines().find((st) => st.adapter.getActiveSession());
+    const agentDir = this.opts.agentDir ?? defaultAgentDir();
+    let rows: EngineModelInfo[];
     if (!ready) {
       // 无活跃会话时协议面报 missing_session_id（多会话模式命令需会话路由）。
       // 降级：直读引擎同一份模型目录 models-store.json（W0 实证格式
       // {provider:{models:[{id,reasoning,cost,contextWindow,thinkingLevelMap,...}]}}）
       // 并入 models.json 自定义（同 id 覆盖）。
       // 与协议面的差异：协议面按当前 provider 过滤，此处为全 provider 超集。
-      return readModelsFallback(this.opts.agentDir ?? defaultAgentDir());
+      rows = readModelsFallback(agentDir);
+    } else {
+      rows = mergeUpstreamIds(await ready.adapter.modelsList(), agentDir);
     }
-    return mergeUpstreamIds(await ready.adapter.modelsList(), this.opts.agentDir ?? defaultAgentDir());
+    // 2026-11-30：空列表留痕 warn（此前 200+空列表零日志，前端下拉空时无从区分
+    // "引擎返回空"与"降级直读目录缺失"）：via=engine 走活跃会话协议面，fallback
+    // 直读 models-store.json + models.json；store=1 目录文件存在；customs=自定义条数。
+    if (rows.length === 0) {
+      log.warn("models", "empty", {
+        proj: projHash8(this.projectPath),
+        via: ready ? "engine" : "fallback",
+        store: existsSync(join(agentDir, "models-store.json")) ? 1 : 0,
+        customs: readCustomModels(agentDir).length,
+      });
+    }
+    return rows;
   }
 
   async commandsList(): Promise<EngineCommandInfo[] | null> {

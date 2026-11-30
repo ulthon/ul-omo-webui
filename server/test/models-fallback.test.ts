@@ -7,7 +7,16 @@ import { describe, expect, test } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readDefaultModel, readFavoriteModels, readFavoriteModelsWithLevel, readModelsFallback, mergeUpstreamIds } from "../src/api/engine-runtime";
+import type { EngineProcessManager } from "../src/engine/process-manager";
+import { log } from "../src/obs/logger";
+import {
+  EngineRuntimeRegistry,
+  readDefaultModel,
+  readFavoriteModels,
+  readFavoriteModelsWithLevel,
+  readModelsFallback,
+  mergeUpstreamIds,
+} from "../src/api/engine-runtime";
 
 describe("readModelsFallback", () => {
   test("目录缓存与自定义合并：同 id 自定义覆盖、独有项各自并入", () => {
@@ -281,6 +290,33 @@ describe("变体上游映射 upstreamId（docs08 2026-10-22 批次任务 18）",
       // 原数组不被改写
       expect(rows[0]).toEqual({ provider: "zai-coding-cn", id: "glm-5.3-4k" });
       expect(mergeUpstreamIds([], dir)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("EngineRuntimeRegistry.modelsList 空列表留痕（2026-11-30）", () => {
+  function emptyLines() {
+    return log.entries().filter((e) => e.mod === "models" && e.ev === "empty");
+  }
+
+  test("无活跃会话走降级：空列表记一行 warn（via=fallback store customs）；目录有货不记", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "models-empty-log-"));
+    try {
+      // 无会话时 readyEngines 为空，不触碰进程管理器：桩只需满足注册表构造的 onEvent 订阅
+      const manager = { onEvent: () => () => {} } as unknown as EngineProcessManager;
+      const registry = new EngineRuntimeRegistry(manager, { listProjects: () => ["/proj"], agentDir: dir });
+      const before = emptyLines().length;
+      expect(await registry.modelsList("/proj")).toEqual([]);
+      const hits = emptyLines().slice(before);
+      expect(hits).toHaveLength(1);
+      expect(hits[0]?.lvl).toBe("warn");
+      expect(hits[0]?.f).toMatchObject({ via: "fallback", store: 0, customs: 0 });
+      // 目录缓存有货：列表非空，不再留痕
+      writeFileSync(join(dir, "models-store.json"), JSON.stringify({ p: { models: [{ id: "m" }] } }));
+      expect(await registry.modelsList("/proj")).toHaveLength(1);
+      expect(emptyLines()).toHaveLength(before + 1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
