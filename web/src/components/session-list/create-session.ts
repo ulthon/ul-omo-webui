@@ -13,10 +13,13 @@ import { latestSession } from "./global-list-data";
  * 新建会话：目标项目偏好先行 + await 模型解析完成再 POST（落点即目标，创建后的项目切换由
  * select 内聚承担）。引擎冷启动窗口（r11 todo 4）：首次请求可能撞 engine_not_ready（503）——
  * 持锁 2500ms 后自动重试一次（只试一次避免死循环），重试仍失败才走错误 toast。
- * onIdle：锁释放回调（正常完成、非引擎错误，或重试已结束）；排程重试期间不回调，调用方
- * 的按钮保持 disabled 防二次点击。
+ * 锁在 store（creatingSessions，按项目）：入口处同步加锁（已在锁中直接返回，防重复创建），
+ * 成功或最终失败清除；侧栏工具条钮/分组 "+" 读同一把锁做禁用与转圈。
  */
-export async function createSessionInProject(project: string, onIdle: () => void): Promise<void> {
+export async function createSessionInProject(project: string): Promise<void> {
+  const store = useSessionsStore.getState();
+  if (store.creatingSessions[project]) return;
+  store.markCreating(project);
   const attempt = async (isFirst: boolean) => {
     let retryScheduled = false;
     try {
@@ -98,7 +101,7 @@ export async function createSessionInProject(project: string, onIdle: () => void
     } finally {
       // 排程了重试则不在此释放：锁由重试自身的完成路径（本 finally，isFirst=false）
       // 释放；未排程重试时立即释放（正常完成或非引擎错误的 toast 路径）
-      if (!isFirst || !retryScheduled) onIdle();
+      if (!isFirst || !retryScheduled) useSessionsStore.getState().clearCreating(project);
     }
   };
   await attempt(true);
@@ -124,5 +127,5 @@ export async function openProjectWithLatestSession(project: string): Promise<voi
     useUiStore.getState().setDrawerOpen(false);
     return;
   }
-  await createSessionInProject(project, () => {});
+  await createSessionInProject(project);
 }

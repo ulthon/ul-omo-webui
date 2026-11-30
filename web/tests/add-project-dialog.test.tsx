@@ -316,6 +316,21 @@ describe("添加项目弹框", () => {
     expect(submitLabel()).toBe("添加");
   });
 
+  test("添加后自动新建期间：项目在建会话锁中（侧栏据此转圈），建完释放", async () => {
+    await mount();
+    let resolve!: (v: unknown) => void;
+    mocks.createSession.mockImplementation(() => new Promise((r) => (resolve = r)));
+    mocks.addProject.mockResolvedValue({ ok: true, project: { projectPath: "/data/projects/archive" } });
+    await click(row("archive"));
+    await click($("[data-testid='add-project-submit']"));
+    await settle();
+    expect(useSessionsStore.getState().creatingSessions["/data/projects/archive"]).toBe(true);
+    resolve({ session: { id: "fresh2", sessionPath: "/tmp/fresh2", durable: false } });
+    await settle();
+    expect(useSessionsStore.getState().creatingSessions["/data/projects/archive"]).toBeUndefined();
+    expect(useSessionsStore.getState().selectedId).toBe("fresh2");
+  });
+
   test("取消：onOpenChange(false)", async () => {
     await mount();
     await click($("[data-testid='add-project-cancel']"));

@@ -22,6 +22,7 @@ export const sessionList = {
     filterIncludingArchived: "含归档",
     filterAll: "全部",
     newSession: "新建会话",
+    creatingSession: "正在创建会话…",
     searchPlaceholder: "搜索全部项目的会话…",
     clearSearch: "清空搜索",
     batch: "批量",

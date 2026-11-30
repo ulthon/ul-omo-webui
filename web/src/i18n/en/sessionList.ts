@@ -21,6 +21,7 @@ export const sessionList = {
     filterIncludingArchived: "Incl. archived",
     filterAll: "All",
     newSession: "New session",
+    creatingSession: "Creating session…",
     searchPlaceholder: "Search sessions across all projects…",
     clearSearch: "Clear search",
     batch: "Batch",

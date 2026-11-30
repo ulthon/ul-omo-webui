@@ -101,6 +101,9 @@ export function SessionList() {
   // 新建会话工具条落点与分组钉选（会话根架构 W2 任务 8 / W3 任务 14）：派生活跃项目——
   // selectedId + byProject 反查，无选中会话为 null；不再读全局项目字段
   const activeProject = useActiveProject();
+  // 建会话锁（store 按项目）：工具条钮/分组 "+"/占位行共用，弹框自动开启也在同一把锁里
+  const creatingSessions = useSessionsStore((s) => s.creatingSessions);
+  const creatingActive = activeProject !== null && creatingSessions[activeProject] === true;
   const projects = useUiStore((s) => s.projects);
   const projectSort = useUiStore((s) => s.projectSort);
   const projectOrder = useUiStore((s) => s.projectOrder);
@@ -127,7 +130,6 @@ export function SessionList() {
   // 挂载在项目分组区（桌面组尾/手机组头），弹窗状态提升到本容器
   const [addOpen, setAddOpen] = useState(false);
   const [dialog, setDialog] = useState<SessionDialogState | null>(null);
-  const [creating, setCreating] = useState(false);
   // 批量模式（todo 25）：勾选集合提升到容器层；归档循环的进度反馈
   const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -234,11 +236,11 @@ export function SessionList() {
   }, []);
 
   /** 新建会话：工具条按钮在选中会话的派生项目创建；分组头 "+" 在该项目内创建。
-   * 实现见 create-session.ts（与添加项目后的自动开启共用）；creating 锁由 onIdle 释放。 */
+   * 实现见 create-session.ts（与添加项目后的自动开启共用，锁也在那里按项目持有：正在
+   * 建的项目再点直接返回）。 */
   const createSession = async (project: string | null) => {
-    if (!project || creating) return;
-    setCreating(true);
-    await createSessionInProject(project, () => setCreating(false));
+    if (!project) return;
+    await createSessionInProject(project);
   };
 
   // 分组排序（2026-11-20 口径修订）：三档纯排序，不再有"当前项目组恒置顶"特权——
@@ -623,10 +625,10 @@ export function SessionList() {
           aria-label={t("sessionList.list.newSession")}
           data-testid="new-session-btn"
           className="size-9 shrink-0 justify-center gap-1 text-xs lg:h-7 lg:min-w-0 lg:flex-1"
-          disabled={creating || !activeProject}
+          disabled={creatingActive || !activeProject}
           onClick={() => void createSession(activeProject)}
         >
-          {creating ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
+          {creatingActive ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
           <span className="hidden lg:inline">{t("sessionList.list.newSession")}</span>
         </Button>
         <button
@@ -911,7 +913,8 @@ export function SessionList() {
               // 组内会话按会话排序档位派生（2026-11-09 三模式）：auto/pin/manual 纯函数；
               // manual 顺序为全局 id 数组按组过滤（组间不动）
               const sessions = orderSessions(byProject[projectPath] ?? [], sessionSort, sessionOrder);
-              const expanded = isGroupExpanded(projectPath, activeProject, groupOverrides[projectPath]);
+              // 正在新建会话的分组视为展开（2026-11-29）：占位行可见，添加项目后的自动开启有动静
+              const expanded = creatingSessions[projectPath] === true || isGroupExpanded(projectPath, activeProject, groupOverrides[projectPath]);
               const isCurrent = projectPath === activeProject;
               // 唯一列表（W3 todo 10）：子会话按血缘归到父项下。
               // 父不在当前数据集（如归档过滤只返回归档子会话）时子会话按孤儿顶层平铺，不丢行。
@@ -1048,27 +1051,38 @@ export function SessionList() {
                       data-testid="group-new"
                       aria-label={t("sessionList.list.newInProject", { name: basename(projectPath) })}
                       title={t("sessionList.list.newInProject", { name: basename(projectPath) })}
-                      disabled={creating}
+                      disabled={creatingSessions[projectPath] === true}
                       className="flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground lg:size-6"
                       onClick={(e) => {
                         e.stopPropagation();
                         void createSession(projectPath);
                       }}
                     >
-                      <Plus className="size-3.5" />
+                      {creatingSessions[projectPath] === true ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
                     </button>
                   </div>
                   {expanded && (
                     <div className="pb-1">
                       {loading && sessions === undefined ? (
                         <div className="px-2 py-4 text-center text-xs text-muted-foreground">{t("sessionList.list.loading")}</div>
-                      ) : tops.length === 0 ? (
+                      ) : tops.length === 0 && creatingSessions[projectPath] !== true ? (
                         <div className="flex flex-col items-center gap-1.5 px-4 py-6 text-center">
                           <MessageSquare className="size-6 text-muted-foreground/40" />
                           <p className="text-xs text-muted-foreground">{t("sessionList.list.empty")}</p>
                         </div>
                       ) : (
                         <>
+                          {/* 建会话占位行（2026-11-29）：该项目正在新建时置顶显示，建完即被真实行取代；
+                              空分组也显示它（取代空态），添加项目后的自动开启由此可见 */}
+                          {creatingSessions[projectPath] === true && (
+                            <div
+                              data-testid={`group-creating-${projectPath}`}
+                              className="flex min-h-11 items-center gap-2 rounded-md px-2 text-xs text-muted-foreground lg:min-h-7"
+                            >
+                              <Loader2 className="size-3.5 animate-spin" />
+                              {t("sessionList.list.creatingSession")}
+                            </div>
+                          )}
                           {shownTops.map((s, sIndex) => {
                             // manual 档：顶层行包拖拽 wrapper（落点指示 outline + 行菜单
                             // 上移/下移键盘兜底）；auto/pin 档无 wrapper，行为不变

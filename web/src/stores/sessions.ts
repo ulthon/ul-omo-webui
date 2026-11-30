@@ -83,6 +83,10 @@ interface SessionsState {
    * 但不参与 select 的 URL 清参（真实 id 应入 URL）。服务端列表带回该行后集合项
    * 惰性滞留（合并时同 id 命中即不追回，无副作用）；removeSession 随删清除。 */
   pendingIds: Record<string, true>;
+  /** 正在新建会话的项目集合（2026-11-29 建会话锁上提）：侧栏工具条钮、分组 "+"、添加
+   *  项目后的自动开启共用一把锁——集合内的项目按钮禁用转圈、分组显示“正在创建会话…”
+   *  占位行，再点不触发第二次创建。引擎冷启动重试窗口内保持，成功或最终失败才清除。 */
+  creatingSessions: Record<string, true>;
   loading: boolean;
 
   setQ(q: string): void;
@@ -150,6 +154,9 @@ interface SessionsState {
    * 它（SSE 实时路径仅 patchSession，无行 no-op 无法补回）——并入 19f 的保护，直到
    * 服务端列表按 id/path 带回真实行。 */
   markPendingId(id: string): void;
+  /** 建会话锁（按项目）：标记 / 清除，幂等（已在/已不在集合时返回原引用） */
+  markCreating(project: string): void;
+  clearCreating(project: string): void;
 }
 
 /** 服务端行 → runStates 的后台态同步（任务 12）：行 runState=background_running 且
@@ -316,6 +323,7 @@ export const useSessionsStore = create<SessionsState>()((set) => ({
   selectedId: null,
   aliasIds: {},
   pendingIds: {},
+  creatingSessions: {},
   loading: false,
 
   setQ: (q) => set({ q }),
@@ -655,6 +663,18 @@ export const useSessionsStore = create<SessionsState>()((set) => ({
         return { byProject: { ...s.byProject, [project]: next } };
       }
       return s;
+    }),
+
+  markCreating: (project) =>
+    set((s) =>
+      s.creatingSessions[project] ? s : { creatingSessions: { ...s.creatingSessions, [project]: true } },
+    ),
+  clearCreating: (project) =>
+    set((s) => {
+      if (!s.creatingSessions[project]) return s;
+      const creatingSessions = { ...s.creatingSessions };
+      delete creatingSessions[project];
+      return { creatingSessions };
     }),
 
   markAliasId: (id) => {
