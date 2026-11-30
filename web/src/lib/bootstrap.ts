@@ -62,6 +62,13 @@ export async function loadProjectModels(path: string): Promise<void> {
     if (token !== modelsLoadSeq) return; // 迟到的失败同丢弃，不清掉新项目已加载列表
     if (!(err instanceof ApiError && err.status === 401)) {
       // 加载失败是"未知"而非"确认为空"：resetModels 不标记 modelsLoaded，发送防呆不误伤
+      // 2026-11-30：失败原因留痕——此前本分支静默，远端"下拉无匹配模型 + 按钮仍可点"
+      // （= 本分支清空）时前端零线索；st/code 与请求层 api req 行同源，project 定位项目
+      diag.warn("models", "load_failed", {
+        project: path,
+        st: err instanceof ApiError ? err.status : 0,
+        code: err instanceof ApiError ? err.code : err instanceof Error ? err.name : "unknown",
+      });
       useUiStore.getState().resetModels();
     }
   }
