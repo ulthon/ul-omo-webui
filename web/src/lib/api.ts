@@ -1454,6 +1454,7 @@ export const api = {
   },
 
   // ---- 诊断（2026-10-31 采集增强批） ----
+  /** 点击统计响应（GET /api/diagnostics/click-stats）：dates = [今天, 昨天]（ISO 日期），rows 按合计降序 */
   /** 服务端日志查询：环形缓冲+滚动文件合并，按 seq 去重尾部 limit 条 */
   async diagnosticsLogs(params?: {
     limit?: number;
@@ -1474,6 +1475,10 @@ export const api = {
   /** 运行快照：boot 元信息/引擎进程表/SSE 连接数/日志统计 */
   async diagnosticsSummary(): Promise<Record<string, unknown>> {
     return request("/api/diagnostics/summary");
+  },
+  /** 点击统计（2026-11-29 点击埋点读侧）：fe.ui/click 按名字聚合今天与昨天（UTC 日，与日志文件按天滚动同口径） */
+  async diagnosticsClickStats(): Promise<ClickStatsResponse> {
+    return request("/api/diagnostics/click-stats");
   },
   /** 诊断开关（2026-10-31 面板化）：生效值 = env 启动默认 OR 面板持久态 */
   async diagnosticsFlags(): Promise<{ perf: boolean; sse: boolean }> {
@@ -1538,6 +1543,12 @@ export interface ScheduleListResponse {
   /** 不可解析/命名异常的记录（如实报告，不静默丢） */
   invalid: { file: string; error: string }[];
   runner: { alive: boolean };
+}
+
+/** 点击统计（GET /api/diagnostics/click-stats）：dates = [今天, 昨天]（ISO 日期，UTC，与日志文件按天滚动同口径）；rows 按合计降序 */
+export interface ClickStatsResponse {
+  dates: string[];
+  rows: Array<{ track: string; detail?: string; counts: Record<string, number>; total: number }>;
 }
 
 export interface FsBrowseEntry {

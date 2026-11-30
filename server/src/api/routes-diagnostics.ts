@@ -2,6 +2,8 @@
 // - GET  /api/diagnostics/logs         环形缓冲 + 当日/昨日滚动文件合并查询
 //   （过滤 level/mod/contains/since，按 seq 去重排序，默认尾部 1000 条，上限 5000）
 // - GET  /api/diagnostics/summary      运行快照（boot 元信息/引擎进程表/SSE 连接数/日志统计）
+// - GET  /api/diagnostics/click-stats   点击统计（2026-11-29 点击埋点读侧）：环形缓冲 + 当日/昨日文件
+//   里的 fe.ui/click 条目按 track[:detail] 聚合两天的次数，按合计降序（本地日志，不上报）
 // - POST /api/diagnostics/frontend-log 前端日志批量上报（页面刷新/丢弃/崩溃前已冲服务端，
 //   前后端日志持久性拉平；单批 ≤200 条，逐条按原始级别经统一 logger 落盘，模块加 fe. 前缀）
 // 认证：随既有 /api/* cookie 中间件（挂载顺序在 auth.middleware 之后）。
@@ -94,6 +96,58 @@ export function filterLogEntries(
   });
 }
 
+/** 点击统计行：名字（track）+ 可选分支（detail）+ 按日期计数 + 合计 */
+export interface ClickStatRow {
+  track: string;
+  detail?: string;
+  counts: Record<string, number>;
+  total: number;
+}
+
+export interface ClickStats {
+  /** 统计覆盖的日期（ISO 日期，UTC，与日志文件按天滚动的口径一致）：[今天, 昨天] */
+  dates: string[];
+  rows: ClickStatRow[];
+}
+
+const CLICK_FIELD_RE = /\b(track|detail)=("[^"]*"|\S+)/g;
+
+/** 文件行字段值去引号（renderVal 对含空白/=的值加双引号，内嵌引号替成 '） */
+function unquote(v: string): string {
+  return v.startsWith('"') && v.endsWith('"') ? v.slice(1, -1) : v;
+}
+
+/**
+ * 点击聚合（纯函数）：只收 mod=fe.ui、ev=click 的条目，缓冲条目读结构化 f.track/f.detail，
+ * 文件行从行文本按 k=v 取；日期不在 dates 内的忽略；键 = track 或 track:detail。
+ */
+export function aggregateClicks(entries: Array<LogEntry | ParsedLogEntry>, dates: string[]): ClickStats {
+  const counts = new Map<string, { track: string; detail?: string; counts: Record<string, number>; total: number }>();
+  for (const e of entries) {
+    if (e.mod !== "fe.ui" || e.ev !== "click") continue;
+    const day = e.t.slice(0, 10);
+    if (!dates.includes(day)) continue;
+    let track: string | undefined;
+    let detail: string | undefined;
+    if ("f" in e && e.f) {
+      track = typeof e.f.track === "string" ? e.f.track : undefined;
+      detail = typeof e.f.detail === "string" ? e.f.detail : undefined;
+    } else if ("line" in e) {
+      for (const m of e.line.matchAll(CLICK_FIELD_RE)) {
+        if (m[1] === "track") track = unquote(m[2]);
+        else detail = unquote(m[2]);
+      }
+    }
+    if (!track) continue;
+    const key = detail ? `${track}:${detail}` : track;
+    const row = counts.get(key) ?? { track, detail, counts: {}, total: 0 };
+    row.counts[day] = (row.counts[day] ?? 0) + 1;
+    row.total += 1;
+    counts.set(key, row);
+  }
+  return { dates, rows: [...counts.values()].sort((a, b) => b.total - a.total || (a.track < b.track ? -1 : 1)) };
+}
+
 /** 前端上报条目（web/src/lib/diag.ts 批量冲刷；形状与 LogEntry 对齐减 line） */
 interface FeLogEntry {
   t?: unknown;
@@ -157,6 +211,15 @@ export function createDiagnosticsRoutes(deps: DiagnosticsRouteDeps): Hono {
         sseConnections: deps.sseConnections?.() ?? 0,
         log: deps.logger.stats(),
       });
+    }),
+  );
+
+  app.get(
+    "/api/diagnostics/click-stats",
+    route((c: Context) => {
+      const now = new Date();
+      const dates = [now.toISOString().slice(0, 10), new Date(now.getTime() - 86400_000).toISOString().slice(0, 10)];
+      return c.json(aggregateClicks(mergeLogSources(deps.logger.entries(), deps.logger.readFileTail(5000)), dates));
     }),
   );
 

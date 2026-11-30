@@ -9,13 +9,16 @@
  * 4. parseLogLine 行契约解析。
  */
 import { describe, expect, test } from "vitest";
+import { Hono } from "hono";
 import { ObsLogger, type LogEntry } from "../src/obs/logger";
 import {
+  aggregateClicks,
   createDiagnosticsRoutes,
   filterLogEntries,
   mergeLogSources,
   parseLogLine,
   sanitizeFeEntry,
+  type ClickStats,
 } from "../src/api/routes-diagnostics";
 
 function makeLogger(): ObsLogger {
@@ -228,5 +231,51 @@ describe("诊断路由", () => {
       body: JSON.stringify({ entries: Array.from({ length: 201 }, () => ({ lvl: "info", mod: "a", ev: "b" })) }),
     });
     expect(r2.status).toBe(400);
+  });
+});
+
+describe("aggregateClicks（点击统计聚合）", () => {
+  const buffer: LogEntry[] = [
+    { t: "2026-11-29T10:00:01.000Z", lvl: "info", seq: 1, mod: "fe.ui", ev: "click", f: { track: "group.new-session", vw: "d" }, line: "..." },
+    { t: "2026-11-29T10:00:02.000Z", lvl: "info", seq: 2, mod: "fe.ui", ev: "click", f: { track: "add-project.submit", detail: "create" }, line: "..." },
+    { t: "2026-11-29T10:00:03.000Z", lvl: "info", seq: 3, mod: "fe.ui", ev: "send", f: { session: "ab" }, line: "..." },
+    { t: "2026-11-29T10:00:04.000Z", lvl: "info", seq: 4, mod: "engine", ev: "click", f: { track: "not-fe" }, line: "..." },
+  ];
+  const fileLines = [
+    // 昨日文件行：无结构化字段，从行文本取 track/detail
+    "2026-11-28T09:00:00.000Z I seq=0001 [fe.ui] click track=group.new-session vw=m",
+    "2026-11-28T09:00:01.000Z I seq=0002 [fe.ui] click track=add-project.submit detail=create vw=d",
+    "2026-11-28T09:00:02.000Z I seq=0003 [fe.ui] click track=add-project.submit detail=add vw=d",
+    // 不在日期范围内 / 非 click 事件 / 缺 track 的行忽略
+    "2026-11-01T09:00:00.000Z I seq=0004 [fe.ui] click track=panel.open detail=files",
+    "2026-11-28T09:00:03.000Z I seq=0005 [fe.ui] click vw=d",
+    "2026-11-28T09:00:04.000Z I seq=0006 [gw] req m=GET",
+  ];
+
+  test("只收 fe.ui/click：缓冲读 f，文件行按 k=v；按 track[:detail] 聚合两天的次数，合计降序", () => {
+    const stats = aggregateClicks(mergeLogSources(buffer, fileLines), ["2026-11-29", "2026-11-28"]);
+    expect(stats.dates).toEqual(["2026-11-29", "2026-11-28"]);
+    expect(stats.rows).toEqual([
+      { track: "add-project.submit", detail: "create", counts: { "2026-11-29": 1, "2026-11-28": 1 }, total: 2 },
+      { track: "add-project.submit", detail: "add", counts: { "2026-11-28": 1 }, total: 1 },
+      { track: "group.new-session", counts: { "2026-11-29": 1, "2026-11-28": 1 }, total: 2 },
+    ].sort((a, b) => b.total - a.total || (a.track < b.track ? -1 : 1)));
+    const byKey = Object.fromEntries(stats.rows.map((r) => [`${r.track}:${r.detail ?? ""}`, r]));
+    expect(byKey["add-project.submit:create"].counts).toEqual({ "2026-11-29": 1, "2026-11-28": 1 });
+    expect(byKey["add-project.submit:add"].total).toBe(1);
+    expect(byKey["group.new-session:"].total).toBe(2);
+    expect(stats.rows.map((r) => r.total)).toEqual([2, 2, 1]);
+  });
+
+  test("GET /api/diagnostics/click-stats：合并缓冲与文件，返回 dates + rows", async () => {
+    // 端点按真实时钟取今天/昨天，这里用真实时钟的 logger（relay 落的 t 才落在今天）
+    const logger = new ObsLogger({ level: "trace", capacity: 64, dir: null, stderr: () => undefined, now: () => new Date() });
+    logger.relay("info", "fe.ui", "click", { track: "session.select", vw: "d" });
+    const app = new Hono().route("/", createDiagnosticsRoutes({ logger }));
+    const res = await app.request("/api/diagnostics/click-stats");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as ClickStats;
+    expect(body.dates).toHaveLength(2);
+    expect(body.rows.some((r) => r.track === "session.select" && r.total >= 1)).toBe(true);
   });
 });

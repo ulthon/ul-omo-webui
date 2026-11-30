@@ -239,6 +239,7 @@ export function QuestionCard({
           type="button"
           disabled={busy || expired || submitted}
           data-testid="question-dismiss"
+          data-track="question.dismiss"
           onClick={() => void respond({ cancelled: true })}
           className="flex min-h-11 items-center gap-1 rounded-md px-2 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
         >
@@ -260,6 +261,7 @@ export function QuestionCard({
             <button
               type="button"
               data-testid="question-submit"
+            data-track="question.submit"
               disabled={busy || expired || submitted || submitDisabled}
               onClick={submit}
               className="min-h-11 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/80 disabled:opacity-50"

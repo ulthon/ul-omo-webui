@@ -64,6 +64,8 @@ function readback(path: string): unknown {
   // 引擎进程管理（2026-11-04 批次 EngineSection 拉取）：空列表最小快照
   if (path === "/api/engines") return { engines: [] };
   if (path === "/api/projects/tools") return { tools: [{ name: "read", builtin: true }, { name: "bash", builtin: true }, { name: "edit", builtin: true }, { name: "write", builtin: true }, { name: "grep", builtin: true }] };
+  // 点击统计（2026-11-29 诊断区新块）：空行最小快照
+  if (path === "/api/diagnostics/click-stats") return { dates: ["2026-01-01", "2025-12-31"], rows: [] };
   return { ok: true };
 }
 

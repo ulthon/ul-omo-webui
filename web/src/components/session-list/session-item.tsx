@@ -274,7 +274,7 @@ export function SessionItem({ session, forkIndexes, projectLabel, onDialog, onSe
         )}
         <StatusDot runState={runState} server={session.runState ?? null} active={session.active} />
 
-        <button type="button" className="flex min-w-0 flex-1 items-center gap-1.5 text-left" onClick={handleSelect}>
+        <button type="button" className="flex min-w-0 flex-1 items-center gap-1.5 text-left" onClick={handleSelect} data-track="session.select">
           {/* min-w-9：极端挤压（超长标题+多徽标窄行）下标题保底 2 字符宽，
               防止 truncate 的 flex 收缩极值把标题压成 0 宽（overflow hidden 使
               min-width:auto 失效，无此下限会整段消失） */}

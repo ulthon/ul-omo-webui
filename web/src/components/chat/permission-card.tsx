@@ -141,6 +141,8 @@ export function PermissionCard({
               type="button"
               disabled={busy}
               data-testid="permission-confirm-yes"
+              data-track="permission.respond"
+              data-track-detail="allow"
               onClick={() => void respond({ confirmed: true })}
               className="min-h-11 flex-1 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/80 disabled:opacity-50"
             >
@@ -150,6 +152,8 @@ export function PermissionCard({
               type="button"
               disabled={busy}
               data-testid="permission-confirm-no"
+              data-track="permission.respond"
+              data-track-detail="deny"
               onClick={() => void respond({ confirmed: false })}
               className="min-h-11 flex-1 rounded-lg border px-3 py-2 text-sm transition-colors hover:bg-muted disabled:opacity-50"
             >
@@ -177,6 +181,7 @@ export function PermissionCard({
               type="button"
               disabled={busy}
               data-testid="permission-submit"
+              data-track="permission.submit"
               onClick={() => void respond({ value: inputValue })}
               className="min-h-11 w-full rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/80 disabled:opacity-50"
             >
@@ -198,6 +203,7 @@ export function PermissionCard({
               type="button"
               disabled={busy}
               data-testid="permission-submit"
+              data-track="permission.submit"
               onClick={() => void respond({ value: editorValue })}
               className="min-h-11 w-full rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/80 disabled:opacity-50"
             >
@@ -213,6 +219,7 @@ export function PermissionCard({
           type="button"
           disabled={busy}
           data-testid="permission-dismiss"
+          data-track="permission.dismiss"
           onClick={() => void cancel()}
           className="flex min-h-11 items-center gap-1 rounded-md px-2 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
         >

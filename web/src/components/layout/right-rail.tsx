@@ -146,6 +146,8 @@ function RailTabBar({ tab, onSwitch }: { tab: RightRailTab; onSwitch: (tab: Righ
           role="tab"
           aria-selected={tab === id}
           data-testid={`right-rail-tab-${id}`}
+          data-track="panel.open"
+          data-track-detail={id}
           onClick={() => onSwitch(id)}
           className={TAB_CLASS(tab === id)}
         >

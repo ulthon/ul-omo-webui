@@ -325,6 +325,7 @@ function AddProjectBody({ onOpenChange }: { onOpenChange: (open: boolean) => voi
             role="option"
             aria-selected={false}
             data-testid="add-project-up"
+            data-track="add-project.up"
             onClick={goParent}
             className="flex h-9 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
@@ -377,12 +378,14 @@ function AddProjectBody({ onOpenChange }: { onOpenChange: (open: boolean) => voi
             <span>{t("login.addProjectDialog.hintSelect")}</span>
             <span>{t("login.addProjectDialog.hintEnter")}</span>
           </span>
-          <Button type="button" variant="ghost" data-testid="add-project-cancel" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="ghost" data-testid="add-project-cancel" data-track="add-project.cancel" onClick={() => onOpenChange(false)}>
             {t("common.cancel")}
           </Button>
           <Button
             type="button"
             data-testid="add-project-submit"
+          data-track="add-project.submit"
+          data-track-detail={targetState.kind}
             disabled={busy || targetState.kind === "none"}
             onClick={() => void submit()}
           >

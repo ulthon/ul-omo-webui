@@ -18,6 +18,7 @@ import { Check, CircleAlert, Copy, FolderOpen, GitBranch, Settings, X } from "lu
 import { ApiError } from "@/lib/api";
 import { bootstrap } from "@/lib/bootstrap";
 import { diag, installDiagGlobalCapture, installDiagLongtaskCapture, startDiagReporter } from "@/lib/diag";
+import { installClickTracking } from "@/lib/track";
 import { connectEvents, disconnectEvents } from "@/lib/events";
 import { useT, t } from "@/i18n/i18n";
 import { readSessionUrl } from "@/lib/session-url";
@@ -387,6 +388,7 @@ export function AppShell() {
     installDiagGlobalCapture();
     installDiagLongtaskCapture();
     startDiagReporter();
+    installClickTracking();
     diag.info("page", "boot", {});
     bootstrap()
       .then(() => {

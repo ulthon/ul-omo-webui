@@ -5,7 +5,7 @@
 //   → Blob 下载 ul-omo-webui-diag-<时间戳>.json；后端不可达仍导出前端段（serverError 记明）。
 // 隐私：诊断包含运行环境与日志元数据（不含消息正文/凭证——埋点层已按此设计）。
 import { useEffect, useRef, useState } from "react";
-import { api } from "@/lib/api";
+import { api, type ClickStatsResponse } from "@/lib/api";
 import {
   buildDiagBundle,
   diag,
@@ -77,6 +77,8 @@ export function DiagnosticsSection() {
   const [exporting, setExporting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [flags, setFlags] = useState<DiagFlags | null>(null);
+  /** 点击统计（2026-11-29 点击埋点读侧）：null = 读取中，"failed" = 服务端不可达 */
+  const [clicks, setClicks] = useState<ClickStatsResponse | "failed" | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // 开关载入与写入（2026-10-31 面板化）：写入即生效免重启；返回生效值回显（env 项不可关）
@@ -96,6 +98,11 @@ export function DiagnosticsSection() {
   }, []);
 
   const refresh = async (): Promise<void> => {
+    // 点击统计随刷新一起拉（不阻塞日志列表）
+    api
+      .diagnosticsClickStats()
+      .then((r) => setClicks(r))
+      .catch(() => setClicks("failed"));
     if (source === "frontend") {
       setRows(feRows());
       return;
@@ -266,6 +273,45 @@ export function DiagnosticsSection() {
               <span> {r.text}</span>
             </div>
           ))
+        )}
+      </div>
+
+      {/* 点击统计（2026-11-29 点击埋点）：页面主要操作按名字聚合今天/昨天（UTC 日，与日志文件按天滚动同口径） */}
+      <div className="mt-4 border-t pt-3" data-testid="diag-click-stats">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <h4 className="text-xs font-semibold">{t("diagnostics.clickStats.title")}</h4>
+          <span className="text-[11px] text-muted-foreground">{t("diagnostics.clickStats.desc")}</span>
+        </div>
+        {clicks === null ? (
+          <p className="pt-2 text-xs text-muted-foreground">{t("diagnostics.clickStats.loading")}</p>
+        ) : clicks === "failed" ? (
+          <p className="pt-2 text-xs text-destructive">{t("diagnostics.clickStats.loadFailed")}</p>
+        ) : clicks.rows.length === 0 ? (
+          <p className="pt-2 text-xs text-muted-foreground">{t("diagnostics.clickStats.empty")}</p>
+        ) : (
+          <table className="mt-2 w-full text-xs">
+            <thead>
+              <tr className="text-left text-muted-foreground">
+                <th className="py-1 font-normal">{t("diagnostics.clickStats.action")}</th>
+                <th className="py-1 text-right font-normal">{t("diagnostics.clickStats.today")} ({clicks.dates[0]})</th>
+                <th className="py-1 text-right font-normal">{t("diagnostics.clickStats.yesterday")} ({clicks.dates[1]})</th>
+                <th className="whitespace-nowrap py-1 pl-3 text-right font-normal">{t("diagnostics.clickStats.total")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {clicks.rows.map((r) => (
+                <tr key={`${r.track}:${r.detail ?? ""}`} className="border-t">
+                  <td className="py-1 font-mono">
+                    {r.track}
+                    {r.detail ? <span className="text-muted-foreground">（{r.detail}）</span> : null}
+                  </td>
+                  <td className="py-1 text-right tabular-nums">{r.counts[clicks.dates[0]] ?? 0}</td>
+                  <td className="py-1 text-right tabular-nums">{r.counts[clicks.dates[1]] ?? 0}</td>
+                  <td className="py-1 pl-3 text-right font-medium tabular-nums">{r.total}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         )}
       </div>
     </section>

@@ -624,6 +624,7 @@ export function SessionList() {
           size="sm"
           aria-label={t("sessionList.list.newSession")}
           data-testid="new-session-btn"
+          data-track="sidebar.new-session"
           className="size-9 shrink-0 justify-center gap-1 text-xs lg:h-7 lg:min-w-0 lg:flex-1"
           disabled={creatingActive || !activeProject}
           onClick={() => void createSession(activeProject)}
@@ -634,6 +635,8 @@ export function SessionList() {
         <button
           type="button"
           data-testid="sidebar-add-project-desktop"
+          data-track="add-project.open"
+          data-track-detail="desktop"
           title={t("login.topbar.addProjectShort")}
           className="hidden size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent/50 hover:text-foreground lg:flex lg:size-7"
           onClick={() => setAddOpen(true)}
@@ -854,6 +857,8 @@ export function SessionList() {
               size="sm"
               className="min-h-9 gap-1.5 text-xs"
               data-testid="zero-project-add"
+              data-track="add-project.open"
+              data-track-detail="zero"
               onClick={() => setAddOpen(true)}
             >
               <FolderPlus className="size-3.5" />
@@ -902,6 +907,8 @@ export function SessionList() {
             <button
               type="button"
               data-testid="sidebar-add-project-mobile"
+              data-track="add-project.open"
+              data-track-detail="mobile"
               className="flex w-full min-h-11 items-center gap-1 rounded-md px-1 text-xs text-muted-foreground hover:bg-accent/50 hover:text-foreground lg:hidden"
               onClick={() => setAddOpen(true)}
             >
@@ -1049,6 +1056,7 @@ export function SessionList() {
                     <button
                       type="button"
                       data-testid="group-new"
+                      data-track="group.new-session"
                       aria-label={t("sessionList.list.newInProject", { name: basename(projectPath) })}
                       title={t("sessionList.list.newInProject", { name: basename(projectPath) })}
                       disabled={creatingSessions[projectPath] === true}
