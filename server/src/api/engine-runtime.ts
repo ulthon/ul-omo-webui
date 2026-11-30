@@ -290,6 +290,8 @@ export interface EngineRuntimeOptions {
   settlePollMs?: number;
   /** 引擎空闲观察到真实收尾事件缺席时，合成前的宽限毫秒（默认 5000）。 */
   settleGraceMs?: number;
+  /** 开门车道等就绪的上限毫秒（默认 15000）；仅测试 fake 缩短。 */
+  laneReadyWaitMs?: number;
   /** 项目偏好思考档（思考档三链 A：ensureForSession 重开既有会话时，会话 jsonl 无
    *  落定记录则取此档随 open 下发；组合根接 readProjectPreferences）。可选面：
    *  测试 fake 可省略——缺席时跳过项目偏好档。 */
@@ -845,7 +847,7 @@ class ProjectRuntime {
     await this.manager.ensureRunning(sessionPath, this.projectPath);
     // 有界等待就绪（冷启动窗口竞态修复）：ensureRunning 返回时可能仍在 starting，
     // 立即 503 迫使用户手动重试三四次；改为等待握手完成（上限 15s，250ms 轮询）
-    const deadline = Date.now() + 15_000;
+    const deadline = Date.now() + (this.opts.laneReadyWaitMs ?? 15_000);
     let client = this.manager.getClient(sessionPath);
     while (client === undefined || this.manager.getStatus(sessionPath)?.state !== "ready") {
       if (Date.now() >= deadline) {
@@ -1797,6 +1799,22 @@ class ProjectRuntime {
     })()
       .then(() => undefined)
       .catch((err: unknown) => {
+        // 车道等就绪到期（engine_not_ready）不是终态（2026-11-30 线上两次事故：第一次
+        // 启动失败后引擎 7–30s 内二次就绪，车道却在 ensureRunning 返回后再等 15s 就把
+        // 消息判失败）：引擎仍在启动/重试中就不动这条消息——就绪照常补投，转不可用/
+        // 停止由排队监听器失败，总超时兜底
+        if (err instanceof ApiError && err.code === "engine_not_ready" && this.queuedStartupPrompts.has(sessionPath)) {
+          const state = this.manager.getStatus(sessionPath)?.state;
+          if (state === "starting" || state === "backoff") {
+            log.info("gw", "queued_prompt.keep_waiting", {
+              session: this.queuedStartupPrompts.get(sessionPath)!.sessionId.slice(0, 8),
+              proj: projHash8(this.projectPath),
+              state,
+              rid: currentRid(),
+            });
+            return;
+          }
+        }
         const entry = this.dequeueStartupPrompt(sessionPath);
         if (!entry) return;
         const reason = err instanceof Error ? err.message : String(err);
@@ -2122,20 +2140,39 @@ class ProjectRuntime {
     const row = await this.resolveSession(sessionId);
     const state = this.engines.get(row.path);
     const alive = this.manager.getStatus(row.path)?.state;
+    // 启动期排队消息不在引擎队列里（就绪前存服务端内存），快照单独带出（2026-11-30：
+    // 刷新/重连对账此前拿不到它，待发卡必丢而消息照发）
+    const queued = this.queuedStartupPrompts.get(row.path);
+    const extra = queued === undefined
+      ? { steering: [] as string[], followUp: [] as string[] }
+      : queued.input.streamingBehavior === "steer"
+        ? { steering: [queued.input.text], followUp: [] }
+        : { steering: [], followUp: [queued.input.text] };
     if (!state || (alive !== "ready" && alive !== "starting") || !state.adapter.getActiveSession()) {
-      return { steering: [], followUp: [], ordered: [] };
+      return { ...extra, ordered: [] };
     }
     return this.runTraced("queueList", sessionId, async (span, state) => {
       const tRpc = performance.now();
       const snapshot = await state.adapter.queueList();
       span.rpcMs = performance.now() - tRpc;
       span.entries = snapshot.ordered.length;
-      return snapshot;
+      return { ...snapshot, steering: [...snapshot.steering, ...extra.steering], followUp: [...snapshot.followUp, ...extra.followUp] };
     });
   }
 
-  /** 整队清空（返回被撤项；单条撤销由前端清空后保留项重新入队实现） */
+  /** 整队清空（返回清空后的快照；单条撤销由前端清空后保留项重新入队实现）。
+   *  启动期排队消息不在引擎队列里：有则直接撤掉（不拉引擎、不走 ensure 链）。 */
   async queueClear(sessionId: string): Promise<EngineQueueSnapshot> {
+    const row = await this.resolveSession(sessionId);
+    const entry = this.dequeueStartupPrompt(row.path);
+    if (entry) {
+      log.info("gw", "queued_prompt.cleared", {
+        session: entry.sessionId.slice(0, 8),
+        proj: projHash8(this.projectPath),
+        ms: Date.now() - entry.queuedAt,
+      });
+      return { steering: [], followUp: [], ordered: [] };
+    }
     const state = await this.ensureForSession(sessionId);
     return state.adapter.queueClear();
   }

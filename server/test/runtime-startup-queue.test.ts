@@ -57,6 +57,14 @@ class FakeQueueRpc {
     this.sessionPathForWrites = path
   }
 
+  /** 引擎队列两查询（投递后适配器已登记，queueList 走真 RPC 路径） */
+  getSteeringMessages(): string[] {
+    return []
+  }
+  getFollowUpMessages(): string[] {
+    return []
+  }
+
   async start(): Promise<void> {}
   async stop(): Promise<void> {}
   async setClientInfo(): Promise<void> {}
@@ -209,7 +217,7 @@ interface Harness {
   syntheticEvents: Array<Record<string, unknown>>
 }
 
-function setup(state: EngineState = "starting"): Harness {
+function setup(state: EngineState = "starting", opts: { laneReadyWaitMs?: number } = {}): Harness {
   const root = mkdtempSync(join(tmpdir(), "rt-startup-queue-test-"))
   const agentDir = join(root, "agent")
   const sessionPath = join(agentDir, "sessions", encodeCwdToSessionDirName(PROJECT), `${DURABLE_ID}.jsonl`)
@@ -226,6 +234,7 @@ function setup(state: EngineState = "starting"): Harness {
     publishSyntheticEvent: (_projectPath: string, event: Record<string, unknown>) => {
       syntheticEvents.push(event)
     },
+    laneReadyWaitMs: opts.laneReadyWaitMs,
   })
   return { root, agentDir, sessionPath, rpc, manager, registry, syntheticEvents }
 }
@@ -606,6 +615,80 @@ describe("启动期 prompt 排队与就绪自动补投（engine-ux-visibility �
       const failEvent = h.syntheticEvents.find((e) => e.type === "queued_prompt_failed")
       expect(failEvent?.code).toBe("open_failed")
       expect(failEvent?.sessionId).toBe(DURABLE_ID)
+    } finally {
+      rmSync(h.root, { recursive: true, force: true })
+    }
+  })
+
+  test("车道等就绪到期（engine_not_ready）时引擎仍在启动/重试 → 不判失败：消息继续排着，二次就绪后单次投递（2026-11-30 线上两次事故）", async () => {
+    const h = setup("stopped", { laneReadyWaitMs: 40 })
+    try {
+      vi.useFakeTimers()
+      try {
+        const receipt = await h.registry.prompt(DURABLE_ID, { text: "slow-second-start" })
+        expect(receipt.queued).toBe(true)
+        // 冷态 kick 已拉起一次 open；第一次启动失败、自动重试中（车道 15s 到期的真实形态）
+        expect(h.manager.ensureRunningCalls).toBe(1)
+        h.manager.state = "backoff"
+        // 假时钟推过车道上限（含 250ms 轮询粒度）：此前这里会把消息判失败
+        await vi.advanceTimersByTimeAsync(20_000)
+        expect(h.rpc.promptCalls).toBe(0)
+        expect(h.syntheticEvents.some((e) => e.type === "queued_prompt_failed" || e.type === "queued_prompt_timeout")).toBe(false)
+        expect(queuedListenerActive(h.registry)).toBe(true)
+      } finally {
+        vi.useRealTimers()
+      }
+      // 二次启动就绪 → 照常补投恰一次
+      h.manager.state = "ready"
+      h.manager.emitReady(h.sessionPath)
+      await vi.waitFor(() => expect(h.rpc.promptCalls).toBe(1), { timeout: 5000 })
+      expect(h.rpc.prompts[0]).toBe("slow-second-start")
+      expect(occurrencesInSessionFile(h.sessionPath, "slow-second-start")).toBe(1)
+      expect(queuedListenerActive(h.registry)).toBe(false)
+      // 到期的车道已散：就绪后补投另起一条车道（ensureRunning 对已启动的引擎是空操作，不重拉）
+      expect(h.manager.ensureRunningCalls).toBe(2)
+    } finally {
+      rmSync(h.root, { recursive: true, force: true })
+    }
+  })
+
+  test("排队期间队列快照带出启动期消息（刷新/重连对账能看到待发卡）；投递后不再带", async () => {
+    const h = setup("starting")
+    try {
+      await h.registry.prompt(DURABLE_ID, { text: "snapshot-visible" })
+      expect(await h.registry.queueList(DURABLE_ID)).toEqual({ steering: [], followUp: ["snapshot-visible"], ordered: [] })
+      h.manager.state = "ready"
+      h.manager.emitReady(h.sessionPath)
+      await vi.waitFor(() => expect(h.rpc.promptCalls).toBe(1), { timeout: 5000 })
+      expect(await h.registry.queueList(DURABLE_ID)).toEqual({ steering: [], followUp: [], ordered: [] })
+    } finally {
+      rmSync(h.root, { recursive: true, force: true })
+    }
+  })
+
+  test("排队期间快照按发送方式分列：steer 的启动期消息进 steering", async () => {
+    const h = setup("starting")
+    try {
+      await h.registry.prompt(DURABLE_ID, { text: "steer-while-starting", streamingBehavior: "steer" })
+      expect(await h.registry.queueList(DURABLE_ID)).toEqual({ steering: ["steer-while-starting"], followUp: [], ordered: [] })
+    } finally {
+      rmSync(h.root, { recursive: true, force: true })
+    }
+  })
+
+  test("排队期间清空队列 → 撤掉启动期消息（不走 ensure 链、不拉引擎），就绪后零投递", async () => {
+    const h = setup("starting")
+    try {
+      await h.registry.prompt(DURABLE_ID, { text: "clear-me" })
+      expect(await h.registry.queueClear(DURABLE_ID)).toEqual({ steering: [], followUp: [], ordered: [] })
+      expect(h.manager.ensureRunningCalls).toBe(0)
+      expect(queuedListenerActive(h.registry)).toBe(false)
+      expect(await h.registry.queueList(DURABLE_ID)).toEqual({ steering: [], followUp: [], ordered: [] })
+      h.manager.state = "ready"
+      h.manager.emitReady(h.sessionPath)
+      await new Promise((r) => setTimeout(r, 150))
+      expect(h.rpc.promptCalls).toBe(0)
+      expect(occurrencesInSessionFile(h.sessionPath, "clear-me")).toBe(0)
     } finally {
       rmSync(h.root, { recursive: true, force: true })
     }

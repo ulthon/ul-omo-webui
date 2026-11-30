@@ -279,6 +279,20 @@ describe("启动期排队消息终态（2026-11-27：服务端合成 queued_prom
     expect(itemsOf("s1")).toHaveLength(1);
     expect(errorsOf("s1")).toHaveLength(2);
   });
+
+  test("(k) 刷新/重连对账快照带出启动期排队消息（服务端 2026-11-30 起随快照下发）→ 待发卡回来；投递后的 queue_update ordered:[] 与同文失败帧都能清掉", () => {
+    useMessagesStore.setState({ bySession: { s1: slotWithErrors() } });
+    // 刷新后 store 是空的，快照是唯一来源（此前快照不带它，卡片必丢）
+    useQueueStore.getState().setSnapshot("s1", { steering: [], followUp: ["启动期的那条"], ordered: [] });
+    expect(itemsOf("s1")).toEqual([expect.objectContaining({ text: "启动期的那条", mode: "followUp", enqueueOrder: null })]);
+    emit("s1", { type: "queue_update", synthetic: true, ordered: [] });
+    expect(itemsOf("s1")).toEqual([]);
+    // 失败路径同理：快照恢复的项与乐观占位同形，按原文撤掉
+    useQueueStore.getState().setSnapshot("s1", { steering: [], followUp: ["启动期的那条"], ordered: [] });
+    emit("s1", { type: "queued_prompt_failed", synthetic: true, code: "engine_unavailable", reason: "引擎启动失败", text: "启动期的那条" });
+    expect(itemsOf("s1")).toEqual([]);
+    expect(errorsOf("s1")).toHaveLength(1);
+  });
 });
 
 describe("mergeSessionEventLines 归并纯函数", () => {
