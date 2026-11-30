@@ -149,6 +149,11 @@ export interface EngineManagerOptions {
   startupPatienceMs?: number
   /** 连续卡死的启动达此次数 → unavailable（默认 2）；其它失败仍按 maxConsecutiveFailures。 */
   maxStalledStarts?: number
+  /** 超时后重发撞上自己上一次还没处理完的打开（session_path_in_use）时，同进程继续等的上限
+   *  毫秒（默认 60000，从首个超时起算）；等满仍被拒按失败（连续两次转不可用）。 */
+  inUseOpenWaitMs?: number
+  /** 上述等待期看 CPU 进展的窗口毫秒（默认 10000）：一个窗口内引擎进程 CPU 时间不涨判卡死。 */
+  inUseProgressWindowMs?: number
 }
 
 /** 启动分段耗时（2026-11-26 排查增强）：doStart 各段的墙钟耗时与原地重发次数，就绪/
@@ -301,6 +306,8 @@ const DEFAULTS = {
   // 绑定会话落盘校验的有界等待：引擎在 open 应答前后写会话文件，正常毫秒级
   bindPersistWaitMs: 5000,
   startupPatienceMs: STARTUP_PATIENCE_MS,
+  inUseOpenWaitMs: 60_000,
+  inUseProgressWindowMs: 10_000,
 } as const
 
 interface ProjectEngine {
@@ -479,10 +486,16 @@ function isEngineReplyTimeout(err: unknown): boolean {
   return /Timeout waiting for response to open_session\b/.test(err.message)
 }
 
+/** 超时后重发被拒 session_path_in_use（openBoundSession 的 [session_opening] 标记）：自己上一次
+ *  打开还在同一进程里处理，启动耐心继续等而不是判失败。 */
+function isOpenStillInProgress(err: unknown): boolean {
+  return err instanceof Error && err.message.startsWith("[session_opening]")
+}
+
 const DEFAULT_FACTORY: EngineClientFactory = (opts) => new RpcClient(opts)
 
 export class EngineProcessManager {
-  private readonly opts: Required<Pick<EngineManagerOptions, "idleTimeoutMs" | "activityWindowMs" | "backoffBaseMs" | "backoffMaxMs" | "maxConsecutiveFailures" | "readyProbeIntervalMs" | "readyProbeMaxAttempts" | "healthPingTimeoutMs" | "stopGraceMs" | "probeWriteTimeoutMs" | "bindPersistWaitMs" | "startupPatienceMs" | "maxStalledStarts">> & EngineManagerOptions
+  private readonly opts: Required<Pick<EngineManagerOptions, "idleTimeoutMs" | "activityWindowMs" | "backoffBaseMs" | "backoffMaxMs" | "maxConsecutiveFailures" | "readyProbeIntervalMs" | "readyProbeMaxAttempts" | "healthPingTimeoutMs" | "stopGraceMs" | "probeWriteTimeoutMs" | "bindPersistWaitMs" | "startupPatienceMs" | "maxStalledStarts" | "inUseOpenWaitMs" | "inUseProgressWindowMs">> & EngineManagerOptions
   private readonly registry: PidRegistry
   private readonly probe: ProcProbe
   private readonly probeGateEnabled: boolean
@@ -508,6 +521,8 @@ export class EngineProcessManager {
       bindPersistWaitMs: options.bindPersistWaitMs ?? DEFAULTS.bindPersistWaitMs,
       startupPatienceMs: options.startupPatienceMs ?? DEFAULTS.startupPatienceMs,
       maxStalledStarts: options.maxStalledStarts ?? DEFAULTS.maxStalledStarts,
+      inUseOpenWaitMs: options.inUseOpenWaitMs ?? DEFAULTS.inUseOpenWaitMs,
+      inUseProgressWindowMs: options.inUseProgressWindowMs ?? DEFAULTS.inUseProgressWindowMs,
     }
     this.probe = options.probe ?? linuxProcProbe
     this.probeGateEnabled = options.probeGate ?? parseProbeGateEnv(process.env.SENPI_ENGINE_PROBE_GATE)
@@ -858,13 +873,13 @@ export class EngineProcessManager {
       // 重新 open；「引擎未应答」超时按进展判断是否同进程原地重发。
       enter("session_bind")
       let bindError: unknown
-      const bind = await this.withStartupPatience(engine, "session_bind", async () => {
+      const bind = await this.withStartupPatience(engine, "session_bind", async (attempt) => {
         try {
-          await this.openBoundSession(engine, client)
+          await this.openBoundSession(engine, client, attempt > 1)
           return "ok" as const
         } catch (err) {
           bindError = err
-          return isEngineReplyTimeout(err) ? ("reply_timeout" as const) : ("failed" as const)
+          return isEngineReplyTimeout(err) ? ("reply_timeout" as const) : isOpenStillInProgress(err) ? ("still_opening" as const) : ("failed" as const)
         }
       })
       phases.retries += bind.retries
@@ -900,7 +915,7 @@ export class EngineProcessManager {
           // 2026-11-28：这种形态线上也出现在“会话正被命令行开着”时（打开请求等满 30s 才被拒），
           // 不一定是卡死，原因文案要把两种可能都说清
           throw new Error(
-            `[session_in_use] 会话绑定失败：打开请求超时后，重发被引擎拒绝（session_path_in_use）。这个会话可能正被另一个引擎打开着（命令行或另一个网页版实例开着同一会话），如果是请先在那边退出再重发；也可能是宿主在应答期限之后才处理上一次打开请求。上次错误：${
+            `[session_in_use] 会话绑定失败：打开请求超时后，重发一直被引擎拒绝（session_path_in_use），等满上限仍无进展。这个会话可能正被另一个引擎打开着（命令行或另一个网页版实例开着同一会话），如果是请先在那边退出再重发；也可能是宿主把这次打开卡住了。上次错误：${
               bindMsg || String(bindError)
             }`,
           )
@@ -964,7 +979,7 @@ export class EngineProcessManager {
    * 它落盘，磁盘为准不以口头认领为准（t1 根因）；不落盘抛 probe_gate_failed（与 t6
    * session_not_persisted 同族的机器可读码）。已存在的会话文件无从在启动期验写，由
    * 发消息后的 session_not_persisted 校验兜底。开关 probeGate 关闭即跳过。 */
-  private async openBoundSession(engine: ProjectEngine, client: EngineClientLike): Promise<void> {
+  private async openBoundSession(engine: ProjectEngine, client: EngineClientLike, afterReplyTimeout: boolean): Promise<void> {
     const send = (client as unknown as { send?: (m: unknown) => Promise<unknown> }).send
     if (typeof send !== "function") {
       throw new Error(`[session_bind_failed] 引擎 client 无 send 面，无法绑定会话：${engine.sessionPath}`)
@@ -989,10 +1004,14 @@ export class EngineProcessManager {
           .join("；") || "未知进程";
       throw new Error(`[session_held] 会话正被另一个引擎进程占用（${who}）：请先在那边关闭这个会话再重发（${engine.sessionPath}）`);
     }
-    // 宿主在客户端应答期限（30s）之后才处理上一次 open 时，重发的 open 会被拒
-    // session_path_in_use（2026-11-27 隔离实例 5.1.84 实测）：会话工作线程已被宿主判无进展，
-    // 本次启动不可用——给人看得懂的错误，并让调用方按卡死计
+    // 重发的 open 被拒 session_path_in_use：紧跟在本进程的一次「未应答」超时之后，就是自己上一次打开
+    // 还没处理完（2026-11-30 隔离实例实证：客户端到期丢弃回执后，第一次打开在同一进程里 3–29s 后完成，
+    // 完成前同路径 open 一律被拒，完成后重发即成功；list_sessions 行 status 由 opening 变 open）→
+    // 不算失败，交给启动耐心同进程继续等。没有先行超时却收到它，才是别处在打开或宿主卡住
     if (res?.success === false && (res as { error?: unknown }).error === "session_path_in_use") {
+      if (afterReplyTimeout) {
+        throw new Error(`[session_opening] 上次打开请求超时后仍在处理中，重发被拒（session_path_in_use）：${engine.sessionPath}`)
+      }
       throw new Error(
         `[session_bind_failed] 会话绑定 open 被拒（session_path_in_use）：会话正被另一个引擎打开着（命令行或另一个网页版实例开着同一会话），或宿主在应答期限之后才处理上一次 open（${engine.sessionPath}）`,
       )
@@ -1046,16 +1065,23 @@ export class EngineProcessManager {
    *  （引擎 RPC 客户端等宿主应答超时，硬编码 30s）时不杀进程，在同一进程上重发。
    *  慢不算失败——这一窗内引擎进程 CPU 时间在涨（STARTUP_STALL_TICKS）就是还在初始化，
    *  立即重发等到成功；不涨即卡死（典型：宿主在等一个没人应答的确认），立即判失败
-   *  交还崩溃重拉语义，不再干等。兜底：从进入 starting 起超过 startupPatienceMs 仍未成功
-   *  也判失败；读不到 CPU 时间（无 /proc 的平台）时无从看进展，退回固定预算
-   *  STARTUP_PATIENCE_UNMEASURED_MS（显式配置的预算更短则取配置值）。等待臂走
-   *  probe.sleep（测试可注入）；进程已退出则无从等待。 */
+   *  交还崩溃重拉语义，不再干等。run 返回 "still_opening"（超时后的重发被拒 session_path_in_use，
+   *  即自己上一次打开还在同一进程里处理，2026-11-30 实证）同样同进程每秒重发等它完成，
+   *  上限 inUseOpenWaitMs、每 inUseProgressWindowMs 看一次 CPU 进展。兜底：从进入 starting
+   *  起超过 startupPatienceMs 仍未成功也判失败；读不到 CPU 时间（无 /proc 的平台）时无从
+   *  看进展，退回固定预算 STARTUP_PATIENCE_UNMEASURED_MS（显式配置的预算更短则取配置值）。
+   *  等待臂走 probe.sleep（测试可注入）；进程已退出则无从等待。 */
   private async withStartupPatience(
     engine: ProjectEngine,
     step: "session_bind",
-    run: () => Promise<"ok" | "reply_timeout" | "failed">,
+    run: (attempt: number) => Promise<"ok" | "reply_timeout" | "still_opening" | "failed">,
   ): Promise<{ ok: boolean; retries: number; stalled: boolean }> {
     const startedAt = engine.startingAt ?? this.now()
+    // 首个「引擎未应答」超时的时刻：同进程等自己上次打开完成的上限从这里起算
+    let replyTimeoutAt: number | undefined
+    // in_use 等待期的进展窗：窗口起点与该点的 CPU 滴答（重发间隔 1s，单次间隔的 CPU 太小，按窗判）
+    let inUseWindowAt = 0
+    let inUseWindowTicks: number | undefined
     for (let attempt = 1; ; attempt++) {
       // retries = 已原地重发的次数（attempt 从 1 起）
       const done = (ok: boolean, stalled = false): { ok: boolean; retries: number; stalled: boolean } => ({
@@ -1079,8 +1105,64 @@ export class EngineProcessManager {
         })
         return done(false)
       }
-      const outcome = await run()
+      const outcome = await run(attempt)
+      if (outcome === "still_opening") {
+        // 重发撞上自己上次打开（session_path_in_use）：同进程每秒重发等它完成，不杀进程重来
+        const now = this.now()
+        const since = now - (replyTimeoutAt ?? now)
+        if (since > this.opts.inUseOpenWaitMs) {
+          log.warn("engine", "startup_in_use_exhausted", {
+            proj: engine.projectPath,
+            sess: engine.sessionPath,
+            step,
+            attempts: attempt - 1,
+            waitedMs: since,
+          })
+          return done(false)
+        }
+        const ticks = this.cpuTicksOf(engine)
+        if (inUseWindowAt === 0) {
+          inUseWindowAt = now
+          inUseWindowTicks = ticks
+          log.warn("engine", "startup_wait", {
+            proj: engine.projectPath,
+            sess: engine.sessionPath,
+            step,
+            attempt,
+            reason: "in_use",
+            remainMs,
+          })
+        } else if (now - inUseWindowAt >= this.opts.inUseProgressWindowMs) {
+          const windowTicks = ticks === undefined || inUseWindowTicks === undefined ? undefined : ticks - inUseWindowTicks
+          if (windowTicks !== undefined && windowTicks < STARTUP_STALL_TICKS) {
+            log.warn("engine", "startup_stalled", {
+              proj: engine.projectPath,
+              sess: engine.sessionPath,
+              step,
+              attempt,
+              reason: "in_use",
+              cpuMs: windowTicks * 10,
+              windowMs: now - inUseWindowAt,
+            })
+            return done(false, true)
+          }
+          log.warn("engine", "startup_wait", {
+            proj: engine.projectPath,
+            sess: engine.sessionPath,
+            step,
+            attempt,
+            reason: "in_use",
+            cpuMs: windowTicks === undefined ? undefined : windowTicks * 10,
+            remainMs,
+          })
+          inUseWindowAt = now
+          inUseWindowTicks = ticks
+        }
+        await this.probe.sleep(Math.min(this.opts.backoffBaseMs, STARTUP_RETRY_MS))
+        continue
+      }
       if (outcome !== "reply_timeout") return done(outcome === "ok")
+      replyTimeoutAt ??= this.now()
       const cpuEnd = this.cpuTicksOf(engine)
       const cpuTicks = cpuStart !== undefined && cpuEnd !== undefined ? cpuEnd - cpuStart : undefined
       // 读不到 CPU 时间 = 无法证伪「在进展」，按有进展处理（兜底预算会把关）

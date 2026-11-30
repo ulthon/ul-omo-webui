@@ -41,9 +41,9 @@ export class FakeRpcClient implements EngineClientLike {
   bindClaimOtherPath = false
   /** 会话绑定 open：前 N 次抛「引擎未应答」超时（senpi rpc 客户端 30s 应答上限的线上形态）。 */
   boundOpenReplyTimeouts = 0
-  /** 会话绑定 open：超时之后的 open 被宿主拒 session_path_in_use（宿主在客户端应答期限之后
-   *  才处理上一次 open，5.1.84 隔离实例实测形态）。 */
-  bindInUseAfterTimeout = false
+  /** 会话绑定 open：超时之后的 open 被宿主拒 session_path_in_use（自己上一次打开还在处理中，
+   *  2026-11-30 隔离实例实测形态）。true = 一直拒；数字 = 拒这么多次后放行（迟到打开完成）。 */
+  bindInUseAfterTimeout: boolean | number = false
   /** 会话绑定 open：宿主立刻拒 session_held（会话正被另一个引擎进程占住，带占用者 pid 与目录）。 */
   bindHeld = false
   private timedOut = false
@@ -102,7 +102,12 @@ export class FakeRpcClient implements EngineClientLike {
         throw engineReplyTimeoutError("open_session")
       }
       if (this.bindInUseAfterTimeout && this.timedOut) {
-        return { success: false, data: {}, error: "session_path_in_use" } as unknown as { success: boolean; data: unknown }
+        // 数字 = 拒这么多次后放行（迟到的打开已完成）；true = 一直拒
+        const remaining = typeof this.bindInUseAfterTimeout === "number" ? this.bindInUseAfterTimeout : Infinity
+        if (remaining > 0) {
+          if (remaining !== Infinity) this.bindInUseAfterTimeout = remaining - 1
+          return { success: false, data: {}, error: "session_path_in_use" } as unknown as { success: boolean; data: unknown }
+        }
       }
       if (this.bindHeld) {
         return {

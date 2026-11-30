@@ -1446,6 +1446,8 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7；2026-11-27 
     probeWriteTimeoutMs?: number
     bindPersistWaitMs?: number
     startupPatienceMs?: number
+    inUseOpenWaitMs?: number
+    inUseProgressWindowMs?: number
   } = {}): {
     m: EngineProcessManager
     fakes: FakeRpcClient[]
@@ -1475,6 +1477,8 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7；2026-11-27 
       probeWriteTimeoutMs: opts.probeWriteTimeoutMs ?? 2000,
       bindPersistWaitMs: opts.bindPersistWaitMs ?? 300,
       startupPatienceMs: opts.startupPatienceMs,
+      inUseOpenWaitMs: opts.inUseOpenWaitMs,
+      inUseProgressWindowMs: opts.inUseProgressWindowMs,
       stopGraceMs: 60,
       crashPollMs: 20,
       probe,
@@ -1710,16 +1714,18 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7；2026-11-27 
       }
     })
 
-    test("(i) 超时后重发被拒 session_path_in_use（宿主迟到处理，进程其实很忙 CPU 判不出卡死）→ 按卡死计：连续两次 → unavailable", async () => {
+    test("(i) 超时后重发被拒 session_path_in_use → 同进程继续重发等（不杀进程）；等满上限仍被拒才判失败（原因带 session_in_use、不叫卡死）：连续两次 → unavailable", async () => {
+      const warnSpy = vi.spyOn(log, "warn")
       const h = makeGateHarness({
         startupPatienceMs: 60_000,
+        inUseOpenWaitMs: 200, // 夹具重发间隔 20ms：上限内约十次重发
         fakeSetup: (fake, _n, probe) => {
           fake.boundOpenReplyTimeouts = 1
           fake.bindInUseAfterTimeout = true
           const orig = fake.send.bind(fake)
           fake.send = async (message) => {
             if ((message as { type?: string }).type === "open_session") {
-              // 每个应答窗内干了 15s CPU：有进展，CPU 判据不成立
+              // 每次重发都干了 15s CPU：有进展，CPU 判据不成立
               probe.cpuTicksByPid.set(fake.pid, (probe.cpuTicksByPid.get(fake.pid) ?? 0) + 1500)
             }
             return orig(message)
@@ -1732,10 +1738,73 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7；2026-11-27 
         expect(snap.lastError).toContain("session_path_in_use")
         expect(snap.lastError).toContain("session_in_use")
         expect(snap.lastError).not.toContain("引擎启动卡死") // 不一定是卡死（线上也见于会话被命令行占用）
-        expect(h.fakes[0].boundOpened).toHaveLength(2) // 超时 → 重发一次 → 被拒
+        // 超时 → 重发被拒 → 同进程继续重发（不止一次）→ 等满上限才判失败
+        expect(h.fakes[0].boundOpened.length).toBeGreaterThanOrEqual(3)
+        expect(warnSpy.mock.calls.some((c) => c[0] === "engine" && c[1] === "startup_in_use_exhausted")).toBe(true)
         await waitFor(() => h.m.getStatus(h.sess)?.state === "unavailable")
         expect(h.fakes.length).toBe(2)
         expect(h.events.find((e) => e.type === "engine_unavailable")).toMatchObject({ stalled: true })
+      } finally {
+        await cleanupGate(h)
+        warnSpy.mockRestore()
+      }
+    })
+
+    test("(i2) 超时后重发被拒 session_path_in_use，自己上次打开随后完成（2026-11-30 隔离实例实测 3–29s）→ 重发即成功，单进程到 ready 不重拉", async () => {
+      const warnSpy = vi.spyOn(log, "warn")
+      const h = makeGateHarness({
+        startupPatienceMs: 60_000,
+        inUseOpenWaitMs: 2_000,
+        fakeSetup: (fake, _n, probe) => {
+          fake.boundOpenReplyTimeouts = 1
+          fake.bindInUseAfterTimeout = 3 // 被拒 3 次后迟到的打开完成
+          const orig = fake.send.bind(fake)
+          fake.send = async (message) => {
+            if ((message as { type?: string }).type === "open_session") {
+              probe.cpuTicksByPid.set(fake.pid, (probe.cpuTicksByPid.get(fake.pid) ?? 0) + 1500)
+            }
+            return orig(message)
+          }
+        },
+      })
+      try {
+        const snap = await h.m.ensureRunning(h.sess, PROJ)
+        expect(snap.state).toBe("ready")
+        expect(h.fakes.length).toBe(1) // 没有判死换代重拉
+        expect(h.fakes[0].stopCount).toBe(0)
+        expect(h.fakes[0].boundOpened).toHaveLength(5) // 首发超时 → 被拒 3 次 → 第 5 次成功
+        expect(h.events.some((e) => e.type === "process_crashed")).toBe(false)
+        // 等“自己上次打开”期间留痕一次，不计失败
+        expect(warnSpy.mock.calls.filter((c) => c[0] === "engine" && c[1] === "startup_wait" && c[2]?.reason === "in_use").length).toBeGreaterThanOrEqual(1)
+        expect(warnSpy.mock.calls.some((c) => c[1] === "startup_in_use_exhausted")).toBe(false)
+      } finally {
+        await cleanupGate(h)
+        warnSpy.mockRestore()
+      }
+    })
+
+    test("(i3) in_use 等待期引擎 CPU 时间不涨 → 按卡死判失败（startup_stalled），不等满上限", async () => {
+      const h = makeGateHarness({
+        startupPatienceMs: 60_000,
+        inUseOpenWaitMs: 60_000,
+        inUseProgressWindowMs: 60,
+        fakeSetup: (fake, _n, probe) => {
+          fake.boundOpenReplyTimeouts = 1
+          fake.bindInUseAfterTimeout = true
+          const orig = fake.send.bind(fake)
+          fake.send = async (message) => {
+            if ((message as { type?: string }).type === "open_session") {
+              // 只有首个应答窗干了活（过了“看进展”那关）；之后的等待期 CPU 恒定
+              probe.cpuTicksByPid.set(fake.pid, (probe.cpuTicksByPid.get(fake.pid) ?? 0) + (fake.boundOpened.length === 0 ? 1500 : 0))
+            }
+            return orig(message)
+          }
+        },
+      })
+      try {
+        const snap = await h.m.ensureRunning(h.sess, PROJ)
+        expect(snap.state).toBe("backoff")
+        expect(snap.lastError).toContain("startup_stalled")
       } finally {
         await cleanupGate(h)
       }
