@@ -56,6 +56,7 @@ import { createProjectRoutes } from "./api/routes-project";
 import { createGitRoutes } from "./api/routes-git";
 import { createFsRoutes } from "./api/routes-fs";
 import { createFsWriteRoutes } from "./api/routes-fs-write";
+import { createFsAbsRoutes } from "./api/routes-fs-abs";
 import { createSnippetsRoutes } from "./api/routes-snippets";
 import { createTagsRoutes } from "./api/routes-tags";
 import { createNotesRoutes } from "./api/routes-notes";
@@ -365,6 +366,8 @@ app.route("/", createProjectRoutes(deps));
 app.route("/", createGitRoutes(deps));
 app.route("/", createFsRoutes(deps));
 app.route("/", createFsWriteRoutes(deps));
+// 全盘只读面（2026-12-01 聊天路径预览）：stat/文本/字节流/列目录接受任意绝对路径，写面无对应端点
+app.route("/", createFsAbsRoutes(deps));
 app.route("/", createSnippetsRoutes(deps));
 app.route("/", createTagsRoutes(deps));
 app.route("/", createNotesRoutes(deps));

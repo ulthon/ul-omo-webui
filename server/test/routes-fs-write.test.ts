@@ -1179,6 +1179,37 @@ describe("GET /api/fs/download（二进制下载，任务 5）", () => {
       cleanup(root);
     }
   });
+
+  test("inline=1（2026-12-01 预览）：可内联类型回 inline 且支持 Range 206；html 仍 attachment + sandbox", async () => {
+    const root = makeProject();
+    try {
+      writeFileSync(join(root, "clip.mp4"), "0123456789");
+      writeFileSync(join(root, "page.html"), "<p>x</p>");
+      const app = buildApp();
+      const inline = await app.request(
+        `/api/fs/download?project=${encodeURIComponent(root)}&path=clip.mp4&inline=1`,
+        { headers: { range: "bytes=2-5" } },
+      );
+      expect(inline.status).toBe(206);
+      expect(inline.headers.get("content-type")).toBe("video/mp4");
+      expect(inline.headers.get("content-disposition")).toMatch(/^inline;/);
+      expect(inline.headers.get("content-range")).toBe("bytes 2-5/10");
+      expect(await inline.text()).toBe("2345");
+
+      const html = await app.request(
+        `/api/fs/download?project=${encodeURIComponent(root)}&path=page.html&inline=1`,
+      );
+      expect(html.headers.get("content-disposition")).toMatch(/^attachment;/);
+      expect(html.headers.get("content-security-policy")).toBe("sandbox");
+
+      // 缺省行为不变：attachment、200 全量
+      const plain = await download(buildApp(), root, "clip.mp4");
+      expect(plain.status).toBe(200);
+      expect(plain.headers.get("content-disposition")).toMatch(/^attachment;/);
+    } finally {
+      cleanup(root);
+    }
+  });
 });
 
 describe("PUT /api/fs/file（任务 9 文本保存）", () => {

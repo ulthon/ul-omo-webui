@@ -16,6 +16,39 @@ import { resolveInsideProject, validateProjectInput } from "./paths";
 
 const FILE_MAX_BYTES = 2 * 1024 * 1024;
 
+/** 文本读取体（/api/fs/file 与 /api/fs/abs/file 共用）：按 stat 快照读至多 FILE_MAX_BYTES
+ *  （截断时只读前段，不整载大文件），前 8000 字节 NUL 探测二进制则 content=null。 */
+export async function readTextPayload(
+  real: string,
+  stat: { size: bigint; mtimeNs: bigint },
+): Promise<{ size: number; mtimeNs: string; truncated: boolean; binary: boolean; content: string | null }> {
+  const truncated = Number(stat.size) > FILE_MAX_BYTES;
+  const readLen = truncated ? FILE_MAX_BYTES : Number(stat.size);
+  const bytes = new Uint8Array(readLen);
+  if (readLen > 0) {
+    const fh = await open(real, "r");
+    try {
+      await fh.read(bytes, 0, readLen, 0);
+    } finally {
+      await fh.close();
+    }
+  }
+  let binary = false;
+  for (let i = 0; i < Math.min(bytes.length, 8000); i++) {
+    if (bytes[i] === 0) {
+      binary = true;
+      break;
+    }
+  }
+  return {
+    size: Number(stat.size),
+    mtimeNs: stat.mtimeNs.toString(),
+    truncated,
+    binary,
+    content: binary ? null : new TextDecoder().decode(bytes),
+  };
+}
+
 type DirentLike = {
   isDirectory(): boolean;
   isFile(): boolean;
@@ -133,7 +166,7 @@ export function createFsRoutes(deps: ApiDeps, browseHome?: string): Hono {
   // 读文件（文本；2MB 截断；NUL 字节探测二进制不回传内容）。
   // 任务 9：响应新增 mtimeNs（bigint statSync 纳秒十进制字符串——Number 会丢结
   // 1.7e18 量级纳秒值的低 11 位，必须 bigint 取值；作为保存前置校验期望值源），
-  // 纯增量字段，既有字段与行为不变。
+  // 纯增量字段，既有字段与行为不变。文本读取体抽为 readTextPayload 与 /api/fs/abs/file 共用。
   app.get("/api/fs/file", route(async (c: Context) => {
     const project = validateProjectInput(c.req.query("project"));
     const { path, real } = resolveInsideProject(project, c.req.query("path"));
@@ -147,34 +180,7 @@ export function createFsRoutes(deps: ApiDeps, browseHome?: string): Hono {
     if (!stat.isFile()) {
       throw new ApiError(400, "not_a_file", `路径不是常规文件：${path}`);
     }
-    const truncated = Number(stat.size) > FILE_MAX_BYTES;
-    // 按需读（截断时只读前 FILE_MAX_BYTES 字节，不整载大文件）
-    const readLen = truncated ? FILE_MAX_BYTES : Number(stat.size);
-    const bytes = new Uint8Array(readLen);
-    if (readLen > 0) {
-      const fh = await open(real, "r");
-      try {
-        await fh.read(bytes, 0, readLen, 0);
-      } finally {
-        await fh.close();
-      }
-    }
-    let binary = false;
-    for (let i = 0; i < Math.min(bytes.length, 8000); i++) {
-      if (bytes[i] === 0) {
-        binary = true;
-        break;
-      }
-    }
-    return c.json({
-      project,
-      path,
-      size: Number(stat.size),
-      mtimeNs: stat.mtimeNs.toString(),
-      truncated,
-      binary,
-      content: binary ? null : new TextDecoder().decode(bytes),
-    });
+    return c.json({ project, path, ...(await readTextPayload(real, stat)) });
   }));
 
   // 目录浏览（todo 7，W5 todo 14 放开）：添加项目弹框消费。单层列出子目录（不递归，

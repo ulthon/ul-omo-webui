@@ -16,12 +16,11 @@
 import { Buffer } from "node:buffer";
 import { cp, lstat, mkdir, open, readdir, rename, rm, stat, unlink } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
-import { createReadStream } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { Readable } from "node:stream";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { Hono, type Context } from "hono";
 import { ApiError, parseJsonBody, route } from "./http";
+import { fileStreamResponse } from "./fs-stream";
 import type { ApiDeps } from "./deps";
 import { fsUploadMaxBytes } from "../config";
 import {
@@ -165,30 +164,6 @@ async function copyAcrossDevices(src: string, dst: string): Promise<void> {
  * （读端截断 / 编辑资格 / 保存上限三者同界；本地镜像避免动读面文件，同
  * assertUploadName 对 paths.assertFinalSegmentName 的镜像先例）。 */
 const FILE_SAVE_MAX_BYTES = 2 * 1024 * 1024;
-
-/** 下载 Content-Type 扩展名表（任务 5）：常用小表，未命中回退
- * application/octet-stream（二进制安全优先，绝不猜测）。.ts 按 text/plain 下载
- * （MPEG-TS 无关语义，仅为文本可读）；ETag/Range 不在本计划范围。 */
-const DOWNLOAD_MIME_TYPES: Record<string, string> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
-  ".svg": "image/svg+xml",
-  ".pdf": "application/pdf",
-  ".txt": "text/plain",
-  ".md": "text/markdown",
-  ".json": "application/json",
-  ".js": "text/javascript",
-  ".ts": "text/plain",
-  ".css": "text/css",
-  ".html": "text/html",
-  ".xml": "application/xml",
-  ".zip": "application/zip",
-  ".gz": "application/gzip",
-  ".tar": "application/x-tar",
-  ".woff2": "font/woff2",
-};
 
 /** 上传 name 纯文件名校验：口径镜像 paths.assertFinalSegmentName（该函数未导出，
  * 本地镜像避免动 paths.ts）——拒分隔符、..、win32 保留字符、NUL、空名。 */
@@ -515,10 +490,9 @@ export function createFsWriteRoutes(deps: ApiDeps): Hono {
 
   // 二进制下载（任务 5）：读面守卫与 /api/fs/file 同源（resolveInsideProject——树里
   // 可见即可下载，项目内符号链接放行，词法/realpath 双查出界 403）；常规文件 lstat/
-  // stat 定型，非文件 400 not_a_file；createReadStream 流式响应（不整载大文件，
-  // content-length 取 stat 快照）；Content-Type 按扩展名本地小表；
-  // Content-Disposition attachment + RFC 5987 filename*（非 ASCII 权威，ASCII 兜底
-  // 引号清洗）；无 ETag/Last-Modified/Range（计划口径）。
+  // stat 定型，非文件 400 not_a_file。字节流/MIME/Content-Disposition/Range 由
+  // fs-stream.fileStreamResponse 统一承担（2026-12-01 聊天路径预览迁入：缺省 attachment
+  // 行为不变，inline=1 时可内联类型回 inline 供 <video>/<audio>/<img> 预览，且支持 206）。
   app.get("/api/fs/download", route(async (c: Context) => {
     const project = validateProjectInput(c.req.query("project"));
     const { path, real } = resolveInsideProject(project, c.req.query("path"));
@@ -532,15 +506,7 @@ export function createFsWriteRoutes(deps: ApiDeps): Hono {
     if (!st.isFile()) {
       throw new ApiError(400, "not_a_file", `路径不是常规文件：${path}`);
     }
-    const name = basename(real);
-    const mime = DOWNLOAD_MIME_TYPES[extname(name).toLowerCase()] ?? "application/octet-stream";
-    const asciiSafe = name.replace(/[^\x20-\x7e]/g, "").replace(/"/g, "") || "download";
-    const stream = Readable.toWeb(createReadStream(real)) as unknown as ReadableStream<Uint8Array>;
-    return c.body(stream, 200, {
-      "Content-Type": mime,
-      "Content-Length": String(st.size),
-      "Content-Disposition": `attachment; filename="${asciiSafe}"; filename*=UTF-8''${encodeURIComponent(name)}`,
-    });
+    return fileStreamResponse(c, real, st.size, { inline: c.req.query("inline") === "1" });
   }));
 
   // 文本保存（任务 9）：PUT /api/fs/file。乐观锁前置校验：expectedMtimeNs（服务端

@@ -5,6 +5,7 @@
 // posix 只认 / 开头，跨平台伪绝对形态在 Linux 上仍被拒）；包含性判定用平台分隔符，
 // win32 下大小写不敏感（用户输入大小写与 realpath 规范形态不一致时不得误判逃逸）。
 import { accessSync, constants, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { ApiError } from "./http";
 
@@ -156,6 +157,43 @@ export function resolveInsideProject(
   }
   if (!insideBase(projectRoot, real)) {
     throw new ApiError(403, "path_escape", `符号链接逃逸被拒绝：${subPath}`);
+  }
+  return { path: target, real };
+}
+
+/**
+ * 校验全盘只读面的绝对路径（2026-12-01 聊天路径预览：/api/fs/abs/*）。与项目内
+ * resolveInsideProject 的区别是 不限定 base：任何服务进程可读的绝对路径都放行。
+ * 口径对齐 /api/fs/browse 的全盘列目录——单用户带密码的本机工具，引擎工具本就能读
+ * 全盘，webui 只读预览不扩大攻击面；写面仍全部走项目内四层守卫，没有绝对路径版本。
+ * 规则：字符串、非空、无 NUL、≤4096；"~"/"~/" 展开为 homedir（~user 形态不展开，
+ * 会被绝对性判定拒掉）；必须绝对路径（isAbsolute 按平台判定，win32 接受盘符/UNC）；
+ * resolve 规范化；realpathSync 必须成功，失败一律 404 not_found（不区分 EACCES：
+ * 对外只说"不存在或不可访问"，不泄露存在性）。返回 {path: 规范化绝对路径, real}。
+ */
+export function resolveAbsoluteFsPath(raw: unknown): { path: string; real: string } {
+  if (typeof raw !== "string" || raw.length === 0) {
+    throw new ApiError(400, "invalid_path", "path 必须是非空字符串");
+  }
+  if (raw.includes("\0")) {
+    throw new ApiError(400, "invalid_path", "path 不能包含 NUL 字节");
+  }
+  if (raw.length > 4096) {
+    throw new ApiError(400, "invalid_path", "path 过长");
+  }
+  let expanded = raw;
+  if (raw === "~" || raw.startsWith("~/") || raw.startsWith("~\\")) {
+    expanded = join(homedir(), raw.slice(1));
+  }
+  if (!isAbsolute(expanded)) {
+    throw new ApiError(400, "invalid_path", `path 必须是绝对路径：${raw}`);
+  }
+  const target = resolve(expanded);
+  let real: string;
+  try {
+    real = realpathSync(target);
+  } catch {
+    throw new ApiError(404, "not_found", `路径不存在或不可访问：${target}`);
   }
   return { path: target, real };
 }
