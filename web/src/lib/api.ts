@@ -549,6 +549,42 @@ export interface FsFileResponse {
   content: string | null;
 }
 
+// ---- 全盘只读面（2026-12-01 聊天路径预览；server/src/api/routes-fs-abs.ts）----
+/** GET /api/fs/abs/stat：path 为规范化绝对路径，real 为 realpath */
+export interface FsAbsStatResponse {
+  path: string;
+  real: string;
+  kind: "file" | "directory" | "other";
+  size: number;
+  mtimeNs: string;
+}
+
+export interface FsAbsListEntry {
+  name: string;
+  type: "directory" | "file" | "symlink" | "other";
+  size: number | null;
+  mtime: number | null;
+}
+
+/** GET /api/fs/abs/list：目录不可读 200 + error:"eacces" */
+export interface FsAbsListResponse {
+  path: string;
+  real: string;
+  entries: FsAbsListEntry[];
+  error?: string;
+}
+
+/** GET /api/fs/abs/file：形状同 FsFileResponse 去 project */
+export interface FsAbsFileResponse {
+  path: string;
+  real: string;
+  size: number;
+  mtimeNs: string;
+  truncated: boolean;
+  binary: boolean;
+  content: string | null;
+}
+
 /** fs 写操作回执（routes-fs-write：201 载荷；mtimeNs 为 bigint 纳秒字符串化） */
 export interface FsWriteReceipt {
   path: string;
@@ -1266,9 +1302,29 @@ export const api = {
       xhr.send(file);
     });
   },
-  /** 下载 URL 纯拼接（GET /api/fs/download；调用方自行 anchor/location 触发浏览器下载） */
-  fsDownloadUrl(project: string, path: string): string {
-    return `/api/fs/download?project=${encodeURIComponent(project)}&path=${encodeURIComponent(path)}`;
+  /** 下载 URL 纯拼接（GET /api/fs/download；调用方自行 anchor/location 触发浏览器下载）。
+   *  inline=1（2026-12-01 预览）：可内联类型回 inline 供 <img>/<video>/<audio>/iframe 直接渲染，支持 Range。 */
+  fsDownloadUrl(project: string, path: string, opts?: { inline?: boolean }): string {
+    const qs = new URLSearchParams({ project, path });
+    if (opts?.inline) qs.set("inline", "1");
+    return `/api/fs/download?${qs.toString()}`;
+  },
+
+  // ---- 全盘只读面（2026-12-01 聊天路径预览；接受任意绝对路径，~ 由服务端展开）----
+  async fsAbsStat(path: string): Promise<FsAbsStatResponse> {
+    return request(`/api/fs/abs/stat?path=${encodeURIComponent(path)}`);
+  },
+  async fsAbsList(path: string): Promise<FsAbsListResponse> {
+    return request(`/api/fs/abs/list?path=${encodeURIComponent(path)}`);
+  },
+  async fsAbsFile(path: string): Promise<FsAbsFileResponse> {
+    return request(`/api/fs/abs/file?path=${encodeURIComponent(path)}`);
+  },
+  /** 绝对路径字节流 URL（GET /api/fs/abs/raw；缺省 attachment 下载，inline=1 预览） */
+  fsAbsRawUrl(path: string, opts?: { inline?: boolean }): string {
+    const qs = new URLSearchParams({ path });
+    if (opts?.inline) qs.set("inline", "1");
+    return `/api/fs/abs/raw?${qs.toString()}`;
   },
   /** 保存文本文件（任务 9）：PUT /api/fs/file。expectations 为打开时 GET 回传的
    * 期望值（乐观锁前置，编辑器持有并随保存回执滚动）；前置失配 409 → 抛

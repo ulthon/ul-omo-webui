@@ -4,6 +4,7 @@ import type { ModelInfo, ProjectMeta } from "@/lib/api";
 import type { ProjectSortMode, SessionSortMode } from "@/components/session-list/global-list-data";
 import type { TagDisplayMode } from "@/components/session-list/tag-data";
 import type { SendMode } from "@/lib/shortcuts";
+import type { FileRevealRequest, FileTarget, QuickPreviewRequest } from "@/lib/file-target";
 
 export type ConnectionStatus = "online" | "reconnecting";
 
@@ -248,6 +249,14 @@ interface UiState {
    *  顶栏入口钮与页面返回钮共用，跨组件状态落 store；全屏页由 shell 条件渲染。 */
   filesPageOpen: boolean;
   setFilesPageOpen(open: boolean): void;
+  /** 文件面板定位请求（2026-12-01 聊天路径预览）：聊天链接点击 → 右栏切 files 页签并展开，
+   *  侧面板/全屏页消费后走同一条打开路径；seq 每次自增，同路径连点也重新定位。 */
+  fileReveal: FileRevealRequest | null;
+  requestFileReveal(target: FileTarget): void;
+  /** 快速预览层请求（全屏模态，shell 挂载一次）：null = 关闭 */
+  quickPreview: QuickPreviewRequest | null;
+  openQuickPreview(req: Omit<QuickPreviewRequest, "seq">): void;
+  closeQuickPreview(): void;
   setExternalLinks(links: ExternalLinks): void;
   setProjectSort(sort: ProjectSortMode): void;
   setProjectOrder(order: string[]): void;
@@ -327,6 +336,8 @@ export const useUiStore = create<UiState>()((set, get) => ({
   settingsPageOpen: false,
   settingsGroup: "project",
   filesPageOpen: false,
+  fileReveal: null,
+  quickPreview: null,
   externalLinks: { gitUrl: null, filesUrl: null },
   projectSort: "activity",
   projectOrder: [],
@@ -370,6 +381,9 @@ export const useUiStore = create<UiState>()((set, get) => ({
   setSettingsPageOpen: (open) => set({ settingsPageOpen: open }),
   setSettingsGroup: (group) => set({ settingsGroup: group }),
   setFilesPageOpen: (open) => set({ filesPageOpen: open }),
+  requestFileReveal: (target) => set((s) => ({ fileReveal: { target, seq: (s.fileReveal?.seq ?? 0) + 1 } })),
+  openQuickPreview: (req) => set((s) => ({ quickPreview: { ...req, seq: (s.quickPreview?.seq ?? 0) + 1 } })),
+  closeQuickPreview: () => set({ quickPreview: null }),
   setExternalLinks: (links) => set({ externalLinks: links }),
   setProjectSort: (sort) => set({ projectSort: sort }),
   setProjectOrder: (order) => set({ projectOrder: order }),

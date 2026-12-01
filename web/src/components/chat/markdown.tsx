@@ -21,13 +21,15 @@ import remarkRehype from "remark-rehype";
 import { visit } from "unist-util-visit";
 import { unified } from "unified";
 import { VFile } from "vfile";
-import type { Element, Nodes, Parents } from "hast";
+import type { Element, ElementContent, Nodes, Parents, Root, Text } from "hast";
 import { Copy, Download } from "lucide-react";
 import { highlight } from "@/lib/highlight-client";
 import { copyText } from "@/lib/clipboard";
 import { useT } from "@/i18n/i18n";
 import { useUiStore } from "@/stores/ui";
 import { Button } from "@/components/ui/button";
+import { detectPath, splitFilePaths } from "./path-detect";
+import { FilePathLink } from "./file-path-link";
 import {
   downloadTableCsv,
   tableDataFromDom,
@@ -194,11 +196,19 @@ const markdownComponents: ToJsxOptions["components"] = {
   code: ({ children }) => (
     <code className="rounded-md bg-muted px-1 py-0.5 font-mono text-[0.85em]">{children}</code>
   ),
-  a: ({ children, href }) => (
-    <a href={href} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">
-      {children}
-    </a>
-  ),
+  // 链接：markdown 链接 href 是路径形态（相对/绝对，非 http）时走路径链接（面板定位 + 预览图标），
+  // 其余协议照旧新标签页打开
+  a: ({ children, href }) => {
+    const info = href !== undefined && !/^[a-z][a-z0-9+.-]*:/i.test(href) ? detectPath(href) : null;
+    if (info !== null) return <FilePathLink raw={info.raw} label={children} />;
+    return (
+      <a href={href} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">
+        {children}
+      </a>
+    );
+  },
+  // 管线注入的路径元素（transformTree → linkifyPaths）：裸文本切分与行内代码整体是路径两种来源
+  "file-path": ({ node }) => <FilePathLink raw={String((node as Element | undefined)?.properties.raw ?? "")} />,
   table: ({ children }) => (
     // 小修 C：表格包相对定位容器（命名组 group/table 隔离外层悬停），右上角浮钮组；
     // 覆盖 table 组件后 <table> 本体由这里自渲染（否则被 div 替换，DOM 读数链路断）
@@ -286,6 +296,51 @@ function transformTree(tree: Nodes): void {
     }
     return undefined;
   });
+  linkifyPaths(tree);
+}
+
+// ---- 路径链接化（2026-12-01 聊天路径预览）----
+// 文本节点按 path-detect 切分，路径片段换成 <file-path> 元素（组件渲染链接 + 常显图标）；
+// 行内代码（反引号）整体是路径时同样换成 <file-path>（模型输出路径大多带反引号，高精度通道）。
+// 不动链接/代码块/脚本内部的文本：a 内不嵌链接，pre 内是代码不是路径，button 内是既有交互。
+const PATH_SKIP_ANCESTORS = new Set(["a", "code", "pre", "script", "style", "textarea", "button", "file-path"]);
+
+function filePathElement(raw: string): Element {
+  return { type: "element", tagName: "file-path", properties: { raw }, children: [{ type: "text", value: raw }] };
+}
+
+function linkifyPaths(tree: Nodes): void {
+  const walk = (node: Root | Element, ancestors: readonly string[]): void => {
+    const next: ElementContent[] = [];
+    for (const child of node.children as ElementContent[]) {
+      if (child.type === "text") {
+        if (ancestors.some((a) => PATH_SKIP_ANCESTORS.has(a))) {
+          next.push(child);
+          continue;
+        }
+        for (const seg of splitFilePaths((child as Text).value)) {
+          next.push(seg.type === "text" ? { type: "text", value: seg.value } : filePathElement(seg.value));
+        }
+        continue;
+      }
+      if (child.type === "element") {
+        const el = child as Element;
+        if (el.tagName === "code" && !ancestors.includes("pre") && !ancestors.includes("a")) {
+          const only = el.children.length === 1 && el.children[0].type === "text" ? (el.children[0] as Text).value.trim() : "";
+          const info = only !== "" ? detectPath(only) : null;
+          if (info !== null && info.raw === only) {
+            next.push(filePathElement(only));
+            continue;
+          }
+        }
+        walk(el, [...ancestors, el.tagName]);
+      }
+      next.push(child);
+    }
+    if (node.type === "root") (node as Root).children = next as Root["children"];
+    else (node as Element).children = next;
+  };
+  walk(tree as Root | Element, []);
 }
 
 /** 文本 → React 元素树（带缓存）。语义与 react-markdown v10 默认配置一致。 */

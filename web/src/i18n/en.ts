@@ -20,6 +20,7 @@ import { stats } from "./en/stats";
 import { errors } from "./en/errors";
 import { files } from "./en/files";
 import { tools } from "./en/tools";
+import { filePath } from "./en/filePath";
 
 export const en = {
   common,
@@ -41,4 +42,5 @@ export const en = {
   tools,
   diagnostics,
   update,
+  filePath,
 } satisfies MessageCatalogShape;

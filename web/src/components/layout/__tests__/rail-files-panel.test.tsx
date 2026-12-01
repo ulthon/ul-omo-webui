@@ -48,6 +48,10 @@ const apiState = {
   calls: [] as { method: string; args: unknown[] }[],
   // 按路径夹具（files-ux-revamp 任务 8 用例）：缺省回落 treeEntries
   entriesByPath: {} as Record<string, Array<{ name: string; type: string }>>,
+  // 全盘只读面夹具（2026-12-01 聊天路径定位）：absStatKind 按路径判文件/目录，缺省 file；absEntries 为列目录回包
+  absStatKind: {} as Record<string, "file" | "directory" | "other">,
+  absStatMissing: new Set<string>(),
+  absEntries: [{ name: "note.txt", type: "file", size: 3, mtime: 1 }],
 };
 
 vi.mock("@/lib/api", () => {
@@ -80,6 +84,20 @@ vi.mock("@/lib/api", () => {
       fsDownloadUrl: (project: string, path: string) => `/api/fs/download?project=${project}&path=${path}`,
       fsFile: (project: string, path: string) =>
         Promise.resolve({ project, path, size: 5, truncated: false, binary: false, content: "hello" }),
+      fsAbsStat: (path: string) => {
+        apiState.calls.push({ method: "fsAbsStat", args: [path] });
+        if (apiState.absStatMissing.has(path)) return Promise.reject(new Error("not found"));
+        const kind = apiState.absStatKind[path] ?? "file";
+        return Promise.resolve({ path, real: path, kind, size: 3, mtimeNs: "1" });
+      },
+      fsAbsList: (path: string) => {
+        apiState.calls.push({ method: "fsAbsList", args: [path] });
+        return Promise.resolve({ path, real: path, entries: apiState.absEntries });
+      },
+      fsAbsFile: (path: string) =>
+        Promise.resolve({ path, real: path, size: 5, truncated: false, binary: false, content: "abs-content" }),
+      fsAbsRawUrl: (path: string, opts?: { inline?: boolean }) =>
+        `/api/fs/abs/raw?path=${encodeURIComponent(path)}${opts?.inline ? "&inline=1" : ""}`,
       gitStatus: (project: string) => {
         apiState.calls.push({ method: "gitStatus", args: [project] });
         return Promise.resolve({ project, entries: [] });
@@ -182,6 +200,8 @@ afterEach(() => {
   apiState.calls = [];
   activeProjectMock = null;
   gitInvalidateCalls.length = 0;
+  apiState.absStatKind = {};
+  apiState.absStatMissing.clear();
   panelRoot = null;
   vi.resetModules();
 });
@@ -448,5 +468,91 @@ describe("files-ux-revamp 任务 8：目录导航树自动揭示（rail）", () 
     } finally {
       apiState.entriesByPath = {};
     }
+  });
+});
+
+describe("聊天路径定位（2026-12-01 聊天路径预览）：ui store fileReveal → 侧面板", () => {
+  /** 与面板同模块实例的 ui store（afterEach resetModules，需在用例内动态取） */
+  async function reveal(target: { kind: "project"; project: string; path: string } | { kind: "absolute"; path: string }): Promise<void> {
+    const { useUiStore } = await import("@/stores/ui");
+    await act(async () => {
+      useUiStore.getState().requestFileReveal(target);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+
+  test("项目内目标：列父目录 + 选中文件推入预览（与快速打开同一路径）", async () => {
+    activeProjectMock = "/repo/alpha";
+    await renderPanelDirectly();
+    expect(q("[data-testid='rail-files-toolbar-new-file']")).not.toBeNull();
+    await reveal({ kind: "project", project: "/repo/alpha", path: "src/index.ts" });
+    await waitFor(() => q("[data-testid='preview-path']") !== null, "preview path");
+    expect(q("[data-testid='preview-path']")?.textContent).toContain("src/index.ts");
+    expect(apiState.calls).toContainEqual({ method: "fsTree", args: ["/repo/alpha", "src"] });
+    expect(apiState.calls.some((c) => c.method === "fsAbsStat")).toBe(false);
+    // 项目内模式：无项目外徽标，预览头有编辑钮（项目内可编辑）
+    expect(q("[data-testid='preview-outside-badge']")).toBeNull();
+    expect(q("[data-testid='rail-files-edit-button']")).not.toBeNull();
+  });
+
+  test("绝对路径文件：项目外模式——列父目录 + 只读预览（下载钮、无编辑/新建/上传/重命名/删除）", async () => {
+    await renderPanelDirectly();
+    await reveal({ kind: "absolute", path: "/tmp/outside/a.txt" });
+    await waitFor(() => q("[data-testid='preview-outside-badge']") !== null, "outside preview");
+    expect(apiState.calls).toContainEqual({ method: "fsAbsStat", args: ["/tmp/outside/a.txt"] });
+    expect(apiState.calls).toContainEqual({ method: "fsAbsList", args: ["/tmp/outside"] });
+    // 预览层：面包屑项目外徽标 + 绝对路径 + 下载钮，无编辑钮
+    expect(q("[data-testid='rail-files-outside-badge']")).not.toBeNull();
+    expect(q("[data-testid='rail-files-outside-breadcrumb']")?.textContent).toContain("tmp");
+    expect(q("[data-testid='preview-path']")?.textContent).toContain("/tmp/outside/a.txt");
+    expect(q("[data-testid='files-outside-download']")).not.toBeNull();
+    expect(q("[data-testid='rail-files-edit-button']")).toBeNull();
+    // 返回列表层：项目外工具栏（返回项目/刷新），只读列表——有下载无重命名/删除/上传，无新建钮
+    await clickButton("rail-files-narrow-stack-back");
+    await waitFor(() => q("[data-testid='rail-files-outside-row-note.txt']") !== null, "outside rows");
+    expect(q("[data-testid='rail-files-outside-toolbar']")).not.toBeNull();
+    expect(q("[data-testid='rail-files-outside-download-note.txt']")).not.toBeNull();
+    expect(q("[data-testid='rail-files-outside-rename-note.txt']")).toBeNull();
+    expect(q("[data-testid='rail-files-outside-delete-note.txt']")).toBeNull();
+    expect(q("[data-testid='rail-files-outside-upload-here-note.txt']")).toBeNull();
+    expect(q("[data-testid='rail-files-toolbar-new-file']")).toBeNull();
+    // 列表里的文件行点击切换选中（同一目录内兄弟文件）
+    await clickButton("rail-files-outside-row-name-note.txt");
+    await waitFor(() => q("[data-testid='preview-path']")?.textContent?.includes("note.txt") ?? false, "switch to sibling");
+    // 返回项目：退出项目外模式，工具栏回来
+    await clickButton("rail-files-narrow-stack-back");
+    await clickButton("rail-files-outside-back");
+    expect(q("[data-testid='rail-files-outside-badge']")).toBeNull();
+    expect(q("[data-testid='rail-files-toolbar-new-file']")).not.toBeNull();
+  });
+
+  test("绝对路径目录：只列目录不选中；路径不存在 → toast 提示且不进项目外模式", async () => {
+    apiState.absStatKind["/tmp/outside/dir"] = "directory";
+    apiState.absStatMissing.add("/tmp/outside/nope.txt");
+    const { useUiStore } = await import("@/stores/ui");
+    await renderPanelDirectly();
+    await reveal({ kind: "absolute", path: "/tmp/outside/dir" });
+    await waitFor(() => q("[data-testid='rail-files-outside-row-note.txt']") !== null, "dir listed");
+    expect(q("[data-testid='preview-path']")).toBeNull();
+    expect(apiState.calls).toContainEqual({ method: "fsAbsList", args: ["/tmp/outside/dir"] });
+    await clickButton("rail-files-outside-back");
+    await reveal({ kind: "absolute", path: "/tmp/outside/nope.txt" });
+    await waitFor(
+      () => (useUiStore.getState().notifications ?? []).some((n) => n.text.includes("/tmp/outside/nope.txt")),
+      "not found toast",
+    );
+    expect(q("[data-testid='rail-files-outside-badge']")).toBeNull();
+  });
+
+  test("项目内定位到达时退出项目外模式", async () => {
+    activeProjectMock = "/repo/alpha";
+    await renderPanelDirectly();
+    await reveal({ kind: "absolute", path: "/tmp/outside/a.txt" });
+    await waitFor(() => q("[data-testid='rail-files-outside-badge']") !== null, "outside");
+    await reveal({ kind: "project", project: "/repo/alpha", path: "README.md" });
+    await waitFor(() => q("[data-testid='rail-files-outside-badge']") === null, "back to project");
+    await waitFor(() => q("[data-testid='preview-path']")?.textContent?.includes("README.md") ?? false, "preview README");
   });
 });

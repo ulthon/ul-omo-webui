@@ -19,6 +19,7 @@ import { files } from "./zh/files";
 import { tools } from "./zh/tools";
 import { diagnostics } from "./zh/diagnostics";
 import { update } from "./zh/update";
+import { filePath } from "./zh/filePath";
 
 export const zh = {
   common,
@@ -40,4 +41,5 @@ export const zh = {
   tools,
   diagnostics,
   update,
+  filePath,
 } as const;

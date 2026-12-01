@@ -236,6 +236,20 @@ export function RightRail({
     writeRailTabPreference(next);
   };
 
+  // 聊天路径定位（2026-12-01）：ui store fileReveal 自增（链接点击 / 预览层「在面板中打开」）
+  // → 切到 files 页签；开合（桌面展开 / 手机抽屉）由 shell 订阅同一 seq 处理。
+  // 已处理 seq 用 ref 记住：tab 变化也触发 effect，但不得把用户主动切走的页签切回来
+  const fileRevealSeq = useUiStore((s) => s.fileReveal?.seq ?? 0);
+  const handledRevealSeq = useRef(0);
+  useEffect(() => {
+    if (fileRevealSeq === 0 || handledRevealSeq.current === fileRevealSeq) return;
+    handledRevealSeq.current = fileRevealSeq;
+    // 与 switchTab 同语义（笔记脏态确认），不直接调用 switchTab：它随 tab 重建，进依赖会在每次渲染重跑
+    if (tab === "notes" && notesDirtyRef.current && !window.confirm(t("login.rightRail.confirmLeaveNotes"))) return;
+    setTab("files");
+    writeRailTabPreference("files");
+  }, [fileRevealSeq, tab, t]);
+
   const onHandlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     dragRef.current = { pointerId: e.pointerId, startX: e.clientX, startWidth: widthRef.current };

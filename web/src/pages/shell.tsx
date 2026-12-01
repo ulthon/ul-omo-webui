@@ -41,6 +41,7 @@ import {
 } from "@/components/layout/sidebar-resize";
 import { SettingsPage } from "@/pages/settings";
 import { FilesPage } from "@/pages/files";
+import { FileQuickPreview } from "@/components/files/file-quick-preview";
 import { useIsMobile } from "@/lib/use-is-mobile";
 import { isModelCycleBackward, isModelCycleForward, isModelPickerTrigger } from "@/lib/shortcuts";
 import { nextFavoriteModel, selectFavoriteModel } from "@/lib/model-cycle";
@@ -381,6 +382,17 @@ export function AppShell() {
     [],
   );
 
+  // 聊天路径定位（2026-12-01）：ui store fileReveal 自增（聊天链接点击 / 预览层「在面板中打开」）
+  // → 右栏展开（桌面）/ 抽屉打开（手机档），与 toggle 同口径：记忆持久化、先关左抽屉；
+  // 页签切换由 RightRail 自行订阅同一 seq
+  const fileRevealSeq = useUiStore((s) => s.fileReveal?.seq ?? 0);
+  useEffect(() => {
+    if (fileRevealSeq === 0) return;
+    setTodoPanelOpen(true);
+    writePanelOpenPreference(true);
+    setDrawerOpen(false);
+  }, [fileRevealSeq]);
+
   useEffect(() => {
     let cancelled = false;
     // 采集增强批：全局捕获 + 批量上报 + 卡死探测（longtask，2026-11-25 记忆卡闪烁
@@ -514,6 +526,10 @@ export function AppShell() {
       {/* 文件管理独立全屏页（builtin-file-management 任务 2 三栏实现）：fixed 覆盖层，
           shell 本体保持挂载（SSE 不中断）；返回钮经 ui store filesPageOpen 回原视图 */}
       {filesPageOpen && <FilesPage />}
+
+      {/* 快速预览层（2026-12-01 聊天路径预览）：聊天路径后的图标点击 → 全屏模态，ui store
+          quickPreview 驱动，全局挂载一次 */}
+      <FileQuickPreview />
 
       {/* 轻提示栈：info 3.2s 自动消失；error 常驻直到显式关闭。至多 3 条同列堆叠
           （超出丢最旧并 console.warn），文字可选中可复制，点文字本体不触发任何动作 */}

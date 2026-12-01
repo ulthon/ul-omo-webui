@@ -27,6 +27,38 @@ export function imageMimeOf(path: string): string | null {
   return IMAGE_EXT_MIME[name.slice(dot + 1).toLowerCase()] ?? null;
 }
 
+/** 浏览器可直接预览的媒体档位（2026-12-01 聊天路径预览）：按扩展名分 image/audio/video/pdf，
+ *  null = 非媒体（文本走文本预览，其余二进制占位）。聊天路径图标与面板预览共用此单一事实源。 */
+export type MediaKind = "image" | "audio" | "video" | "pdf";
+const MEDIA_EXT_KIND: Record<string, MediaKind> = {
+  ...Object.fromEntries(Object.keys(IMAGE_EXT_MIME).map((ext) => [ext, "image"] as const)),
+  avif: "image",
+  svgz: "image",
+  mp3: "audio",
+  wav: "audio",
+  ogg: "audio",
+  oga: "audio",
+  m4a: "audio",
+  flac: "audio",
+  aac: "audio",
+  opus: "audio",
+  weba: "audio",
+  mp4: "video",
+  m4v: "video",
+  webm: "video",
+  mov: "video",
+  ogv: "video",
+  mkv: "video",
+  pdf: "pdf",
+};
+
+export function mediaKindOf(path: string): MediaKind | null {
+  const name = baseName(path);
+  const dot = name.lastIndexOf(".");
+  if (dot < 0) return null;
+  return MEDIA_EXT_KIND[name.slice(dot + 1).toLowerCase()] ?? null;
+}
+
 /** 人类可读文件大小 */
 export function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`;

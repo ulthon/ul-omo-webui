@@ -67,6 +67,9 @@ interface Calls {
   file: Array<{ project: string; path: string }>;
   failTree: boolean;
   failProjects: boolean;
+  /** 全盘只读面调用记录（2026-12-01 聊天路径定位用例；按需懒建） */
+  absStat?: string[];
+  absList?: string[];
 }
 
 function installFetch(calls: Calls): void {
@@ -88,6 +91,21 @@ function installFetch(calls: Calls): void {
       const qs = new URL(url, "http://localhost").searchParams;
       calls.file.push({ project: qs.get("project") ?? "", path: qs.get("path") ?? "" });
       return okJson({ project: qs.get("project"), path: qs.get("path"), size: 5, truncated: false, binary: false, content: "hello" });
+    }
+    // 全盘只读面（2026-12-01）：stat 按尾斜杠判目录，list 回固定兄弟文件
+    if (url.includes("/api/fs/abs/stat")) {
+      const path = new URL(url, "http://localhost").searchParams.get("path") ?? "";
+      (calls.absStat ??= []).push(path);
+      return okJson({ path, real: path, kind: path.endsWith("/") ? "directory" : "file", size: 3, mtimeNs: "1" });
+    }
+    if (url.includes("/api/fs/abs/list")) {
+      const path = new URL(url, "http://localhost").searchParams.get("path") ?? "";
+      (calls.absList ??= []).push(path);
+      return okJson({ path, real: path, entries: [{ name: "note.txt", type: "file", size: 3, mtime: 1 }] });
+    }
+    if (url.includes("/api/fs/abs/file")) {
+      const path = new URL(url, "http://localhost").searchParams.get("path") ?? "";
+      return okJson({ path, real: path, size: 5, truncated: false, binary: false, content: "abs-content" });
     }
     return okJson({ ok: true });
   }) as typeof fetch;
@@ -649,6 +667,59 @@ describe("files-ux-revamp F3 修复回归：快速打开首开 reveal 竞态", (
       });
     } finally {
       restore();
+    }
+  });
+});
+
+describe("聊天路径定位（2026-12-01 聊天路径预览）：ui store fileReveal → 全屏文件页", () => {
+  test("绝对路径文件 → 项目外模式：只读列表 + 预览（下载钮，无编辑/新建）；返回项目退出", async () => {
+    const calls: Calls = { tree: [], file: [], failTree: false, failProjects: false };
+    const { container, root } = await mountPage(calls);
+    try {
+      await act(async () => {
+        useUiStore.getState().requestFileReveal({ kind: "absolute", path: "/tmp/outside/a.txt" });
+      });
+      await waitFor(() => container.querySelector("[data-testid='preview-outside-badge']") !== null, "outside preview");
+      expect(calls.absStat).toEqual(["/tmp/outside/a.txt"]);
+      expect(calls.absList).toEqual(["/tmp/outside"]);
+      expect(container.querySelector("[data-testid='files-outside-badge']")).not.toBeNull();
+      expect(container.querySelector("[data-testid='files-outside-row-note.txt']")).not.toBeNull();
+      expect(container.querySelector("[data-testid='files-outside-download']")).not.toBeNull();
+      expect(container.querySelector("[data-testid='files-edit-button']")).toBeNull();
+      expect(container.querySelector("[data-testid='files-toolbar-new-file']")).toBeNull();
+      expect(q(container, "[data-testid='preview-path']").textContent).toContain("/tmp/outside/a.txt");
+      await act(async () => {
+        q(container, "[data-testid='files-outside-back']").click();
+      });
+      expect(container.querySelector("[data-testid='files-outside-badge']")).toBeNull();
+      expect(container.querySelector("[data-testid='files-toolbar-new-file']")).not.toBeNull();
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+    }
+  });
+
+  test("项目内目标：项目匹配时列父目录并选中；项目不匹配时忽略", async () => {
+    const calls: Calls = { tree: [], file: [], failTree: false, failProjects: false };
+    const { container, root } = await mountPage(calls);
+    try {
+      // 页面生效项目 = 项目表首个（无选中会话）/data/proj-a
+      await act(async () => {
+        useUiStore.getState().requestFileReveal({ kind: "project", project: "/data/proj-b", path: "docs/readme.md" });
+      });
+      expect(calls.tree.some((c) => c.path === "docs")).toBe(false);
+      await act(async () => {
+        useUiStore.getState().requestFileReveal({ kind: "project", project: "/data/proj-a", path: "docs/readme.md" });
+      });
+      await waitFor(() => container.querySelector("[data-testid='preview-path']") !== null, "preview path");
+      expect(calls.tree).toContainEqual({ project: "/data/proj-a", path: "docs" });
+      expect(q(container, "[data-testid='preview-path']").textContent).toContain("docs/readme.md");
+      expect(container.querySelector("[data-testid='files-outside-badge']")).toBeNull();
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
     }
   });
 });

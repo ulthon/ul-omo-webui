@@ -402,7 +402,7 @@ describe("任务 7：FilePreview 位图真内联（enableImageInline）", () => 
     const img = document.querySelector('[data-testid="preview-image"]') as HTMLImageElement | null;
     expect(img).not.toBeNull();
     expect(img.getAttribute("src")).toBe(
-      `/api/fs/download?project=${encodeURIComponent("/data/proj-a")}&path=${encodeURIComponent("pic.png")}`,
+      `/api/fs/download?project=${encodeURIComponent("/data/proj-a")}&path=${encodeURIComponent("pic.png")}&inline=1`,
     );
     await act(async () => {
       root.unmount();

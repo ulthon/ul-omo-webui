@@ -32,6 +32,7 @@ import { editBlockReasonKey, isEditableFile } from "@/components/files/edit-elig
 import { DeleteConfirmDialog, FsConflictDialog, FsMoveDialog } from "@/components/files/fs-dialogs";
 import { InlineRenameInput } from "@/components/files/inline-rename";
 import { extractDropFiles, useDragDropUpload } from "@/components/files/drop-upload";
+import { OutsideBreadcrumb, OutsideDownloadAction, OutsideList, OutsideToolbar, useOutsideFiles } from "@/components/files/outside-files";
 import {
   FILES_LEFT_DEFAULT,
   FILES_LEFT_MAX,
@@ -343,6 +344,11 @@ export function FilesPage() {
   };
 
   const [selected, setSelected] = useState<string | null>(null);
+  // 项目外模式（2026-12-01 聊天路径预览）：absolute 目标 → 中列表与预览切到 /api/fs/abs/*，
+  // 树与项目内 dir/selected 不动；点树 / 返回项目 / 项目内定位即退出
+  const outside = useOutsideFiles();
+  const inOutside = outside.outside !== null;
+  const outsideSelected = outside.outside?.selected ?? null;
   // 打开令牌（files-ux-revamp 任务 5）：每次文件打开动作自增（含重按同一文件），
   // 与 selected 组成复合键 `${selected}#${openSeq}` 供窄栈判定“新一次推入”；
   // selected 变回 null 的路径（changeProject/confirmDelete）内联归零
@@ -695,7 +701,7 @@ export function FilesPage() {
   // 桌面拖放（任务 10 / IS-7）：窄档（触屏语义）不启用；覆盖层文案指向当前目录。
   // 目录行 drop 会 stopPropagation，容器收尾不再执行，由 onTreeRowDrop 内自行 hideOverlay
   const drop = useDragDropUpload({
-    enabled: !isMobile && project !== null,
+    enabled: !isMobile && project !== null && !inOutside,
     onDropFiles: (files, dirOverride) => beginUpload(dirOverride ?? dir, files),
     onDirUnsupported: () => showToast(t("files.drop.dirUnsupported"), "info"),
   });
@@ -866,11 +872,13 @@ export function FilesPage() {
 
   const onTreeDirectoryOpen = (path: string) => {
     if (editingPath && !guardDirty()) return;
+    outside.exit();
     setEditingPath(null);
     setDir(path);
   };
   const onSelectTreePath = (path: string | null) => {
     if (path !== null && editingPath && !guardDirty()) return;
+    outside.exit();
     setEditingPath(null);
     setSelected(path);
     if (path !== null) setOpenSeq((n) => n + 1);
@@ -892,6 +900,31 @@ export function FilesPage() {
     setOpenSeq((n) => n + 1);
     void treeController.reveal(path);
   };
+
+  // 聊天路径定位（2026-12-01）：ui store fileReveal 自增（链接点击 / 预览层「在面板中打开」）。
+  // 绝对目标 → 项目外模式；项目内目标仅在目标项目等于本页生效项目时处理，走快速打开同一路径
+  const fileRevealSeq = useUiStore((s) => s.fileReveal?.seq ?? 0);
+  useEffect(() => {
+    if (fileRevealSeq === 0) return;
+    const req = useUiStore.getState().fileReveal;
+    if (req === null || req.seq !== fileRevealSeq) return;
+    if (req.target.kind === "absolute") {
+      outside.reveal(req);
+      return;
+    }
+    outside.exit();
+    if (req.target.project !== project) return;
+    if (editingPath && !guardDirty()) return;
+    if (req.target.path === "") {
+      setEditingPath(null);
+      skipDirRevealRef.current = true;
+      setDir("");
+      setSelected(null);
+      setOpenSeq(0);
+      return;
+    }
+    onQuickOpenPath(req.target.path);
+  }, [fileRevealSeq]);
 
   const onListRowClick = (entry: FsTreeEntry) => {
     const path = joinRel(dir, entry.name);
@@ -1139,7 +1172,21 @@ export function FilesPage() {
 
   const previewPane = (
     <div data-testid="files-preview-pane" className="flex min-h-0 flex-col overflow-y-auto">
-      {selected && project ? (
+      {inOutside ? (
+        outsideSelected !== null ? (
+          <FilePreview
+            key={outsideSelected}
+            path={outsideSelected}
+            absolutePath={outsideSelected}
+            renderActions={() => <OutsideDownloadAction path={outsideSelected ?? ""} />}
+            enableImageInline
+          />
+        ) : (
+          <div className="flex flex-1 items-center justify-center p-4 text-sm text-muted-foreground">
+            {t("files.preview.empty")}
+          </div>
+        )
+      ) : selected && project ? (
         editingPath === selected ? (
           <FileEditor key={selected} project={project} path={selected} dirtyRef={editDirtyRef} onBack={leaveEdit} onSave={saveEditingFile} />
         ) : (
@@ -1154,8 +1201,10 @@ export function FilesPage() {
   );
 
   // 当前路径面包屑：根（项目名）+ 逐段可点回跳（窄档经窄栈 breadcrumb 槽位渲染，
-  // 仅 list/preview 两层可见；编辑层不带面包屑）
-  const breadcrumbNav = (
+  // 仅 list/preview 两层可见；编辑层不带面包屑）；项目外模式换绝对路径面包屑
+  const breadcrumbNav = inOutside ? (
+    <OutsideBreadcrumb dir={outside.outside?.dir ?? "/"} onNavigate={outside.navigate} testId="files-outside" />
+  ) : (
     <nav aria-label={t("files.list.heading")} data-testid="files-breadcrumb" className="flex h-9 shrink-0 items-center gap-0.5 overflow-x-auto border-b px-3 text-xs text-muted-foreground">
       <button
         type="button"
@@ -1179,6 +1228,28 @@ export function FilesPage() {
       ))}
     </nav>
   );
+
+  // 项目外模式：列表换只读绝对路径列表、工具栏换返回项目；树照旧渲染当前项目
+  const activeListPane = inOutside ? (
+    <OutsideList
+      dir={outside.outside?.dir ?? "/"}
+      entries={outside.entries}
+      listError={outside.listError}
+      loading={outside.loading}
+      onOpenEntry={outside.openEntry}
+      testId="files-outside"
+    />
+  ) : (
+    listPane
+  );
+  const activeToolbar = inOutside ? <OutsideToolbar onExit={outside.exit} onRefresh={outside.refresh} testId="files-outside" /> : toolbar;
+  const stackSelectionKey = inOutside
+    ? outsideSelected === null
+      ? null
+      : `${outsideSelected}#${fileRevealSeq}`
+    : selected === null
+      ? null
+      : `${selected}#${openSeq}`;
 
   return (
     <div data-testid="files-page" className="fixed inset-0 z-50 flex flex-col bg-background" {...drop.dragHandlers}>
@@ -1215,11 +1286,11 @@ export function FilesPage() {
           key={project}
           testId="files-narrow-stack"
           breadcrumb={breadcrumbNav}
-          toolbar={toolbar}
-          list={listPane}
+          toolbar={activeToolbar}
+          list={activeListPane}
           preview={previewPane}
           editing={editingPath !== null && selected !== null}
-          selectionKey={selected === null ? null : `${selected}#${openSeq}`}
+          selectionKey={stackSelectionKey}
           onBackGuard={guardDirty}
         />
       ) : (
@@ -1230,7 +1301,7 @@ export function FilesPage() {
             style={{ gridTemplateColumns: `${leftWidth}px 1fr ${rightWidth}px` }}
           >
             <div className="min-h-0 border-r p-2">{treePane}</div>
-            <div className="min-h-0 overflow-y-auto p-3">{toolbar}{listPane}</div>
+            <div className="min-h-0 overflow-y-auto p-3">{activeToolbar}{activeListPane}</div>
             <div className="min-h-0 border-l p-3">{previewPane}</div>
           {/* 两根拖宽手柄：骑跨栏缘边框（w-1.5 命中区，绝对定位），仅桌面渲染 */}
           <div

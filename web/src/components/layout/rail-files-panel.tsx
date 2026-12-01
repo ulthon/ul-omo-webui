@@ -40,6 +40,7 @@ import { editBlockReasonKey, isEditableFile } from "@/components/files/edit-elig
 import { DeleteConfirmDialog, FsConflictDialog, FsMoveDialog } from "@/components/files/fs-dialogs";
 import { InlineRenameInput } from "@/components/files/inline-rename";
 import { extractDropFiles, useDragDropUpload } from "@/components/files/drop-upload";
+import { OutsideBreadcrumb, OutsideDownloadAction, OutsideList, OutsideToolbar, useOutsideFiles } from "@/components/files/outside-files";
 import {
   RAIL_FILES_LIST_DEFAULT,
   RAIL_FILES_LIST_MAX,
@@ -190,6 +191,11 @@ export function RailFilesPanel() {
 
   const [dir, setDir] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
+  // 项目外模式（2026-12-01 聊天路径预览）：absolute 目标 → 中列表与预览切到 /api/fs/abs/*，
+  // 树与项目内 dir/selected 不动；点树 / 返回项目 / 项目内定位即退出
+  const outside = useOutsideFiles();
+  const inOutside = outside.outside !== null;
+  const outsideSelected = outside.outside?.selected ?? null;
   // 打开令牌（files-ux-revamp 任务 5）：每次文件打开动作自增（含重按同一文件），
   // 与 selected 组成复合键 `${selected}#${openSeq}` 供窄栈判定“新一次推入”；
   // selected 变回 null 的路径（X2 效果/confirmDelete）内联归零
@@ -549,13 +555,41 @@ export function RailFilesPanel() {
     void treeController.reveal(path);
   };
 
+  // 聊天路径定位（2026-12-01）：ui store fileReveal 自增（链接点击 / 预览层「在面板中打开」）。
+  // 绝对目标 → 项目外模式；项目内目标 → 退出项目外模式后走快速打开同一路径（树定位 + 列表同步 +
+  // 选中）；目标项目不是本面板生效项目时不处理（全屏页各自消费）。path 为空串 = 项目根。
+  const fileRevealSeq = useUiStore((s) => s.fileReveal?.seq ?? 0);
+  useEffect(() => {
+    if (fileRevealSeq === 0) return;
+    const req = useUiStore.getState().fileReveal;
+    if (req === null || req.seq !== fileRevealSeq) return;
+    if (req.target.kind === "absolute") {
+      outside.reveal(req);
+      return;
+    }
+    outside.exit();
+    if (req.target.project !== project) return;
+    if (editingPath && !guardDirty()) return;
+    if (req.target.path === "") {
+      setEditingPath(null);
+      skipDirRevealRef.current = true;
+      setDir("");
+      setSelected(null);
+      setOpenSeq(0);
+      return;
+    }
+    onQuickOpenPath(req.target.path);
+  }, [fileRevealSeq]);
+
   const onTreeDirectoryOpen = (path: string) => {
     if (editingPath && !guardDirty()) return;
+    outside.exit();
     setEditingPath(null);
     setDir(path);
   };
   const onSelectTreePath = (path: string | null) => {
     if (path !== null && editingPath && !guardDirty()) return;
+    outside.exit();
     setEditingPath(null);
     setSelected(path);
     if (path !== null) setOpenSeq((n) => n + 1);
@@ -581,7 +615,7 @@ export function RailFilesPanel() {
   // 桌面拖放（files-ux-revamp 任务 10 / IS-7）：stacked 窄档（触屏语义）不启用；
   // 目录行 drop 会 stopPropagation，容器收尾不再执行，由 onTreeRowDrop 内自行 hideOverlay
   const drop = useDragDropUpload({
-    enabled: layout !== "stacked" && project !== null,
+    enabled: layout !== "stacked" && project !== null && !inOutside,
     onDropFiles: (files, dirOverride) => beginUpload(dirOverride ?? dir, files),
     onDirUnsupported: () => showToast(t("files.drop.dirUnsupported"), "info"),
   });
@@ -959,7 +993,34 @@ export function RailFilesPanel() {
       })}
     </>
   );
-  const previewContent = selected ? (
+  // 项目外模式：列表换只读绝对路径列表；树照旧渲染当前项目
+  const listPane = inOutside ? (
+    <OutsideList
+      dir={outside.outside?.dir ?? "/"}
+      entries={outside.entries}
+      listError={outside.listError}
+      loading={outside.loading}
+      onOpenEntry={outside.openEntry}
+      testId="rail-files-outside"
+    />
+  ) : (
+    listContent
+  );
+  const previewContent = inOutside ? (
+    outsideSelected !== null ? (
+      <FilePreview
+        key={outsideSelected}
+        path={outsideSelected}
+        absolutePath={outsideSelected}
+        renderActions={() => <OutsideDownloadAction path={outsideSelected ?? ""} />}
+        enableImageInline
+      />
+    ) : (
+      <div className="flex flex-1 items-center justify-center p-2 text-sm text-muted-foreground">
+        {t("files.preview.empty")}
+      </div>
+    )
+  ) : selected ? (
     editingPath === selected ? (
       <FileEditor key={selected} project={project} path={selected} dirtyRef={editDirtyRef} onBack={leaveEdit} onSave={saveEditingFile} />
     ) : (
@@ -972,8 +1033,10 @@ export function RailFilesPanel() {
   );
 
   // 当前路径面包屑：根（项目名）+ 逐段可点回跳。窄档经窄栈 breadcrumb 槽位渲染
-  // （list/preview 两层可见），宽档在面板顶部共享位置渲染
-  const breadcrumbNav = (
+  // （list/preview 两层可见），宽档在面板顶部共享位置渲染；项目外模式换绝对路径面包屑
+  const breadcrumbNav = inOutside ? (
+    <OutsideBreadcrumb dir={outside.outside?.dir ?? "/"} onNavigate={outside.navigate} testId="rail-files-outside" />
+  ) : (
     <nav
       aria-label={t("files.list.heading")}
       data-testid="rail-files-breadcrumb"
@@ -1002,15 +1065,24 @@ export function RailFilesPanel() {
     </nav>
   );
 
-  // 窄档列表槽位：上传队列 + 列表行（滚动由窄栈 list 槽位承担）
+  // 窄档列表槽位：上传队列 + 列表行（滚动由窄栈 list 槽位承担）；项目外模式无上传队列
   const stackedListPane = (
     <>
-      {uploadPanel}
+      {inOutside ? null : uploadPanel}
       <div data-testid="rail-files-list-pane" className="flex flex-col px-2 py-1">
-        {listContent}
+        {listPane}
       </div>
     </>
   );
+  const activeToolbar = inOutside ? <OutsideToolbar onExit={outside.exit} onRefresh={outside.refresh} testId="rail-files-outside" /> : toolbar;
+  // 窄栈选中键：项目外模式用绝对路径，保证同一文件连点两次也重新推入
+  const stackSelectionKey = inOutside
+    ? outsideSelected === null
+      ? null
+      : `${outsideSelected}#${fileRevealSeq}`
+    : selected === null
+      ? null
+      : `${selected}#${openSeq}`;
 
   const emptyState = (
     <div className="flex flex-1 items-center justify-center p-4 text-sm text-muted-foreground">
@@ -1021,18 +1093,18 @@ export function RailFilesPanel() {
   return (
     <div ref={rootRef} data-testid="rail-files-panel" data-layout={layout} className="flex h-full min-h-0 flex-col" {...drop.dragHandlers}>
       {layout === "stacked" ? (
-        project ? (
+        project || inOutside ? (
           // 窄档单列推入式（files-ux-revamp 任务 5）：list -> preview -> edit 三层由
           // 窄栈派生渲染，树不在窄档渲染；openSeq 每次打开自增驱动“重按同一文件
           // 再次推入”
           <NarrowStack
             testId="rail-files-narrow-stack"
             breadcrumb={breadcrumbNav}
-            toolbar={toolbar}
+            toolbar={activeToolbar}
             list={stackedListPane}
             preview={previewContent}
             editing={editingPath !== null && selected !== null}
-            selectionKey={selected === null ? null : `${selected}#${openSeq}`}
+            selectionKey={stackSelectionKey}
             onBackGuard={guardDirty}
           />
         ) : (
@@ -1040,10 +1112,10 @@ export function RailFilesPanel() {
         )
       ) : (
         <>
-          {toolbar}
+          {activeToolbar}
           {breadcrumbNav}
-          {uploadPanel}
-          {project ? (
+          {inOutside ? null : uploadPanel}
+          {project || inOutside ? (
           /* 宽档（>600）：树列宽可拖拽记忆（rail-files-resize，默认 14rem）+ 右侧内容区；
              split（601-899）内容区上下分（仅树手柄），columns（≥900）列表列宽可拖拽
              记忆（默认 20rem），预览列恒为剩余宽自适应 */
@@ -1078,7 +1150,7 @@ export function RailFilesPanel() {
                   layout === "columns" ? "shrink-0 border-r" : "flex-1"
                 }`}
               >
-                {listContent}
+                {listPane}
               </div>
               {layout === "columns"
                 ? resizeHandle(

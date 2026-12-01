@@ -1,0 +1,34 @@
+// filePath 域词条（zh-CN）：聊天路径链接、快速预览层、面板项目外模式（2026-12-01 聊天路径预览）。
+export const filePath = {
+  // 聊天里的路径链接与常显图标
+  link: {
+    open: "在文件面板中打开",
+    preview: "预览",
+    quickView: "快速查看",
+    noProject: "没有活跃项目，无法定位相对路径",
+  },
+  // 快速预览层（全屏模态）
+  preview: {
+    title: "快速预览",
+    outsideProject: "项目外",
+    download: "下载",
+    openInPanel: "在面板中打开",
+    copyPath: "复制路径",
+    pathCopied: "路径已复制",
+    copyFailed: "复制失败",
+    close: "关闭",
+    loadFailed: "文件加载失败",
+    notFound: "路径不存在或不可访问：{path}",
+    isDirectory: "这是一个目录，已在文件面板中打开",
+    binary: "二进制文件，浏览器无法预览",
+    truncated: "文件较大（完整 {size}），仅显示前 2 MB",
+    browserCannotPlay: "浏览器不支持播放此格式，可下载后用本地播放器打开",
+  },
+  // 面板项目外模式（侧面板 / 全屏页共用）
+  panel: {
+    outsideProject: "项目外",
+    readOnlyHint: "项目外文件只读：可预览和下载，不可编辑",
+    backToProject: "返回项目",
+    listLoadFailed: "目录加载失败",
+  },
+} as const;

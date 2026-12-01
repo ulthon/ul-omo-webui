@@ -3,13 +3,15 @@
 // 服务端契约（todo 9）：fs/file 对二进制（NUL 探测）返回 binary=true 且 content=null——
 // 位图（png/jpg 等真二进制图片）拿不到字节，前端识别类型后展示占位说明（降级记录）；
 // 文本型图片（svg）content 可用，转 data URL 真内联。
+// 2026-12-01 聊天路径预览：新增 absolutePath 模式（项目外文件，走 /api/fs/abs/*，无 git 徽标，
+// 只读）；enableImageInline 扩展为“媒体内联”：位图 + 音频/视频原生播放器 + PDF iframe。
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Ban, FileText, FileWarning, ImageIcon, LoaderCircle } from "lucide-react";
-import { api, type FsFileResponse } from "@/lib/api";
+import { api, type FsAbsFileResponse, type FsFileResponse } from "@/lib/api";
 import { useUiStore } from "@/stores/ui";
 // tSnap：异步续体（promise 回调）取词用快照态；渲染期文本走 useT 响应式
 import { t as tSnap, useT } from "@/i18n/i18n";
-import { baseName, formatBytes, imageMimeOf } from "./file-tree-logic";
+import { baseName, formatBytes, imageMimeOf, mediaKindOf } from "./file-tree-logic";
 import { highlight } from "@/lib/highlight-client";
 import {
   fetchGitStatusMap,
@@ -26,7 +28,7 @@ const PREVIEW_HIGHLIGHT_MAX_CHARS = 10_000;
 type PreviewState =
   | { kind: "loading" }
   | { kind: "error"; message: string }
-  | { kind: "file"; data: FsFileResponse };
+  | { kind: "file"; data: FsFileResponse | FsAbsFileResponse };
 
 export function FilePreview({
   project,
@@ -34,16 +36,19 @@ export function FilePreview({
   onInsert,
   renderActions,
   enableImageInline,
+  absolutePath,
 }: {
-  project: string;
+  project?: string;
   path: string;
   /** 传入时渲染「插入引用」按钮（@ 选择器场景）；独立预览可不传 */
   onInsert?: (path: string) => void;
   /** 文件就绪后渲染额外面板动作（文件管理页「编辑」钮，任务 8）；缺省不渲染零波及 */
   renderActions?: (data: FsFileResponse) => ReactNode;
-  /** 位图真内联（任务 7）：启用后 binary 位图（png/jpg/gif/webp）改走 fsDownloadUrl
-   * 真图渲染（不再占位）；缺省关闭——composer @引用场景默认行为零波及 */
+  /** 媒体内联（任务 7 位图；2026-12-01 扩展音频/视频/PDF）：启用后二进制媒体改走字节流端点
+   *  真渲染（不再占位）；缺省关闭——composer @引用场景默认行为零波及 */
   enableImageInline?: boolean;
+  /** 项目外绝对路径模式（2026-12-01）：数据源切 /api/fs/abs/*，不取 git 徽标；project/path 仍用于显示与语言推断 */
+  absolutePath?: string;
 }) {
   const pushGlobalError = useUiStore((s) => s.pushGlobalError);
   // 初始即 loading；调用方以 key={path} 重挂载派生重置，effect 只发请求不同步 setState
@@ -57,8 +62,8 @@ export function FilePreview({
 
   useEffect(() => {
     let cancelled = false;
-    api
-      .fsFile(project, path)
+    const load = absolutePath !== undefined ? api.fsAbsFile(absolutePath) : api.fsFile(project ?? "", path);
+    load
       .then((data) => {
         if (!cancelled) setState({ kind: "file", data });
       })
@@ -71,10 +76,15 @@ export function FilePreview({
     return () => {
       cancelled = true;
     };
-  }, [project, path, pushGlobalError]);
+  }, [project, path, absolutePath, pushGlobalError]);
 
-  // git 状态：项目级缓存，mount 取一次；失败也缓存（fetchGitStatusMap 内部降级空表）
+  // 字节流地址（inline=1：可内联类型回 inline，Range 206 供播放器拖进度）
+  const mediaUrl = (inline: boolean): string =>
+    absolutePath !== undefined ? api.fsAbsRawUrl(absolutePath, { inline }) : api.fsDownloadUrl(project ?? "", path, { inline });
+
+  // git 状态：项目级缓存，mount 取一次；失败也缓存（fetchGitStatusMap 内部降级空表）。项目外模式不取。
   useEffect(() => {
+    if (absolutePath !== undefined || project === undefined) return;
     let cancelled = false;
     fetchGitStatusMap(project).then((entry) => {
       if (!cancelled) setGitStatus(entry);
@@ -82,7 +92,7 @@ export function FilePreview({
     return () => {
       cancelled = true;
     };
-  }, [project]);
+  }, [project, absolutePath]);
 
   // Shiki 高亮：仅非截断、非空、可识别语言的文本分支进 worker；渲染不等待（纯文本先出）
   useEffect(() => {
@@ -139,6 +149,15 @@ export function FilePreview({
               {state.data.truncated ? t("fileTree.preview.truncatedSuffix") : ""}
             </span>
           )}
+          {absolutePath !== undefined && (
+            <span
+              data-testid="preview-outside-badge"
+              className="shrink-0 rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-400"
+              title={t("filePath.panel.readOnlyHint")}
+            >
+              {t("filePath.panel.outsideProject")}
+            </span>
+          )}
         </div>
         {onInsert && state.kind === "file" && (
           <button
@@ -150,7 +169,7 @@ export function FilePreview({
             {t("fileTree.preview.insertRef")}
           </button>
         )}
-        {renderActions && state.kind === "file" && renderActions(state.data)}
+        {renderActions && state.kind === "file" && renderActions(state.data as FsFileResponse)}
       </div>
 
       {state.kind === "loading" && (
@@ -172,15 +191,43 @@ export function FilePreview({
           const { data } = state;
           if (data.binary) {
             // 位图：契约 binary → content=null 拿不到字节；enableImageInline 启用时
-            // 走下载端点真内联（任务 7，下载端点二进制安全），否则类型识别占位（只读降级）
+            // 走字节流端点真内联（任务 7），否则类型识别占位（只读降级）
+            const media = mediaKindOf(path);
+            if (enableImageInline && media !== null && media !== "image") {
+              const src = mediaUrl(true);
+              if (media === "audio") {
+                return (
+                  <div className="flex flex-col items-center gap-2 p-4" data-testid="preview-audio-wrap">
+                    <audio controls src={src} data-testid="preview-audio" className="w-full max-w-xl" />
+                    <p className="text-xs text-muted-foreground">{baseName(path)} · {formatBytes(data.size)}</p>
+                  </div>
+                );
+              }
+              if (media === "video") {
+                return (
+                  <div className="flex flex-col items-center gap-2 p-3" data-testid="preview-video-wrap">
+                    <video controls src={src} data-testid="preview-video" className="max-h-72 w-full rounded-lg border" />
+                    <p className="text-xs text-muted-foreground">{baseName(path)} · {formatBytes(data.size)}</p>
+                  </div>
+                );
+              }
+              return (
+                <iframe
+                  src={src}
+                  title={baseName(path)}
+                  data-testid="preview-pdf"
+                  className="h-80 w-full rounded-lg border-0 bg-white"
+                />
+              );
+            }
             if (enableImageInline && mime && mime !== "image/svg+xml") {
               return (
                 <div className="flex justify-center p-3">
                   <img
                     data-testid="preview-image"
-                    src={api.fsDownloadUrl(project, path)}
+                    src={mediaUrl(true)}
                     alt={baseName(path)}
-                    onClick={() => setLightboxSrc(api.fsDownloadUrl(project, path))}
+                    onClick={() => setLightboxSrc(mediaUrl(true))}
                     className="max-h-64 max-w-full cursor-zoom-in rounded-lg border"
                   />
                 </div>
