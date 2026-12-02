@@ -74,9 +74,11 @@ export const chat = {
     compacted: "Compacted",
     compactedBlocked: "This branch was compacted and cannot be switched to",
     currentLeaf: "Current branch",
-    branchCount: "{n} branches",
+    // 2026-12-01: leaf row marker
+    leafHere: "You are here",
     switchBusy: "Branch switch in progress, please wait",
     switchBlocked: "A turn is running; branch switching is temporarily unavailable",
+    branchCount: "{n} branches",
   },
   // message-bubble.tsx CLI restore digest muted line (2026-11-02)
   restoreDigest: {

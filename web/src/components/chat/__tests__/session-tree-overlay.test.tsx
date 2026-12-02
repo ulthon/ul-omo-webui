@@ -141,12 +141,17 @@ describe("SessionTreeOverlay（todo 7）", () => {
     expect(a1.textContent).toContain("2026");
   });
 
-  test("(2) 当前路径高亮：路径节点带高亮类 + 「当前分支」标注", async () => {
+  test("(2) 当前路径高亮：路径节点带高亮类 + 「当前分支」标注；当前叶行实线边框 + 「当前位置」（2026-12-01）", async () => {
     mount({ sessionId: SID, fetchTree: async () => fixture(), onClose: () => {} });
     await flush();
+    const u1 = q('[data-node-id="u1"] button');
+    expect(u1.className).toContain("bg-muted/60");
+    expect(u1.textContent).toContain(tSnap("chat.tree.currentLeaf"));
+    expect(u1.textContent).not.toContain(tSnap("chat.tree.leafHere"));
     const u2 = q('[data-node-id="u2"] button');
-    expect(u2.className).toContain("bg-muted/60");
-    expect(u2.textContent).toContain(tSnap("chat.tree.currentLeaf"));
+    expect(u2.className).toContain("border-primary bg-muted");
+    expect(u2.textContent).toContain(tSnap("chat.tree.leafHere"));
+    expect(u2.textContent).not.toContain(tSnap("chat.tree.currentLeaf"));
   });
 
   test("(3) 离径分支半透明：opacity-50 且无高亮类、仍可点击", async () => {
@@ -238,6 +243,7 @@ describe("SessionTreeOverlay（todo 7）", () => {
       "chat.tree.compacted",
       "chat.tree.compactedBlocked",
       "chat.tree.currentLeaf",
+      "chat.tree.leafHere",
       "chat.tree.branchCount",
       "chat.tree.empty",
       "chat.tree.loadFailed",
@@ -304,8 +310,8 @@ describe("SessionTreeOverlay（todo 7）", () => {
       root.render(createElement(Harness, { sessionId: SID, fetchTree: async () => editPos, onClose, onSwitchLeaf }));
     });
     await flush();
-    // 当前分支标记落在嫁接位（零消息路径），点可达叶 asst1 → 切换出网路径在场
-    expect(q('[data-node-id="graft"] button').textContent).toContain(tSnap("chat.tree.currentLeaf"));
+    // 当前叶标记落在嫁接位（零消息路径），点可达叶 asst1 → 切换出网路径在场
+    expect(q('[data-node-id="graft"] button').textContent).toContain(tSnap("chat.tree.leafHere"));
     clickNode("asst1");
     expect(onSwitchLeaf).toHaveBeenCalledTimes(1);
     expect(onSwitchLeaf).toHaveBeenCalledWith("asst1");
@@ -384,12 +390,57 @@ describe("SessionTreeOverlay（todo 7）", () => {
     expect(pads[0]).toBe(8);
     expect(new Set(pads).size).toBe(1); // 全员同级：单链零缩进
     // 防挤压：路径徽标整项 nowrap + shrink-0（宽度不足时整项换行，永不拆字竖排）
-    const leaf = q('[data-node-id="m4"] button');
-    const badge = Array.from(leaf.querySelectorAll("span")).find(
-      (s) => s.textContent === tSnap("chat.tree.currentLeaf"),
+    // ——「当前分支」（非叶路径行）与「当前位置」（叶行，2026-12-01）两枚同口径
+    const badgeOf = (id, text) =>
+      Array.from(q(`[data-node-id="${id}"] button`).querySelectorAll("span")).find(
+        (s) => s.textContent === text,
+      );
+    for (const [id, key] of [
+      ["m1", "chat.tree.currentLeaf"],
+      ["m4", "chat.tree.leafHere"],
+    ]) {
+      const badge = badgeOf(id, tSnap(key));
+      expect(badge).toBeDefined();
+      expect(badge.className).toContain("whitespace-nowrap");
+      expect(badge.className).toContain("shrink-0");
+      expect(badge.parentElement.className).toContain("flex-wrap"); // meta 行整项换行容器
+    }
+  });
+
+  // ── 2026-12-01 长会话三件 ──
+
+  test("(14) 分叉点排序：含当前叶的兄弟排前（CLI 同款），离径分支紧随；缩进口径不变", async () => {
+    // 输入序故意把离径兄弟放在前：a1 子序 [u2x, u2]，当前叶 u2 → 渲染序 u2 在前
+    const ordered = {
+      sessionId: SID,
+      source: "disk",
+      nodes: [
+        node("u1", null, { childCount: 1 }),
+        node("a1", "u1", { role: "assistant", childCount: 2 }),
+        node("u2x", "a1"),
+        node("u2", "a1"),
+      ],
+      activeLeafId: "u2",
+    };
+    mount({ sessionId: SID, fetchTree: async () => ordered, onClose: () => {} });
+    await flush();
+    const order = Array.from(document.querySelectorAll('[data-testid="session-tree-node"]')).map(
+      (li) => li.getAttribute("data-node-id"),
     );
-    expect(badge.className).toContain("whitespace-nowrap");
-    expect(badge.className).toContain("shrink-0");
-    expect(badge.parentElement.className).toContain("flex-wrap"); // meta 行整项换行容器
+    expect(order).toEqual(["u1", "a1", "u2", "u2x"]);
+    // 缩进仍按深度（分叉子代同级）：u2/u2x 同缩进且深于 a1
+    const pad = (id) => parseInt(q(`[data-node-id="${id}"] button`).style.paddingLeft);
+    expect(pad("u2")).toBe(pad("u2x"));
+    expect(pad("u2")).toBeGreaterThan(pad("a1"));
+  });
+
+  test("(15) 小树直铺（不足虚拟门槛）：全部扁平行都在 DOM 里，按数据序逐行", async () => {
+    mount({ sessionId: SID, fetchTree: async () => fixture(), onClose: () => {} });
+    await flush();
+    const lis = document.querySelectorAll('[data-testid="session-tree-node"]');
+    expect(lis.length).toBe(5);
+    // 直铺 li 不带虚拟定位（无 absolute/translate），按钮仍在 li 内且撑满
+    expect(lis[0].className).not.toContain("absolute");
+    expect(lis[0].querySelector("button").className).toContain("w-full");
   });
 });

@@ -74,9 +74,11 @@ export const chat = {
     compacted: "已压缩",
     compactedBlocked: "该分支已被压缩，无法切换",
     currentLeaf: "当前分支",
-    branchCount: "{n} 个分支",
+    // 2026-12-01：当前叶行单独标注
+    leafHere: "当前位置",
     switchBusy: "分支切换进行中，请稍候",
     switchBlocked: "回合进行中，暂时无法切换分支",
+    branchCount: "{n} 个分支",
   },
   // message-bubble.tsx CLI 恢复摘要静音行（2026-11-02）
   restoreDigest: {
