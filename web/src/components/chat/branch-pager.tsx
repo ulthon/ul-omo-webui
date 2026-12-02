@@ -10,7 +10,10 @@ import type { SiblingPosition } from "./branch-path-data";
 /** 分支切换器。position 缺席或兄弟数 <2 时不渲染（单条消息无分支可切）。
  *  disabled 口径由调用方传入（chat-view 与 Composer queueAvailable 同一表达式，
  *  流式/运行/等待中禁用，导航中禁用由 todo 6 并入同一变量）；箭头到头（无前/后
- *  兄弟 id）也置灰。触控目标 44px（h-11 w-11，仓库移动档纪律）。 */
+ *  兄弟 id）也置灰。触控目标 44px（h-11 w-11，仓库移动档纪律）。
+ *  2026-12-01：锁定态改「置灰仍可点」——真禁用只留到头箭头；锁定时点击照样走
+ *  onSwitchSibling 进 store 前置门，由它按真实原因出轻提示（流式/回合在途/上次
+ *  切换未落地），不再是无声死箭头（用户反馈「切换像不能用」）。 */
 export function BranchPager({
   position,
   disabled,
@@ -23,6 +26,9 @@ export function BranchPager({
   const t = useT();
   if (!position || position.count < 2) return null;
   const { index, count, prevId, nextId } = position;
+  const lockedProps = disabled === true ? { "aria-disabled": true } : {};
+  const arrowClass =
+    "flex h-11 w-11 items-center justify-center rounded-md transition-colors hover:bg-muted disabled:pointer-events-none disabled:opacity-40 aria-disabled:opacity-40";
   return (
     <div
       data-testid="branch-pager"
@@ -35,11 +41,12 @@ export function BranchPager({
         data-testid="branch-pager-prev"
         aria-label={t("chat.branch.prevSibling")}
         title={t("chat.branch.prevSibling")}
-        disabled={disabled === true || prevId === null}
+        disabled={prevId === null}
+        {...lockedProps}
         onClick={() => {
-          if (prevId !== null && disabled !== true) onSwitchSibling?.(prevId);
+          if (prevId !== null) onSwitchSibling?.(prevId);
         }}
-        className="flex h-11 w-11 items-center justify-center rounded-md transition-colors hover:bg-muted disabled:pointer-events-none disabled:opacity-40"
+        className={arrowClass}
       >
         <ChevronLeft className="size-4" aria-hidden />
       </button>
@@ -51,11 +58,12 @@ export function BranchPager({
         data-testid="branch-pager-next"
         aria-label={t("chat.branch.nextSibling")}
         title={t("chat.branch.nextSibling")}
-        disabled={disabled === true || nextId === null}
+        disabled={nextId === null}
+        {...lockedProps}
         onClick={() => {
-          if (nextId !== null && disabled !== true) onSwitchSibling?.(nextId);
+          if (nextId !== null) onSwitchSibling?.(nextId);
         }}
-        className="flex h-11 w-11 items-center justify-center rounded-md transition-colors hover:bg-muted disabled:pointer-events-none disabled:opacity-40"
+        className={arrowClass}
       >
         <ChevronRight className="size-4" aria-hidden />
       </button>

@@ -22,7 +22,7 @@ vi.mock("@/lib/api", () => ({
   },
 }));
 
-const { findForkTargetEntry, messageMenuItems, runBranchFromHere, runEditResend, runRetry, runEditReply, runCopyContinueNewSession } = await import(
+const { findForkTargetEntry, messageMenuItems, runBranchFromHere, runContinueFromHere, runEditResend, runRetry, runEditReply, runCopyContinueNewSession } = await import(
   "@/components/chat/message-actions-data"
 );
 const { MessageActions } = await import("@/components/chat/message-actions");
@@ -82,20 +82,27 @@ describe("messageMenuItems（能力位门控）", () => {
     ]);
   });
 
-  test("(7) assistant 条目按 editResend 分流（todo 9）；(8) treeNavigation=false（IS-8 降级）只剩复制+重试", () => {
+  test("(7) assistant 条目按 editResend 分流（todo 9）；treeNavigation=true 时多一项「从这里继续」（2026-12-01）；(8) treeNavigation=false（IS-8 降级）只剩复制+重试", () => {
     // 能力位 true：主路径「编辑回复」（IS-6）
     expect(messageMenuItems({ role: "assistant", treeNavigation: true, editResend: true })).toEqual([
       "copy",
+      "continueFromHere",
       "editReply",
       "retry",
     ]);
     // 能力位 false（回退）：降级「复制到新会话续跑」，入口不消失功能不砍（F22/D12）
     expect(messageMenuItems({ role: "assistant", treeNavigation: true, editResend: false })).toEqual([
       "copy",
+      "continueFromHere",
       "copyContinue",
       "retry",
     ]);
     expect(messageMenuItems({ role: "user", treeNavigation: false })).toEqual(["copy", "retry"]);
+    expect(messageMenuItems({ role: "assistant", treeNavigation: false, editResend: true })).toEqual([
+      "copy",
+      "editReply",
+      "retry",
+    ]);
   });
 });
 
@@ -173,24 +180,28 @@ function fakeDeps(overrides = {}) {
       retryBranchCreated: "RBC",
       copyContinueCreated: "CCC",
       editRefreshFailed: "ERF",
+      branchFromHereDone: "BFH",
+      continueFromHereDone: "CFH",
     },
   };
   return { deps: d, calls };
 }
 
-describe("runBranchFromHere（从此此处分支：不自动发送）", () => {
-  test("(9) select 成功且无 editorText：仅 switchLeaf（navigate+fetchFull），无 prompt 无 putDraft", async () => {
+describe("runBranchFromHere（从此此处分支：不自动发送、不回填，落地轻提示）", () => {
+  test("(9) select 成功且无 editorText：仅 switchLeaf（navigate+fetchFull）+ 落地 toast，无 prompt 无 putDraft", async () => {
     const { deps, calls } = fakeDeps({ switchLeafResult: { ok: true, leafId: "lf1", editorText: undefined } });
     await runBranchFromHere("s1", "u2", deps);
-    expect(calls).toEqual(["switchLeaf:s1:u2"]);
+    expect(calls).toEqual(["switchLeaf:s1:u2", "toast:BFH"]);
     expect(deps.prompt).not.toHaveBeenCalled();
     expect(deps.putDraft).not.toHaveBeenCalled();
   });
 
-  test("(10) editorText 回传：putDraft 单源回填 + 信号 bump，仍不自动发送", async () => {
+  test("(10) editorText 回传也不回填（2026-12-01：回填是编辑重发的事）：无 putDraft 无 bump，仅落地 toast", async () => {
     const { deps, calls } = fakeDeps({ switchLeafResult: { ok: true, leafId: "lf1", editorText: "回填文本" } });
     await runBranchFromHere("s1", "u2", deps);
-    expect(calls).toEqual(["switchLeaf:s1:u2", "putDraft:s1:回填文本", "bump:s1"]);
+    expect(calls).toEqual(["switchLeaf:s1:u2", "toast:BFH"]);
+    expect(deps.putDraft).not.toHaveBeenCalled();
+    expect(deps.bumpDraftRefill).not.toHaveBeenCalled();
     expect(deps.prompt).not.toHaveBeenCalled();
   });
 
@@ -201,6 +212,27 @@ describe("runBranchFromHere（从此此处分支：不自动发送）", () => {
     const gated = fakeDeps({ switchLeafResult: { ok: false, reason: "blocked" } });
     await runBranchFromHere("s1", "u2", gated.deps);
     expect(gated.calls).toEqual(["switchLeaf:s1:u2"]); // 无错误卡（toast 在真 store 内出）
+  });
+});
+
+describe("runContinueFromHere（从这里继续：assistant 条目，resume 语义，2026-12-01）", () => {
+  test("(11a) switchLeaf 带该条 id + resume 意图（非 select、非子树末条），落地 toast，无 putDraft 无 prompt", async () => {
+    const { deps, calls } = fakeDeps();
+    await runContinueFromHere("s1", "a1", deps);
+    expect(calls).toEqual(["switchLeaf:s1:a1", "toast:CFH"]);
+    expect(deps.switchLeaf.mock.calls[0].slice(0, 2)).toEqual(["s1", "a1"]);
+    expect(deps.switchLeaf.mock.calls[0][3]).toBe("resume");
+    expect(deps.putDraft).not.toHaveBeenCalled();
+    expect(deps.prompt).not.toHaveBeenCalled();
+  });
+
+  test("(11b) 引擎拒绝：pushError 无 toast；前置门拒绝（blocked/busy）零反馈由 store 承担", async () => {
+    const { deps, calls } = fakeDeps({ switchLeafResult: { ok: false, reason: "rejected" } });
+    await runContinueFromHere("s1", "a1", deps);
+    expect(calls).toEqual(["switchLeaf:s1:a1", "pushError:BNF"]);
+    const gated = fakeDeps({ switchLeafResult: { ok: false, reason: "busy" } });
+    await runContinueFromHere("s1", "a1", gated.deps);
+    expect(gated.calls).toEqual(["switchLeaf:s1:a1"]);
   });
 });
 

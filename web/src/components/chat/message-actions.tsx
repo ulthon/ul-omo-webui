@@ -7,6 +7,8 @@
 // （F20）：文本只走 api.putDraft 服务端草稿 + uiStore.draftRefill 信号触发输入框
 // 重拉，putDraft 之后绝无内存 handoff（composerInject 通道不复用）。assistant 编辑
 // 文本经 AssistantEditDialog 采集（CLI 编辑器同构），确认后两段链一次性走完。
+// 2026-12-01：「从此处分支」不再回填原文（与编辑重发区分）；assistant 侧新增「从这里
+// 继续」（resume 该条）；切换锁下的分支类项置灰但可点，点击由 store 前置门按原因出提示。
 import { useMemo, useState } from "react";
 import { Copy, GitBranch, Loader2, MoreVertical, PencilLine, RotateCcw, Split } from "lucide-react";
 import { api } from "@/lib/api";
@@ -31,6 +33,7 @@ import {
   messageMenuItems,
   messageRawText,
   runBranchFromHere,
+  runContinueFromHere,
   runCopyContinueNewSession,
   runEditReply,
   runEditResend,
@@ -79,6 +82,11 @@ export function MessageActions({
     treeNavigation: capabilities.treeNavigation,
     editResend: capabilities.editResend,
   });
+  // 切换锁（2026-12-01 用户反馈「切换像不能用」）：被锁的分支类菜单项置灰但仍可点——
+  // 点击进 store 前置门，按真实原因出轻提示（流式/回合在途/上次切换未落地），
+  // 不做无声的死项；busy（动作在途）与目标缺席仍是真禁用
+  const locked = switchDisabled === true;
+  const lockedProps = locked ? { "aria-disabled": true, className: "opacity-50" } : {};
 
   // 真实依赖装配（chat-view onSwitchSibling 同款注入先例；动作体见 message-actions-data）
   const deps = (): MessageActionDeps => ({
@@ -105,6 +113,8 @@ export function MessageActions({
       retryBranchCreated: t("chat.messageActions.retryBranchCreated"),
       copyContinueCreated: t("chat.messageActions.copyContinueCreated"),
       editRefreshFailed: t("chat.messageActions.editRefreshFailed"),
+      branchFromHereDone: t("chat.messageActions.branchFromHereDone"),
+      continueFromHereDone: t("chat.messageActions.continueFromHereDone"),
     },
   });
 
@@ -130,6 +140,17 @@ export function MessageActions({
     setBusy(true);
     try {
       await runEditResend(sessionId, forkTarget.id, forkTarget.text, deps());
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // 从这里继续（2026-12-01，assistant 条目）：resume 该条 → 叶停在这条回复上，输入框不动
+  const onContinueFromHere = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await runContinueFromHere(sessionId, entryId, deps());
     } finally {
       setBusy(false);
     }
@@ -194,6 +215,7 @@ export function MessageActions({
           <DropdownMenuItem
             data-testid="message-action-branch-from-here"
             disabled={busy || !forkTarget}
+            {...lockedProps}
             onSelect={() => void onBranchFromHere()}
           >
             <GitBranch className="mr-2 size-4" />
@@ -204,10 +226,22 @@ export function MessageActions({
           <DropdownMenuItem
             data-testid="message-action-edit-resend"
             disabled={busy || !forkTarget}
+            {...lockedProps}
             onSelect={() => void onEditResend()}
           >
             <PencilLine className="mr-2 size-4" />
             {t("chat.messageActions.editResend")}
+          </DropdownMenuItem>
+        )}
+        {menuItems.includes("continueFromHere") && (
+          <DropdownMenuItem
+            data-testid="message-action-continue-from-here"
+            disabled={busy}
+            {...lockedProps}
+            onSelect={() => void onContinueFromHere()}
+          >
+            <GitBranch className="mr-2 size-4" />
+            {t("chat.messageActions.continueFromHere")}
           </DropdownMenuItem>
         )}
         {menuItems.includes("editReply") && (
@@ -239,6 +273,9 @@ export function MessageActions({
         <DropdownMenuItem
           data-testid="message-action-retry"
           disabled={busy || !forkTarget}
+          // treeNavigation=true 时重试走 navigate(select)+prompt 原会话链，同受切换锁；
+          // fork 降级路径不导航，不置灰
+          {...(capabilities.treeNavigation ? lockedProps : {})}
           onSelect={() => void onRetry()}
         >
           <RotateCcw className="mr-2 size-4" />

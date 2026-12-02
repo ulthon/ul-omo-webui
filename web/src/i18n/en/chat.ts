@@ -74,10 +74,12 @@ export const chat = {
     compacted: "Compacted",
     compactedBlocked: "This branch was compacted and cannot be switched to",
     currentLeaf: "Current branch",
-    // 2026-12-01: leaf row marker
+    // 2026-12-01: leaf row marker; landed-switch toast; gate rejections split by reason
     leafHere: "You are here",
-    switchBusy: "Branch switch in progress, please wait",
-    switchBlocked: "A turn is running; branch switching is temporarily unavailable",
+    switched: "Switched branch",
+    switchBusy: "Previous switch still in progress, please wait",
+    switchBlocked: "A turn is running; switch branch after it finishes",
+    switchStreaming: "Reply is streaming; switch branch after it finishes",
     branchCount: "{n} branches",
   },
   // message-bubble.tsx CLI restore digest muted line (2026-11-02)
@@ -290,6 +292,11 @@ export const chat = {
     // session-branching todo 8: retry dual path (IS-8) and user-message branch menu (IS-4/IS-5)
     retryResent: "Resent in this session; generating a new branch…",
     branchFromHere: "Branch from here",
+    // 2026-12-01: branch-from-here no longer refills the draft (distinct from edit-resend),
+    // landed toast; assistant "continue from here" = resume intent (leaf on this entry, empty composer)
+    branchFromHereDone: "Now at the branch point; send a message to start the new branch",
+    continueFromHere: "Continue from here",
+    continueFromHereDone: "Continuing from this reply; send a message to go on",
     editResend: "Edit and resend",
     // session-branching todo 9: assistant edit-and-continue (IS-6 main/degraded path, D12)
     editReply: "Edit reply",

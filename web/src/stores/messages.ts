@@ -1439,14 +1439,17 @@ export const useMessagesStore = create<MessagesState>()((set, get) => {
       //（turnInFlightOf：SSE 权威 running 或探询 active 兑底）。waiting（引擎挂接
       // 待输入稳态/提问待答）不再入锁：挂接稳态即 waiting，入锁会永久禁用切换面；
       // 提问/权限等待期间导航的真实互斥由引擎 409 already_processing 兑底。拒绝出
-      // 轻提示（勿依赖引擎报错做 UX）。
+      // 轻提示（勿依赖引擎报错做 UX）。拒绝原因分流（2026-12-01）：流式（token 在出）与
+      // 回合在途（工具间/探询 active）各一句话，用户能看出为什么点不动
       const sessions = useSessionsStore.getState();
       if (
         !cur ||
         cur.streaming ||
         turnInFlightOf(sessions.runStates[sessionId], pickActive(sessions, sessionId))
       ) {
-        useUiStore.getState().showToast(t("chat.tree.switchBlocked"));
+        useUiStore
+          .getState()
+          .showToast(t(cur?.streaming ? "chat.tree.switchStreaming" : "chat.tree.switchBlocked"));
         return { ok: false, reason: "blocked" };
       }
       // 布防先于出网：导航在途即拒并发发送（api.prompt 同读此位）与二次切换

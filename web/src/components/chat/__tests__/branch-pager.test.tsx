@@ -64,7 +64,7 @@ describe("BranchPager（todo 5）", () => {
     expect(calls).toEqual(["s1", "s3"]);
   });
 
-  test("(4) disabled（流式/运行/等待/导航中）：按钮 disabled 属性在场且点击 no-op", () => {
+  test("(4) 锁定（流式/运行/等待/导航中）：箭头置灰（aria-disabled）但仍可点，点击照样走 onSwitchSibling（store 前置门按原因出提示，2026-12-01）", () => {
     const calls = [];
     const host = mount({
       position: { index: 1, count: 3, prevId: "s1", nextId: "s3" },
@@ -73,11 +73,14 @@ describe("BranchPager（todo 5）", () => {
     });
     const prev = host.querySelector('[data-testid="branch-pager-prev"]');
     const next = host.querySelector('[data-testid="branch-pager-next"]');
-    expect(prev.disabled).toBe(true);
-    expect(next.disabled).toBe(true);
+    expect(prev.disabled).toBe(false);
+    expect(next.disabled).toBe(false);
+    expect(prev.getAttribute("aria-disabled")).toBe("true");
+    expect(next.getAttribute("aria-disabled")).toBe("true");
+    expect(prev.className).toContain("aria-disabled:opacity-40");
     click(host, '[data-testid="branch-pager-prev"]');
     click(host, '[data-testid="branch-pager-next"]');
-    expect(calls).toEqual([]);
+    expect(calls).toEqual(["s1", "s3"]);
   });
 
   test("(5) 兄弟序位按 entries 文件序正确派生（含链中段与到头禁用位）", () => {

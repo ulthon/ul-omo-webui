@@ -336,10 +336,15 @@ describe("switchLeaf 编排（F19 全序）", () => {
     });
     expect(navigate).not.toHaveBeenCalled(); // 前置门在出网前拦截
     expect(st().navigating).toBe(false); // 未布防（互斥位不泄漏）
-    // 前置门拒绝轻提示（缺陷 D：不再静默 no-op）——三次拒绝三枚 toast，文案一致
+    // 前置门拒绝轻提示（缺陷 D：不再静默 no-op）——三次拒绝三枚 toast；原因分流
+    //（2026-12-01）：流式一枚、回合在途（running / 探询 active）两枚，文案不同
     const toasts = useUiStore.getState().toasts;
     expect(toasts).toHaveLength(3);
-    expect(toasts.every((x) => x.text === "回合进行中，暂时无法切换分支")).toBe(true); // setup-locale 锁 zh
+    expect(toasts.map((x) => x.text)).toEqual([
+      "正在生成回复，结束后再切换分支", // streaming=true（setup-locale 锁 zh）
+      "回合进行中，结束后再切换分支", // runState running
+      "回合进行中，结束后再切换分支", // 探询 active 兑底
+    ]);
     // waiting（引擎挂接待输入稳态）不再入锁：放行（缺陷 D 修复实证位）
     useSessionsStore.setState({ runStates: { [SID]: "waiting" }, byProject: {} });
     const rw = await useMessagesStore.getState().switchLeaf(SID, "u1", deps);
@@ -379,7 +384,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
     });
     const toasts = useUiStore.getState().toasts;
     expect(toasts).toHaveLength(1);
-    expect(toasts[0].text).toBe("分支切换进行中，请稍候");
+    expect(toasts[0].text).toBe("上一次切换还没完成，请稍候");
     release();
     await p1;
   });

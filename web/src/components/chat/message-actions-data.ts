@@ -52,6 +52,7 @@ export type MessageMenuItem =
   | "copy"
   | "branchFromHere"
   | "editResend"
+  | "continueFromHere"
   | "editReply"
   | "copyContinue"
   | "retry";
@@ -59,10 +60,12 @@ export type MessageMenuItem =
 /**
  * 消息菜单可见项派生（todo 8 + todo 9）：复制/重试恒在（重试的 fork 目标缺席由组件层
  * disabled 兜底）；「从此处分支」「编辑重发」仅 user 条目且 treeNavigation=true
- * （IS-4/IS-5：select 语义挂在 user 消息上）；assistant 侧编辑按 editResend 能力位
- * 分流（IS-6，D12）：true=「编辑回复」（edit+continue 原会话续跑链，F12）；false=
- * 降级「复制到新会话续跑」（fork at 含该回复另起会话，功能不砍，F22）。能力位翻转
- * 回退时仅文案与路径切换，入口永不消失。
+ * （IS-4/IS-5：select 语义挂在 user 消息上）；assistant 侧「从这里继续」（2026-12-01，
+ * resume 语义：叶停在该条、输入框空，等同树浮层点该条；此前只能绕到树里做）同样
+ * treeNavigation 门控；assistant 编辑按 editResend 能力位分流（IS-6，D12）：true=
+ * 「编辑回复」（edit+continue 原会话续跑链，F12）；false=降级「复制到新会话续跑」
+ * （fork at 含该回复另起会话，功能不砍，F22）。能力位翻转回退时仅文案与路径切换，
+ * 入口永不消失。
  */
 export function messageMenuItems(opts: {
   role: string | null;
@@ -74,6 +77,7 @@ export function messageMenuItems(opts: {
     items.push("branchFromHere", "editResend");
   }
   if (opts.role === "assistant") {
+    if (opts.treeNavigation) items.push("continueFromHere");
     items.push(opts.editResend === false ? "copyContinue" : "editReply");
   }
   items.push("retry");
@@ -82,11 +86,13 @@ export function messageMenuItems(opts: {
 
 /** 菜单动作依赖注入（组件传真实实现；测试注入 fake 断言调用序列） */
 export interface MessageActionDeps {
-  /** 叶切换编排（todo 6 switchLeaf）：已含 navigate(select)+清流式态+full 整替+viewLeafId */
+  /** 叶切换编排（todo 6 switchLeaf）：已含 navigate(select|resume)+清流式态+full 整替+viewLeafId；
+   *  intent 缺省 select（编辑位语义），resume=切视图/从此条继续（叶=目标本身） */
   switchLeaf: (
     sessionId: string,
     entryId: string,
     deps: SwitchLeafDeps,
+    intent?: "select" | "resume",
   ) => Promise<SwitchLeafResult>;
   navigate: SwitchLeafDeps["navigate"];
   fetchFull: SwitchLeafDeps["fetchFull"];
@@ -139,6 +145,9 @@ export interface MessageActionDeps {
     /** todo 9：降级 fork(at) 成功 toast / 续跑后刷新失败的错误卡文案（静态） */
     copyContinueCreated: string;
     editRefreshFailed: string;
+    /** 2026-12-01：「从此处分支」/「从这里继续」落地轻提示（静态） */
+    branchFromHereDone: string;
+    continueFromHereDone: string;
   };
 }
 
@@ -153,8 +162,9 @@ function pushIfRejected(sessionId: string, res: SwitchLeafResult, deps: MessageA
 
 /**
  * 「从此此处分支」（IS-5）：navigate(select 该 user 条目)→switchLeaf 编排——叶移到
- * 该消息之前的位置，绝不自动发送（用户自由输入新方向）；引擎 select user 命中时回传
- * editorText，按编辑重发同纪律回填（putDraft 单源 + 回填信号，见 refillDraft）。
+ * 该消息之前的位置，绝不自动发送（用户自由输入新方向）。2026-12-01：不再回填原文
+ * （回填是「编辑重发」的事，两项此前做同一动作等于一项；不回填时视图截到该条之前、
+ * 输入框留空，用户自己写新方向），落地出轻提示说明当前在分支点上。
  */
 export async function runBranchFromHere(
   sessionId: string,
@@ -169,7 +179,30 @@ export async function runBranchFromHere(
     pushIfRejected(sessionId, res, deps);
     return;
   }
-  if (res.editorText) await refillDraft(sessionId, res.editorText, deps);
+  deps.showToast(deps.texts.branchFromHereDone);
+}
+
+/**
+ * 「从这里继续」（2026-12-01，assistant 条目）：navigate(resume 该条)→switchLeaf 编排
+ * ——叶恰好停在这条回复上（不是子树最深 assistant：那是切到该分支末尾的 pager 语义），
+ * 输入框不动，发送即从此处接着往下走（若该条下面已有内容，发送即长出兄弟分支）。
+ */
+export async function runContinueFromHere(
+  sessionId: string,
+  entryId: string,
+  deps: MessageActionDeps,
+): Promise<void> {
+  const res = await deps.switchLeaf(
+    sessionId,
+    entryId,
+    { navigate: deps.navigate, fetchFull: deps.fetchFull },
+    "resume",
+  );
+  if (!res.ok) {
+    pushIfRejected(sessionId, res, deps);
+    return;
+  }
+  deps.showToast(deps.texts.continueFromHereDone);
 }
 
 /**

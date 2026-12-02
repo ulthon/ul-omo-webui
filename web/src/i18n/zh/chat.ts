@@ -74,10 +74,12 @@ export const chat = {
     compacted: "已压缩",
     compactedBlocked: "该分支已被压缩，无法切换",
     currentLeaf: "当前分支",
-    // 2026-12-01：当前叶行单独标注
+    // 2026-12-01：当前叶行单独标注；切换落地轻提示；前置门拒绝按原因分流
     leafHere: "当前位置",
-    switchBusy: "分支切换进行中，请稍候",
-    switchBlocked: "回合进行中，暂时无法切换分支",
+    switched: "已切换分支",
+    switchBusy: "上一次切换还没完成，请稍候",
+    switchBlocked: "回合进行中，结束后再切换分支",
+    switchStreaming: "正在生成回复，结束后再切换分支",
     branchCount: "{n} 个分支",
   },
   // message-bubble.tsx CLI 恢复摘要静音行（2026-11-02）
@@ -290,6 +292,11 @@ export const chat = {
     // session-branching todo 8：重试双路径（IS-8）与 user 消息分支菜单（IS-4/IS-5）
     retryResent: "已在原会话重新发送，正在生成新分支…",
     branchFromHere: "从此处分支",
+    // 2026-12-01：从此处分支不再回填原文（与编辑重发区分开），落地轻提示；
+    // assistant 消息「从这里继续」= resume 语义（叶停在该条、输入框空）
+    branchFromHereDone: "已回到此消息之前，发送即长出新分支",
+    continueFromHere: "从这里继续",
+    continueFromHereDone: "已从这条回复继续，发送即接着往下走",
     editResend: "编辑重发",
     // session-branching todo 9：assistant 编辑续跑（IS-6 主路径/降级，D12）
     editReply: "编辑回复",
