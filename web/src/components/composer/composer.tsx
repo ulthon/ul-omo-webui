@@ -32,6 +32,7 @@ import { useUiStore } from "@/stores/ui";
 import { useMessagesStore } from "@/stores/messages";
 import { useQuestionsStore } from "@/stores/questions";
 import { useQueueStore } from "@/stores/queue";
+import { EMPTY_COMPOSER_CHIP_SLOT, useComposerChipsStore } from "@/stores/composer-chips";
 import { useActiveProject, useSessionsStore } from "@/stores/sessions";
 import { FilePickerDialog } from "@/components/file-tree/file-picker";
 import { SnippetPanelDialog } from "@/components/composer/snippet-panel";
@@ -50,6 +51,9 @@ import {
   EMPTY_SLASH_GROUPS,
   MAX_IMAGES,
   mbToBytes,
+  nextFileChipId,
+  nextImageId,
+  nextPasteChipId,
   appendAttachmentLines,
   appendFileAttachmentLines,
   dataUrlToBase64,
@@ -79,26 +83,18 @@ import {
   utf8ByteLength,
   validateImageFile,
   type FileChip,
+  type ImageAttachment,
   type PasteChip,
   type SlashItem,
 } from "./composer-logic";
 import { useDraft } from "./use-draft";
-
-interface ImageAttachment {
-  id: string;
-  /** base64（无 dataURL 前缀），随 prompt 发 body.images=[{data,mimeType}]（服务端注入 type:"image"） */
-  data: string;
-  mimeType: string;
-}
+import { useComposerChipsDraft } from "./use-composer-chips-draft";
 
 /** 历史翻阅态：items 新在前（服务端 id DESC），index 当前高亮条 */
 interface ActiveHistory {
   items: InputHistoryItem[];
   index: number;
 }
-
-let imageSeq = 0;
-let attachmentSeq = 0;
 
 // 多行自增高共用函数（r9：两处 textarea 共用）。文本不变或增长：先量后写，
 // scrollHeight 已增长时直接写目标值，未变则零写入（消除旧实现每次击键写 auto 的
@@ -214,32 +210,44 @@ export function Composer({
 
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /** imagesRef 同步镜像：send/addImageFiles 等异步流程读最新值，不依赖渲染闭包 */
-  const [images, setImages] = useState<ImageAttachment[]>([]);
-  const imagesRef = useRef<ImageAttachment[]>([]);
-  const setImagesBoth = useCallback((next: ImageAttachment[]) => {
-    imagesRef.current = next;
-    setImages(next);
-  }, []);
-
-  // 大段粘贴零点击三态（docs08-r7 任务 3）：attachmentsRef 同步镜像同 images 模式；
-  // 粘贴超阈值即挂上传中 chip（加载态），勾选框默认勾选=随消息作为附件发送
-  const [attachments, setAttachments] = useState<PasteChip[]>([]);
-  const attachmentsRef = useRef<PasteChip[]>([]);
-  const setAttachmentsBoth = useCallback((next: PasteChip[]) => {
-    attachmentsRef.current = next;
-    setAttachments(next);
-  }, []);
-
-  // 通用文件附件三态 chip（docs08 2026-10-23/24 批次任务 18）：任意格式非图片文件
-  //（粘贴/选择）→ 二进制附件通道；fileSourcesRef 保留 id→File 供失败重试重新 POST
-  const [fileChips, setFileChips] = useState<FileChip[]>([]);
-  const fileChipsRef = useRef<FileChip[]>([]);
-  const fileSourcesRef = useRef(new Map<string, File>());
-  const setFileChipsBoth = useCallback((next: FileChip[]) => {
-    fileChipsRef.current = next;
-    setFileChips(next);
-  }, []);
+  // 图片 / 大段文本 / 文件三类 chip（2026-12-03）：按会话分槽常驻 composer-chips store
+  //（切会话时 ChatView 以 key 重挂本组件，组件自有状态会丢；在途上传完成后也只能写回
+  // 已销毁的组件，文件成孤儿）。readSlot 供异步回调读最新值（原 *Ref 的角色），set*
+  // 写回本会话的槽；回调按创建时的 sessionId 闭包，人在哪个会话无关
+  const chipSlot = useComposerChipsStore((s) => s.bySession[sessionId]);
+  const images = chipSlot?.images ?? EMPTY_COMPOSER_CHIP_SLOT.images;
+  const attachments = chipSlot?.attachments ?? EMPTY_COMPOSER_CHIP_SLOT.attachments;
+  const fileChips = chipSlot?.fileChips ?? EMPTY_COMPOSER_CHIP_SLOT.fileChips;
+  const readSlot = useCallback(() => useComposerChipsStore.getState().slot(sessionId), [sessionId]);
+  const setImages = useCallback(
+    (next: ImageAttachment[]) => useComposerChipsStore.getState().patch(sessionId, { images: next }),
+    [sessionId],
+  );
+  const setAttachments = useCallback(
+    (next: PasteChip[]) => useComposerChipsStore.getState().patch(sessionId, { attachments: next }),
+    [sessionId],
+  );
+  const setFileChips = useCallback(
+    (next: FileChip[]) => useComposerChipsStore.getState().patch(sessionId, { fileChips: next }),
+    [sessionId],
+  );
+  const setFileSource = useCallback(
+    (id: string, file: File) => useComposerChipsStore.getState().setFileSource(sessionId, id, file),
+    [sessionId],
+  );
+  const deleteFileSource = useCallback(
+    (id: string) => useComposerChipsStore.getState().deleteFileSource(sessionId, id),
+    [sessionId],
+  );
+  /** 发送成功整槽清空（普通发送：三类 chip 全部已随消息投递或按语义丢弃） */
+  const clearSlot = useCallback(() => useComposerChipsStore.getState().clear(sessionId), [sessionId]);
+  /** 排队发送成功：大段文本与文件已随排队文本投递，图片未投递保留待直发 */
+  const clearDeliveredChips = useCallback(
+    () => useComposerChipsStore.getState().patch(sessionId, { attachments: [], fileChips: [], fileSources: new Map() }),
+    [sessionId],
+  );
+  // 就绪 chip 同步服务端草稿（刷新后回填）；上传中的不入快照
+  useComposerChipsDraft(sessionId);
 
   const [history, setHistory] = useState<ActiveHistory | null>(null);
   /** 进入历史翻阅前的输入内容（下翻越过最新一条时还原） */
@@ -531,15 +539,15 @@ export function Composer({
   const sendText = useCallback(
     async (rawText: string, opts: { clearInputs: boolean }) => {
       const trimmed = rawText.trim();
-      const imgs = opts.clearInputs ? imagesRef.current : undefined;
-      const atts = opts.clearInputs ? sendablePasteChips(attachmentsRef.current) : [];
+      const imgs = opts.clearInputs ? readSlot().images : undefined;
+      const atts = opts.clearInputs ? sendablePasteChips(readSlot().attachments) : [];
       // stale_state 钉死（任务 18）：文件 chip 上传在途时发送门拦截（不排队不吞 chip，
       // 落定后用户再发）——避免路径行缺失的半截发送
-      if (opts.clearInputs && hasUploadingFileChip(fileChipsRef.current)) {
+      if (opts.clearInputs && hasUploadingFileChip(readSlot().fileChips)) {
         setError(t("composer.fileUploadInFlight"));
         return;
       }
-      const fileAtts = opts.clearInputs ? sendableFileChips(fileChipsRef.current) : [];
+      const fileAtts = opts.clearInputs ? sendableFileChips(readSlot().fileChips) : [];
       // busy 语义定则（docs08-r4 任务 11）：权限锁禁发送；流式态放行（发送变排队）。
       // 水合锁（docs08-r5 任务 6）同禁发送：运行态未知窗口悲观默认阻塞。
       // 排队判定读发送瞬间的 store 流式态与运行态（不经渲染闭包，回合刚结束/开始的窗口也对）
@@ -628,9 +636,7 @@ export function Composer({
           // 层写入 sessionEvents，切页可回看），此处不再弹 toast（双通道去重）。
           if (opts.clearInputs) {
             // 附件路径行已随排队文本投递 → 附件条清空；图片未投递 → 保留待直发
-            setAttachmentsBoth([]);
-            setFileChipsBoth([]);
-            fileSourcesRef.current.clear();
+            clearDeliveredChips();
             clearDraft();
             setHistory(null);
             draftBeforeHistoryRef.current = "";
@@ -660,14 +666,16 @@ export function Composer({
             messages.markReceiptModel(appliedKey, receipt.appliedModel);
           }
           if (opts.clearInputs) {
-            setImagesBoth([]);
-            // 附件仅本地清空，不调 DELETE（文件留引擎按需读取，48h 清理兜底）
-            setFileChipsBoth([]);
-            fileSourcesRef.current.clear();
-            setAttachmentsBoth([]);
+            // 整槽清空：附件仅本地清空，不调 DELETE（文件留引擎按需读取，48h 清理兜底）
+            clearSlot();
             clearDraft();
             setHistory(null);
             draftBeforeHistoryRef.current = "";
+          }
+          // chip 槽随迁（临时 id → 持久 id）：selectedId 换成持久 id 后本组件即以新 key 重挂，
+          // 槽不迁则未清空的图片等 chip 丢；放在清空之后，已清空的槽不会被迁回
+          if (typeof receipt.durableSessionId === "string" && receipt.durableSessionId !== sessionId) {
+            useComposerChipsStore.getState().adoptDurableId(sessionId, receipt.durableSessionId);
           }
         }
         // 输入历史追加（服务端去重、上限 200）；存用户原文（不含附件路径行，回填可编辑）；
@@ -696,7 +704,7 @@ export function Composer({
         setSending(false);
       }
     },
-    [permissionLocked, hydrationLocked, sending, sessionId, project, clearDraft, setImagesBoth, setAttachmentsBoth, setFileChipsBoth, onSent, showToast, t],
+    [permissionLocked, hydrationLocked, sending, sessionId, project, clearDraft, readSlot, clearSlot, clearDeliveredChips, onSent, showToast, t],
   );
 
   const send = useCallback(() => sendText(textRef.current, { clearInputs: true }), [sendText, textRef]);
@@ -747,7 +755,7 @@ export function Composer({
         try {
           const dataUrl = await readFileAsDataUrl(file);
           accepted.push({
-            id: `img-${++imageSeq}`,
+            id: nextImageId(),
             data: dataUrlToBase64(dataUrl),
             mimeType: file.type || "image/png",
           });
@@ -756,20 +764,20 @@ export function Composer({
         }
       }
       if (accepted.length === 0) return;
-      const room = MAX_IMAGES - imagesRef.current.length;
+      const room = MAX_IMAGES - readSlot().images.length;
       if (room <= 0) {
         showToast(t("composer.imageLimit", { n: MAX_IMAGES }), "error");
         return;
       }
       if (accepted.length > room) showToast(t("composer.imageLimitKept", { n: MAX_IMAGES, kept: room }), "error");
-      setImagesBoth([...imagesRef.current, ...accepted.slice(0, room)]);
+      setImages([...readSlot().images, ...accepted.slice(0, room)]);
     },
-    [showToast, setImagesBoth, t, imageInlineMaxBytes],
+    [showToast, setImages, readSlot, t, imageInlineMaxBytes],
   );
 
   const removeImage = useCallback(
-    (id: string) => setImagesBoth(imagesRef.current.filter((img) => img.id !== id)),
-    [setImagesBoth],
+    (id: string) => setImages(readSlot().images.filter((img) => img.id !== id)),
+    [setImages, readSlot],
   );
 
   /** 粘贴 chip POST（零点击，docs08-r7 任务 3）：成功落就绪态（name/path 填充，勾选框
@@ -780,14 +788,14 @@ export function Composer({
     async (id: string, content: string) => {
       try {
         const res = await api.postAttachment(sessionId, { content });
-        const settled = settlePasteChip(attachmentsRef.current, id, res.name, res.path);
-        setAttachmentsBoth(settled.chips);
+        const settled = settlePasteChip(readSlot().attachments, id, res.name, res.path);
+        setAttachments(settled.chips);
         if (settled.orphan) {
           void api.removeAttachment(sessionId, res.path).catch(() => {});
         }
       } catch (err) {
-        const { chips, detached } = detachPasteChip(attachmentsRef.current, id);
-        setAttachmentsBoth(chips);
+        const { chips, detached } = detachPasteChip(readSlot().attachments, id);
+        setAttachments(chips);
         if (detached) {
           insertSnippetText(detached.content);
           requestAnimationFrame(() => textareaRef.current?.focus());
@@ -795,7 +803,7 @@ export function Composer({
         showToast(apiErrorMessage(err, "composer.attachmentSaveFailed"), "error");
       }
     },
-    [sessionId, setAttachmentsBoth, insertSnippetText, showToast],
+    [sessionId, readSlot, setAttachments, insertSnippetText, showToast],
   );
 
   // ---------- 通用文件附件（docs08 2026-10-23/24 批次任务 18） ----------
@@ -804,20 +812,20 @@ export function Composer({
    * 清空时孤儿文件 best-effort DELETE；失败落 failed 态（chip 保留供重试）。 */
   const uploadFileAttachment = useCallback(
     async (id: string) => {
-      const file = fileSourcesRef.current.get(id);
+      const file = readSlot().fileSources.get(id);
       if (!file) return;
       try {
         const res = await api.postBinaryAttachment(sessionId, file, file.name);
-        const settled = settleFileChip(fileChipsRef.current, id, res.path);
-        setFileChipsBoth(settled.chips);
+        const settled = settleFileChip(readSlot().fileChips, id, res.path);
+        setFileChips(settled.chips);
         if (settled.orphan) {
           void api.removeAttachment(sessionId, res.path).catch(() => {});
         }
       } catch (err) {
-        setFileChipsBoth(failFileChip(fileChipsRef.current, id, apiErrorMessage(err, "composer.fileUploadFailed")));
+        setFileChips(failFileChip(readSlot().fileChips, id, apiErrorMessage(err, "composer.fileUploadFailed")));
       }
     },
-    [sessionId, setFileChipsBoth],
+    [sessionId, readSlot, setFileChips],
   );
 
   /** 非图片文件入口（粘贴/选择共用）：空文件与超限（当前配置上限）跳过 + toast
@@ -833,40 +841,40 @@ export function Composer({
           showToast(t("composer.fileTooLarge", { name: file.name, limit: Math.round(fileAttachmentMaxBytes / 1024 / 1024) }), "error");
           continue;
         }
-        const id = `file-${++attachmentSeq}`;
-        fileSourcesRef.current.set(id, file);
-        setFileChipsBoth(
-          startFileChip(fileChipsRef.current, { id, name: file.name, bytes: file.size, path: "", stage: "uploading", error: "" }),
+        const id = nextFileChipId();
+        setFileSource(id, file);
+        setFileChips(
+          startFileChip(readSlot().fileChips, { id, name: file.name, bytes: file.size, path: "", stage: "uploading", error: "" }),
         );
         void uploadFileAttachment(id);
       }
     },
-    [showToast, t, setFileChipsBoth, uploadFileAttachment, fileAttachmentMaxBytes],
+    [showToast, t, readSlot, setFileChips, setFileSource, uploadFileAttachment, fileAttachmentMaxBytes],
   );
 
-  /** 失败重试：回上传中态后重新 POST（重用 fileSourcesRef 里的原始 File） */
+  /** 失败重试：回上传中态后重新 POST（重用槽里保留的原始 File） */
   const retryFileChip = useCallback(
     (id: string) => {
-      setFileChipsBoth(resetFileChip(fileChipsRef.current, id));
+      setFileChips(resetFileChip(readSlot().fileChips, id));
       void uploadFileAttachment(id);
     },
-    [setFileChipsBoth, uploadFileAttachment],
+    [readSlot, setFileChips, uploadFileAttachment],
   );
 
   /** 文件 chip 移除：本地即删 + 源 Map 清理；就绪态另发 DELETE（失败 toast；48h 按龄
    * 清理兑底）；发送成功清空条绝不走这里 */
   const removeFileChip = useCallback(
     (id: string) => {
-      const { chips, detached } = detachFileChip(fileChipsRef.current, id);
-      setFileChipsBoth(chips);
-      fileSourcesRef.current.delete(id);
+      const { chips, detached } = detachFileChip(readSlot().fileChips, id);
+      setFileChips(chips);
+      deleteFileSource(id);
       if (detached && detached.stage === "ready" && detached.path !== "") {
         void api.removeAttachment(sessionId, detached.path).catch((err: unknown) => {
           showToast(apiErrorMessage(err, "composer.attachmentCleanupFailed"), "error");
         });
       }
     },
-    [sessionId, setFileChipsBoth, showToast],
+    [sessionId, readSlot, setFileChips, deleteFileSource, showToast],
   );
 
   const onPaste = useCallback(
@@ -895,9 +903,9 @@ export function Composer({
       const text = e.clipboardData.getData("text/plain");
       if (text && pasteExceedsThreshold(text)) {
         e.preventDefault();
-        const id = `att-${++attachmentSeq}`;
-        setAttachmentsBoth(
-          startPasteChip(attachmentsRef.current, {
+        const id = nextPasteChipId();
+        setAttachments(
+          startPasteChip(readSlot().attachments, {
             id,
             name: "",
             path: "",
@@ -909,7 +917,7 @@ export function Composer({
         void uploadPasteAttachment(id, text);
       }
     },
-    [addImageFiles, addFileFiles, setAttachmentsBoth, uploadPasteAttachment, pasteImageMode],
+    [addImageFiles, addFileFiles, readSlot, setAttachments, uploadPasteAttachment, pasteImageMode],
   );
 
   // ---------- 大段粘贴零点击三态（docs08-r7 任务 3） ----------
@@ -919,8 +927,8 @@ export function Composer({
    * 兑底）；上传中 chip 无路径可删，落定时按孤儿清理。 */
   const uncheckPasteAttachment = useCallback(
     (id: string) => {
-      const { chips, detached } = detachPasteChip(attachmentsRef.current, id);
-      setAttachmentsBoth(chips);
+      const { chips, detached } = detachPasteChip(readSlot().attachments, id);
+      setAttachments(chips);
       if (!detached) return;
       insertSnippetText(detached.content);
       requestAnimationFrame(() => textareaRef.current?.focus());
@@ -928,22 +936,22 @@ export function Composer({
         void api.removeAttachment(sessionId, detached.path).catch(() => {});
       }
     },
-    [sessionId, setAttachmentsBoth, insertSnippetText],
+    [sessionId, readSlot, setAttachments, insertSnippetText],
   );
 
   /** chip 显式移除：本地即删 + fire DELETE（失败 toast；文件另有 48h 按龄清理兜底）。
    * 发送成功清空条绝不走这里（附件留存供引擎按需读取）。 */
   const removeAttachment = useCallback(
     (id: string) => {
-      const target = attachmentsRef.current.find((a) => a.id === id);
-      setAttachmentsBoth(attachmentsRef.current.filter((a) => a.id !== id));
+      const target = readSlot().attachments.find((a) => a.id === id);
+      setAttachments(readSlot().attachments.filter((a) => a.id !== id));
       if (target) {
         void api.removeAttachment(sessionId, target.path).catch((err: unknown) => {
           showToast(apiErrorMessage(err, "composer.attachmentCleanupFailed"), "error");
         });
       }
     },
-    [sessionId, setAttachmentsBoth, showToast],
+    [sessionId, readSlot, setAttachments, showToast],
   );
 
   // ---------- 输入历史 ----------

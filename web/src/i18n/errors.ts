@@ -32,6 +32,7 @@ export const ERROR_CODE_KEYS: Record<string, MessageKey> = {
   image_attachment_failed: "errors.imageAttachmentFailed",
   invalid_archived: "errors.invalidArchived",
   invalid_attachments: "errors.invalidAttachments",
+  invalid_chips: "errors.invalidChips",
   invalid_api_key: "errors.invalidApiKey",
   extension_not_found: "errors.extensionNotFound",
   invalid_content: "errors.invalidContent",

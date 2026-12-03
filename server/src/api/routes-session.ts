@@ -34,6 +34,7 @@ import { sessionBackgroundRunning } from "./background-tasks";
 import { ledgerHasRunning as backgroundTaskLedgerHasRunning } from "./background-task-ledger";
 import { readSessionPreview, readSessionLastActive } from "./session-preview";
 import { ApiError, parseJsonBody, requireParam, route, toErrorResponse } from "./http";
+import { filterAliveChips, parseComposerChips, parseStoredComposerChips } from "./composer-chips";
 import { validateProjectInput } from "./paths";
 import { sessionTagsRevision } from "./routes-tags";
 import {
@@ -913,6 +914,39 @@ export function createSessionRoutes(deps: ApiDeps & { titleGen?: TitleGenService
     }
     deps.meta.setDraft(id, body.content);
     return c.json({ ok: true, sessionId: id, draft: deps.meta.getDraft(id) });
+  }));
+
+  // 输入框 chip 草稿（2026-12-03）：图片（base64）/ 大段文本 chip / 就绪文件 chip 的快照，与文字
+  // 草稿分开存（打字只写文字，chip 变化才写这里）。上传中的 chip 不入快照。读写都按本项目
+  // 附件区核文件类条目的路径（词法 + realpath 在目录内 + 文件仍在）：48h 清扫后不恢复死链，
+  // 越界路径静默丢弃。无快照时 GET 返回 chips=null。
+  const composerChipsDir = async (sessionId: string) => {
+    const project = await requireSessionProject(deps, sessionId);
+    const dir = projectAttachmentsDir(deps.attachmentsRoot ?? attachmentsRoot(), project);
+    let dirReal: string | null;
+    try {
+      dirReal = realpathSync(dir);
+    } catch {
+      dirReal = null;
+    }
+    return { dir, dirReal };
+  };
+  app.get("/api/sessions/:id/composer-chips", route(async (c: Context) => {
+    const id = requireParam(c, "id");
+    const stored = deps.meta.getComposerChips(id);
+    if (!stored) return c.json({ sessionId: id, chips: null });
+    const snapshot = parseStoredComposerChips(stored.chips);
+    if (!snapshot) return c.json({ sessionId: id, chips: null });
+    const { dir, dirReal } = await composerChipsDir(id);
+    return c.json({ sessionId: id, chips: { ...filterAliveChips(snapshot, dir, dirReal), updatedAt: stored.updatedAt } });
+  }));
+  app.put("/api/sessions/:id/composer-chips", route(async (c: Context) => {
+    const id = requireParam(c, "id");
+    const snapshot = parseComposerChips(await parseJsonBody(c));
+    const { dir, dirReal } = await composerChipsDir(id);
+    const alive = filterAliveChips(snapshot, dir, dirReal);
+    deps.meta.setComposerChips(id, JSON.stringify(alive));
+    return c.json({ ok: true, sessionId: id, chips: alive });
   }));
 
   // 已读上报：last_read 置值 + 未读清零（"任一设备查看即清零"语义）

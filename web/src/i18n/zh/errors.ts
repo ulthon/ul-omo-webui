@@ -31,6 +31,7 @@ export const errors = {
   invalidRequest: "请求参数无效",
   invalidArchived: "归档过滤参数无效",
   invalidAttachments: "附件清单无效（路径须为本项目的笔记附件）",
+  invalidChips: "输入框附件草稿无效",
   invalidContent: "内容无效",
   invalidDeleted: "deleted 参数无效",
   invalidEntry: "条目 ID 无效",

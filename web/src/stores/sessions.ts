@@ -11,6 +11,7 @@ import { loadProjectModels } from "@/lib/bootstrap";
 import { writeSessionUrl } from "@/lib/session-url";
 import { diag, sendTrace } from "@/lib/diag";
 import { useUiStore } from "@/stores/ui";
+import { useComposerChipsStore } from "@/stores/composer-chips";
 import { t } from "@/i18n/i18n";
 
 export type ArchivedFilter = "true" | "false" | "all";
@@ -467,6 +468,8 @@ export const useSessionsStore = create<SessionsState>()((set) => ({
     });
     // 删除的是当前选中会话：URL 同步清参回空态
     if (wasSelected) writeSessionUrl(null);
+    // 输入框 chip 槽随会话删除清空（图片 base64 / 原始 File 可能很大，不能滞留内存）
+    useComposerChipsStore.getState().clear(id);
   },
 
   bumpUnread: (id) =>

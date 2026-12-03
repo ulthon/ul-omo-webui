@@ -48,7 +48,7 @@ const SERVER_SRC = path.resolve(WEB_ROOT, "..", "server", "src");
 // （凭证列表/删除/逐测批次追加 1 码：auth_provider_not_found，合计 111。）
 // session-branching task-10 缺陷 C 修复追加 1 码：stale_leaf（引擎 CAS 拒绝 409 映射），
 // 合计 116。笔记附件批次（2026-11-26）追加 3 码：attachment_missing / invalid_attachments /
-// note_attachment_not_found，合计 119。
+// note_attachment_not_found，合计 119。输入框 chip 草稿批次（2026-12-03）追加 1 码：invalid_chips，合计 120。
 const SCANNED_CODES = [
   "already_compacted",
   "already_processing",
@@ -81,6 +81,7 @@ const SCANNED_CODES = [
   "invalid_archived",
   "invalid_attachments",
   "invalid_baseurl",
+  "invalid_chips",
   "invalid_content",
   "invalid_deleted",
   "invalid_due",
@@ -214,12 +215,12 @@ beforeEach(() => {
 });
 
 describe("任务11 ApiError code → 词典键映射", () => {
-  test("映射恰好覆盖 server 扫描集（119 个：活扫 == 留痕清单 == 映射键集，含计数断言；平铺直编批 +invalid_ids/duplicate_ids；session-branching todo 3 +invalid_intent/invalid_leaf/tree_unsupported；task-10 缺陷 C +stale_leaf；笔记附件 +attachment_missing/invalid_attachments/note_attachment_not_found）", () => {
+  test("映射恰好覆盖 server 扫描集（120 个：活扫 == 留痕清单 == 映射键集，含计数断言；平铺直编批 +invalid_ids/duplicate_ids；session-branching todo 3 +invalid_intent/invalid_leaf/tree_unsupported；task-10 缺陷 C +stale_leaf；笔记附件 +attachment_missing/invalid_attachments/note_attachment_not_found；输入框 chip 草稿 +invalid_chips）", () => {
     const scanned = scanServerCodes();
     expect(scanned).toEqual(SCANNED_CODES);
-    expect(scanned).toHaveLength(119);
+    expect(scanned).toHaveLength(120);
     expect(Object.keys(ERROR_CODE_KEYS).sort()).toEqual(scanned);
-    expect(Object.keys(ERROR_CODE_KEYS)).toHaveLength(119);
+    expect(Object.keys(ERROR_CODE_KEYS)).toHaveLength(120);
   });
 
   test("每个映射键在 zh/en 双语目录均存在且为非空字符串", () => {

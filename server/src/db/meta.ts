@@ -285,6 +285,10 @@ export interface MetaDb {
   setDraft(sessionId: string, content: string): void;
   deleteDraft(sessionId: string): void;
 
+  // meta_composer_chips（2026-12-03 输入框 chip 草稿）：JSON 原文直存，形状与路径校验在 api/composer-chips.ts
+  getComposerChips(sessionId: string): { chips: string; updatedAt: string } | null;
+  setComposerChips(sessionId: string, chips: string): void;
+
   // meta_input_history
   listInputHistory(projectPath: string, limit?: number): InputHistoryItem[];
   /**
@@ -480,6 +484,7 @@ export function openMetaDb(options: OpenMetaDbOptions = {}): MetaDb {
       immediate(() => {
         run("DELETE FROM meta_session WHERE session_id = ?", sessionId);
         run("DELETE FROM meta_draft WHERE session_id = ?", sessionId);
+        run("DELETE FROM meta_composer_chips WHERE session_id = ?", sessionId);
       });
     },
 
@@ -507,6 +512,28 @@ export function openMetaDb(options: OpenMetaDbOptions = {}): MetaDb {
 
     deleteDraft(sessionId) {
       run("DELETE FROM meta_draft WHERE session_id = ?", sessionId);
+    },
+
+    getComposerChips(sessionId) {
+      return get<{ chips: string; updatedAt: string }>(
+        "SELECT chips, updated_at AS updatedAt FROM meta_composer_chips WHERE session_id = ?",
+        sessionId,
+      );
+    },
+
+    setComposerChips(sessionId, chips) {
+      immediate(() => {
+        run(
+          `INSERT INTO meta_composer_chips (session_id, chips, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(session_id) DO UPDATE SET
+             chips = excluded.chips,
+             updated_at = excluded.updated_at`,
+          sessionId,
+          chips,
+          nowIso(),
+        );
+      });
     },
 
     listInputHistory(projectPath, limit = DEFAULT_INPUT_HISTORY_LIMIT) {

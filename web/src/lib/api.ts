@@ -269,6 +269,16 @@ export interface DraftInfo {
   updatedAt: string;
 }
 
+/** 输入框 chip 草稿快照（2026-12-03，与文字草稿分开存）：只含就绪态——图片 base64、
+ * 大段文本 chip（文件已落附件区）、文件 chip（只需路径行）。上传中的不入快照。 */
+export interface ComposerChipsSnapshot {
+  images: Array<{ id: string; data: string; mimeType: string }>;
+  attachments: Array<{ id: string; name: string; path: string; content: string; bytes: number }>;
+  fileChips: Array<{ id: string; name: string; bytes: number; path: string }>;
+  /** 服务端读回时附带；写入时忽略 */
+  updatedAt?: string;
+}
+
 /** 排队单项（queue_update.ordered / GET queue 快照同构；enqueueOrder 为引擎实例内单调序号，
  *  对账快照无该序号时为 null） */
 export interface QueueItem {
@@ -922,6 +932,13 @@ export const api = {
   },
   async putDraft(sessionId: string, content: string): Promise<{ ok: boolean; sessionId: string; draft: DraftInfo | null }> {
     return request(`/api/sessions/${encodeURIComponent(sessionId)}/draft`, jsonInit("PUT", { content }));
+  },
+  /** 输入框 chip 草稿：GET 无记录时 chips=null（服务端已按附件存活性过滤）；PUT 整份替换 */
+  async getComposerChips(sessionId: string): Promise<{ sessionId: string; chips: ComposerChipsSnapshot | null }> {
+    return request(`/api/sessions/${encodeURIComponent(sessionId)}/composer-chips`);
+  },
+  async putComposerChips(sessionId: string, chips: ComposerChipsSnapshot): Promise<{ ok: boolean; sessionId: string }> {
+    return request(`/api/sessions/${encodeURIComponent(sessionId)}/composer-chips`, jsonInit("PUT", chips));
   },
   async markRead(sessionId: string): Promise<{ ok: boolean; sessionId: string; meta: SessionMetaInfo | null }> {
     return request(`/api/sessions/${encodeURIComponent(sessionId)}/read`, jsonInit("POST", {}));

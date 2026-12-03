@@ -18,6 +18,14 @@ export const MAX_IMAGES = 8;
 /** MB → 字节（上限预检与文案共用口径） */
 export const mbToBytes = (mb: number): number => mb * 1024 * 1024;
 
+/** 输入框 chip 列表 id 发号（模块级计数，刷新归零）：图片与 chip 各一条序列；从服务端
+ * chip 草稿回填的条目重新发号，避免与刷新后新计数撞 key（use-composer-chips-draft） */
+let imageSeq = 0;
+let chipSeq = 0;
+export const nextImageId = (): string => `img-${++imageSeq}`;
+export const nextFileChipId = (): string => `file-${++chipSeq}`;
+export const nextPasteChipId = (): string => `att-${++chipSeq}`;
+
 const DRAFT_KEY_PREFIX = "ul-omo-webui:draft:";
 
 export interface LocalDraft {
@@ -222,6 +230,14 @@ export function sendablePasteChips(chips: readonly PasteChip[]): Array<{ path: s
 // 单附件字节上限已配置化（kv composer.fileAttachmentMaxMb，缺省 10MB，设置页可调）：
 // 客户端预检值由 composer.tsx 从 ui store 读入（与服务端同 kv 同源），超限不出
 // chip（重试也必败，无意义）；服务端流式计数仍是唯一真相
+
+/** 内联图片条目（随 prompt 发 body.images=[{data,mimeType}]，服务端注入 type:"image"） */
+export interface ImageAttachment {
+  id: string;
+  /** base64（无 dataURL 前缀） */
+  data: string;
+  mimeType: string;
+}
 
 export type FileChipStage = "uploading" | "ready" | "failed";
 

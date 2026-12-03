@@ -4,6 +4,8 @@
 // meta_note.tags 为 JSON 数组字符串（存标签名）；meta_note_version 随 note 硬删除在事务里级联清理。
 // meta_note.attachments 为 JSON 数组字符串（[{path,name,bytes}] 笔记附件清单，缺列走 ensureSchema 补列）。
 // meta_session_tag 无外键：会话元数据生命周期独立管理（与 meta_draft 同理）。
+// meta_composer_chips 存输入框 chip 草稿 JSON（图片 base64 / 大段文本 chip / 就绪文件 chip），与 meta_draft 分开：
+// 打字只写文字、chip 变化才写这里；无外键，随会话删除（meta.deleteSessionMeta）。
 import type { Database } from "./sqlite";
 
 export const SCHEMA_SQL = `
@@ -20,6 +22,12 @@ CREATE TABLE IF NOT EXISTS meta_session (
 CREATE TABLE IF NOT EXISTS meta_draft (
   session_id  TEXT PRIMARY KEY,
   content     TEXT NOT NULL DEFAULT '',
+  updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS meta_composer_chips (
+  session_id  TEXT PRIMARY KEY,
+  chips       TEXT NOT NULL,
   updated_at  TEXT NOT NULL
 );
 

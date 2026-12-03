@@ -14,6 +14,7 @@ const { createElement, act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { Composer } = await import("@/components/composer/composer");
 const { useUiStore } = await import("@/stores/ui");
+const { useComposerChipsStore } = await import("@/stores/composer-chips");
 const apiMod = await import("@/lib/api");
 
 const SID = "qa-task18";
@@ -76,6 +77,8 @@ function chipEl(container: HTMLElement): HTMLElement {
 
 beforeEach(() => {
   useUiStore.setState({ toast: null });
+  // chip 改走按会话分槽的 store 后跨挂载存活（2026-12-03）：每例从空槽开始
+  useComposerChipsStore.setState({ bySession: {} });
 });
 
 afterEach(() => {

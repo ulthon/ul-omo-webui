@@ -29,6 +29,7 @@ export const errors = {
   invalidRequest: "Invalid request",
   invalidArchived: "Invalid archived filter",
   invalidAttachments: "Invalid attachment list (paths must belong to this project's note attachments)",
+  invalidChips: "Invalid composer attachment draft",
   invalidContent: "Invalid content",
   invalidDeleted: "Invalid deleted flag",
   invalidEntry: "Invalid entry ID",
