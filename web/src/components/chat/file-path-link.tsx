@@ -38,7 +38,8 @@ function collectPreviewItems(anchor: HTMLAnchorElement, project: string | null):
     const a = g.querySelector<HTMLAnchorElement>("[data-testid='file-path-link']");
     const kind = g.querySelector("[data-preview-kind]")?.getAttribute("data-preview-kind") as QuickPreviewItem["preview"] | null;
     const rawPath = a?.getAttribute("data-file-path");
-    if (!a || !rawPath || kind === null) continue;
+    // 注意是 undefined（querySelector 无命中），不是 null；目录/无扩展名的组没有图标按钮，不进切换组
+    if (!a || !rawPath || !kind) continue;
     const detected = detectPath(rawPath);
     const target = resolveFileTarget(rawPath, detected?.kind ?? "absolute", project);
     if (target === null) continue;
