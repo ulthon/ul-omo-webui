@@ -30,6 +30,17 @@ export const filePath = {
     tabPreview: "预览",
     tabSource: "源码",
     sandboxedHint: "沙箱渲染：脚本隔离运行，无法访问登录态",
+    // 成组切换（聊天同回复内路径 / 笔记附件）
+    prev: "上一个",
+    next: "下一个",
+    // 图片缩放工具条
+    zoomToolbar: "图片缩放工具条",
+    zoomIn: "放大",
+    zoomOut: "缩小",
+    zoomActual: "1:1 实际像素",
+    zoomReset: "复位",
+    rotateLeft: "左转 90 度",
+    rotateRight: "右转 90 度",
   },
   // 面板项目外模式（侧面板 / 全屏页共用）
   panel: {

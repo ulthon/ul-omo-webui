@@ -13,9 +13,9 @@
 // shell 挂载一次，ui store quickPreview 驱动，seq 变化重挂载。
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { Download, ExternalLink, Copy, X, LoaderCircle, FileWarning } from "lucide-react";
+import { Download, ExternalLink, Copy, X, LoaderCircle, FileWarning, ChevronLeft, ChevronRight } from "lucide-react";
 import { api, ApiError, type FsAbsFileResponse, type FsFileResponse } from "@/lib/api";
-import type { FileTarget, QuickPreviewRequest } from "@/lib/file-target";
+import type { FileTarget, QuickPreviewItem, QuickPreviewRequest } from "@/lib/file-target";
 import { copyText } from "@/lib/clipboard";
 import { useT } from "@/i18n/i18n";
 import { useUiStore } from "@/stores/ui";
@@ -24,6 +24,7 @@ import { diag } from "@/lib/diag";
 import { shikiLangOf } from "@/components/file-tree/preview-git-badge";
 import { formatBytes, sourceViewModeOf } from "@/components/file-tree/file-tree-logic";
 import { Markdown } from "@/components/chat/markdown";
+import { ZoomableImage } from "./zoomable-image";
 
 type TextFile = FsFileResponse | FsAbsFileResponse;
 type FailReason = "not_found" | "forbidden" | "server_error" | "decode" | "network";
@@ -47,7 +48,7 @@ function extOf(path: string): string {
 
 // ---- 预览结果监控 ----
 
-function reportOk(req: QuickPreviewRequest, ms: number): void {
+function reportOk(req: QuickPreviewItem, ms: number): void {
   diag.info("filePath", "preview", {
     track: "filePath.preview",
     detail: "ok",
@@ -58,7 +59,7 @@ function reportOk(req: QuickPreviewRequest, ms: number): void {
   });
 }
 
-function reportFail(req: QuickPreviewRequest, reason: FailReason, extra: Record<string, unknown> = {}): void {
+function reportFail(req: QuickPreviewItem, reason: FailReason, extra: Record<string, unknown> = {}): void {
   diag.warn("filePath", "preview_failed", {
     kind: req.preview,
     ext: extOf(req.display),
@@ -118,22 +119,27 @@ export function FileQuickPreview() {
 function PreviewModal({ req }: { req: QuickPreviewRequest }) {
   const t = useT();
   const close = useUiStore((s) => s.closeQuickPreview);
+  const shift = useUiStore((s) => s.shiftQuickPreview);
   const requestFileReveal = useUiStore((s) => s.requestFileReveal);
   const showToast = useUiStore((s) => s.showToast);
-  const urls = mediaUrls(req.target);
-  const display = req.display;
+  const item = req.items[req.index] ?? req.items[0];
+  const urls = mediaUrls(item.target);
+  const display = item.display;
+  const multi = req.items.length > 1;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") close();
+      else if (multi && e.key === "ArrowLeft") shift(-1);
+      else if (multi && e.key === "ArrowRight") shift(1);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [close]);
+  }, [close, shift, multi]);
 
   const revealInPanel = () => {
     close();
-    requestFileReveal(req.target);
+    requestFileReveal(item.target);
   };
   const copyPath = async () => {
     const ok = await copyText(display);
@@ -143,10 +149,12 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
     (message: string, reveal: boolean) => {
       close();
       showToast(message);
-      if (reveal) requestFileReveal(req.target);
+      if (reveal) requestFileReveal(item.target);
     },
-    [close, showToast, requestFileReveal, req.target],
+    [close, showToast, requestFileReveal, item.target],
   );
+  const NAV_BTN =
+    "flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40";
 
   return createPortal(
     <div
@@ -163,7 +171,40 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
         onClick={(e) => e.stopPropagation()}
       >
         <header className="flex shrink-0 items-center gap-1.5 border-b px-2 py-1.5 sm:gap-2 sm:px-3">
-          {req.target.kind === "absolute" && (
+          {multi && (
+            <>
+              <button
+                type="button"
+                onClick={() => shift(-1)}
+                disabled={req.index <= 0}
+                aria-label={t("filePath.preview.prev")}
+                title={t("filePath.preview.prev")}
+                data-testid="file-quick-preview-prev"
+                data-track="file-preview.nav"
+                data-track-detail="prev"
+                className={NAV_BTN}
+              >
+                <ChevronLeft className="size-4" />
+              </button>
+              <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground" data-testid="file-quick-preview-counter">
+                {req.index + 1} / {req.items.length}
+              </span>
+              <button
+                type="button"
+                onClick={() => shift(1)}
+                disabled={req.index >= req.items.length - 1}
+                aria-label={t("filePath.preview.next")}
+                title={t("filePath.preview.next")}
+                data-testid="file-quick-preview-next"
+                data-track="file-preview.nav"
+                data-track-detail="next"
+                className={NAV_BTN}
+              >
+                <ChevronRight className="size-4" />
+              </button>
+            </>
+          )}
+          {item.target.kind === "absolute" && (
             <span
               data-testid="file-quick-preview-outside"
               className="shrink-0 rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-400"
@@ -216,20 +257,8 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
             <X className="size-4" />
           </button>
         </header>
-        <div className="min-h-0 flex-1 overflow-auto p-2 sm:p-6" data-testid="file-quick-preview-content">
-          {req.preview === "image" && sourceViewModeOf(display) === "svg" ? (
-            <TextFileBody req={req} path={display} inlineSrc={urls.inline} onError={notifyAndClose} />
-          ) : req.preview === "image" ? (
-            <MediaBody req={req} kind="image" src={urls.inline} decodeMsg={t("filePath.preview.decode")} alt={display} />
-          ) : req.preview === "audio" ? (
-            <MediaBody req={req} kind="audio" src={urls.inline} decodeMsg={t("filePath.preview.browserCannotPlay")} name={display} />
-          ) : req.preview === "video" ? (
-            <MediaBody req={req} kind="video" src={urls.inline} decodeMsg={t("filePath.preview.browserCannotPlay")} />
-          ) : req.preview === "pdf" ? (
-            <PdfBody src={urls.inline} req={req} />
-          ) : (
-            <TextFileBody req={req} path={display} inlineSrc={urls.inline} onError={notifyAndClose} />
-          )}
+        <div className="flex min-h-0 flex-1 flex-col overflow-auto p-2 sm:p-6" data-testid="file-quick-preview-content">
+          <PreviewBody key={`${req.seq}:${req.index}`} item={item} inlineSrc={urls.inline} onError={notifyAndClose} />
         </div>
       </div>
     </div>,
@@ -256,6 +285,27 @@ function Failed({ message }: { message: string }) {
 
 type MediaState = "loading" | "ok" | { failed: string };
 
+/** 内容区分发：按档位选渲染器（切换条目时由父级 key 重挂载，缩放等状态自然复位） */
+function PreviewBody({
+  item,
+  inlineSrc,
+  onError,
+}: {
+  item: QuickPreviewItem;
+  inlineSrc: string;
+  onError: (message: string, reveal: boolean) => void;
+}) {
+  const t = useT();
+  if (item.preview === "image" && sourceViewModeOf(item.display) === "svg") {
+    return <TextFileBody req={item} path={item.display} inlineSrc={inlineSrc} onError={onError} />;
+  }
+  if (item.preview === "image") return <MediaBody req={item} kind="image" src={inlineSrc} decodeMsg={t("filePath.preview.decode")} alt={item.display} />;
+  if (item.preview === "audio") return <MediaBody req={item} kind="audio" src={inlineSrc} decodeMsg={t("filePath.preview.browserCannotPlay")} name={item.display} />;
+  if (item.preview === "video") return <MediaBody req={item} kind="video" src={inlineSrc} decodeMsg={t("filePath.preview.browserCannotPlay")} />;
+  if (item.preview === "pdf") return <PdfBody src={inlineSrc} req={item} />;
+  return <TextFileBody req={item} path={item.display} inlineSrc={inlineSrc} onError={onError} />;
+}
+
 /** 图片 / 音频 / 视频：浏览器原生加载；出错后探测原因、记诊断、按原因给文案 */
 function MediaBody({
   req,
@@ -265,7 +315,7 @@ function MediaBody({
   alt,
   name,
 }: {
-  req: QuickPreviewRequest;
+  req: QuickPreviewItem;
   kind: "image" | "audio" | "video";
   src: string;
   decodeMsg: string;
@@ -289,16 +339,15 @@ function MediaBody({
   if (typeof state === "object") return <Failed message={state.failed} />;
   if (kind === "image") {
     return (
-      <div className="flex h-full min-h-40 items-center justify-center">
-        {state === "loading" && <Loading />}
-        <img
-          src={src}
-          alt={alt ?? req.display}
-          data-testid="file-quick-preview-image"
-          onLoad={onLoaded}
-          onError={() => void onError()}
-          className={`max-h-full max-w-full rounded-lg object-contain ${state === "loading" ? "invisible" : ""}`}
-        />
+      <div className="relative flex h-full min-h-0 flex-1 flex-col">
+        {state === "loading" && (
+          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+            <Loading />
+          </div>
+        )}
+        {typeof state === "object" ? null : (
+          <ZoomableImage src={src} alt={alt ?? req.display} onLoaded={onLoaded} onError={() => void onError()} />
+        )}
       </div>
     );
   }
@@ -342,7 +391,7 @@ function MediaBody({
 
 /** PDF：iframe 的 load 事件对 404 也会触发，所以先用 1 字节探测确认是 200 且类型为 pdf 再嵌入；
  *  探测不过直接按原因给文案（不记“成功”） */
-function PdfBody({ src, req }: { src: string; req: QuickPreviewRequest }) {
+function PdfBody({ src, req }: { src: string; req: QuickPreviewItem }) {
   const t = useT();
   const [state, setState] = useState<"loading" | "ok" | { failed: string }>("loading");
   useEffect(() => {
@@ -382,7 +431,7 @@ function TextFileBody({
   inlineSrc,
   onError,
 }: {
-  req: QuickPreviewRequest;
+  req: QuickPreviewItem;
   path: string;
   inlineSrc: string;
   /** 目录 / 不存在等：提示并关闭（目录同时转面板定位） */
@@ -494,9 +543,7 @@ function TextFileBody({
         <Markdown text={content} />
       </div>
     ) : (
-      <div className="flex h-full min-h-40 items-center justify-center">
-        <img src={inlineSrc} alt={path} data-testid="file-quick-preview-image" className="max-h-full max-w-full rounded-lg border object-contain" />
-      </div>
+      <ZoomableImage src={inlineSrc} alt={path} />
     );
 
   return (

@@ -10,7 +10,7 @@
 import { FolderOpen } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
 import { detectPath } from "./path-detect";
-import { resolveFileTarget } from "@/lib/file-target";
+import { resolveFileTarget, type QuickPreviewItem } from "@/lib/file-target";
 import { useActiveProject } from "@/stores/sessions";
 import { useUiStore } from "@/stores/ui";
 import { useT } from "@/i18n/i18n";
@@ -23,6 +23,28 @@ const ICON_CLASS =
 /** 可预览档位（detectPath.preview）→ 埋点 detail；目录/无扩展名用 target */
 function trackDetail(info: ReturnType<typeof detectPath>): string {
   return info?.preview ?? info?.target ?? "unknown";
+}
+
+/**
+ * 同一条回复内的可预览路径成组（2026-12-03 左右切换）：从当前链接所在的 .md-body 容器里收集所有
+ * 带图标的路径（data-file-path-group 且带 data-preview-kind 的按钮），按出现顺序；相对路径在无活跃
+ * 项目时解析不出来则跳过。点击的链接本身一定在组里。
+ */
+function collectPreviewItems(anchor: HTMLAnchorElement, project: string | null): QuickPreviewItem[] {
+  const scope = anchor.closest(".md-body");
+  const groups: Element[] = scope ? Array.from(scope.querySelectorAll("[data-file-path-group]")) : anchor.parentElement ? [anchor.parentElement] : [];
+  const out: QuickPreviewItem[] = [];
+  for (const g of groups) {
+    const a = g.querySelector<HTMLAnchorElement>("[data-testid='file-path-link']");
+    const kind = g.querySelector("[data-preview-kind]")?.getAttribute("data-preview-kind") as QuickPreviewItem["preview"] | null;
+    const rawPath = a?.getAttribute("data-file-path");
+    if (!a || !rawPath || kind === null) continue;
+    const detected = detectPath(rawPath);
+    const target = resolveFileTarget(rawPath, detected?.kind ?? "absolute", project);
+    if (target === null) continue;
+    out.push({ target, display: rawPath, preview: kind });
+  }
+  return out;
 }
 
 export function FilePathLink({ raw, label }: { raw: string; label?: ReactNode }) {
@@ -44,11 +66,13 @@ export function FilePathLink({ raw, label }: { raw: string; label?: ReactNode })
     const target = resolve();
     if (target) requestFileReveal(target);
   };
-  const preview = (e: MouseEvent) => {
+  const preview = (e: MouseEvent<HTMLAnchorElement>) => {
     e.preventDefault();
     e.stopPropagation();
-    const target = resolve();
-    if (target && info?.preview) openQuickPreview({ target, display: raw, preview: info.preview });
+    const items = collectPreviewItems(e.currentTarget, project);
+    const me = items.findIndex((it) => it.display === raw);
+    if (items.length === 0) return;
+    openQuickPreview(items, me >= 0 ? me : 0);
   };
 
   if (info === null) {

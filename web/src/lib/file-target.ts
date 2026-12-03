@@ -14,11 +14,18 @@ export interface FileRevealRequest {
   seq: number;
 }
 
-/** 快速预览请求：display 为聊天里显示的原文（面包屑/复制用），preview 决定渲染器档位 */
-export interface QuickPreviewRequest {
+/** 快速预览条目（2026-12-03 成组切换）：display 为聊天里显示的原文（面包屑/复制用），preview 决定渲染器档位 */
+export interface QuickPreviewItem {
   target: FileTarget;
   display: string;
   preview: "image" | "audio" | "video" | "pdf" | "text";
+}
+
+/** 快速预览请求（2026-12-03 改为列表 + 索引）：items 为同一组可切换条目（聊天里同一条回复内的路径、
+ *  一篇笔记的附件清单），index 为当前条目；seq 每次打开自增驱动重挂载 */
+export interface QuickPreviewRequest {
+  items: QuickPreviewItem[];
+  index: number;
   seq: number;
 }
 

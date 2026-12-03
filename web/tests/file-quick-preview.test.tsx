@@ -289,6 +289,8 @@ describe("FileQuickPreview", () => {
     const root = await mount();
     try {
       await open({ kind: "project", project: "/p", path: "i.png" }, "i.png", "image");
+      expect(q("[data-testid='file-quick-preview-prev']")).toBeNull();
+      expect(q("[data-testid='file-quick-preview-counter']")).toBeNull();
       await act(async () => {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
       });
@@ -301,6 +303,120 @@ describe("FileQuickPreview", () => {
       });
       expect(useUiStore.getState().quickPreview).toBeNull();
       expect(useUiStore.getState().fileReveal?.target).toEqual({ kind: "project", project: "/p", path: "i.png" });
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+    }
+  });
+
+  test("成组切换：列表 + 索引打开，计数、上一个/下一个到头置灰、键盘左右键，切换后路径与内容重挂载", async () => {
+    const root = await mount();
+    try {
+      const items = [
+        { target: { kind: "absolute" as const, path: "/x/a.png" }, display: "/x/a.png", preview: "image" as const },
+        { target: { kind: "absolute" as const, path: "/x/b.png" }, display: "/x/b.png", preview: "image" as const },
+        { target: { kind: "absolute" as const, path: "/x/c.png" }, display: "/x/c.png", preview: "image" as const },
+      ];
+      await act(async () => {
+        useUiStore.getState().openQuickPreview(items, 1);
+      });
+      expect(q("[data-testid='file-quick-preview-counter']")?.textContent?.replace(/\s+/g, " ")).toBe("2 / 3");
+      expect((q("[data-testid='file-quick-preview-prev']") as HTMLButtonElement).disabled).toBe(false);
+      expect((q("[data-testid='file-quick-preview-next']") as HTMLButtonElement).disabled).toBe(false);
+      expect(q("[data-testid='file-quick-preview-path']")?.textContent).toBe("/x/b.png");
+      expect(document.querySelectorAll("[data-track='file-preview.nav']").length).toBe(2);
+      await act(async () => {
+        (q("[data-testid='file-quick-preview-next']") as HTMLElement).click();
+      });
+      expect(q("[data-testid='file-quick-preview-path']")?.textContent).toBe("/x/c.png");
+      expect((q("[data-testid='file-quick-preview-next']") as HTMLButtonElement).disabled).toBe(true);
+      // 到头再点不变
+      await act(async () => {
+        (q("[data-testid='file-quick-preview-next']") as HTMLElement).click();
+      });
+      expect(useUiStore.getState().quickPreview?.index).toBe(2);
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+      });
+      expect(useUiStore.getState().quickPreview?.index).toBe(1);
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+      });
+      expect(useUiStore.getState().quickPreview?.index).toBe(0);
+      expect((q("[data-testid='file-quick-preview-prev']") as HTMLButtonElement).disabled).toBe(true);
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+      });
+      expect(useUiStore.getState().quickPreview?.index).toBe(1);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+    }
+  });
+
+  test("图片缩放（ZoomableImage 直测，happy-dom 不解码图片）：工具条七钮、放大改比例、旋转改变换、复位、键盘 + 0 r", async () => {
+    const { ZoomableImage } = await import("@/components/files/zoomable-image");
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(createElement(ZoomableImage, { src: "data:image/png;base64,iVBORw0KGgo=", alt: "a" }));
+      });
+      const viewport = container.querySelector("[data-testid='file-quick-preview-image-viewport']");
+      expect(viewport).not.toBeNull();
+      const toolbar = container.querySelector("[data-testid='file-quick-preview-image-toolbar']") as HTMLElement;
+      expect(toolbar.querySelectorAll("button").length).toBe(6);
+      expect(Array.from(toolbar.querySelectorAll("[data-track='file-preview.zoom']")).map((b) => b.getAttribute("data-track-detail"))).toEqual([
+        "out",
+        "in",
+        "actual",
+        "rotate-left",
+        "rotate-right",
+        "reset",
+      ]);
+      const pct = () => container.querySelector("[data-testid='file-quick-preview-image-zoom-pct']")?.textContent;
+      const transform = () => (container.querySelector("[data-testid='file-quick-preview-image']") as HTMLElement).style.transform;
+      expect(pct()).toBe("100%");
+      await act(async () => {
+        (toolbar.querySelector("[data-track-detail='in']") as HTMLElement).click();
+      });
+      expect(pct()).toBe("125%");
+      await act(async () => {
+        (toolbar.querySelector("[data-track-detail='out']") as HTMLElement).click();
+      });
+      expect(pct()).toBe("100%");
+      await act(async () => {
+        (toolbar.querySelector("[data-track-detail='rotate-right']") as HTMLElement).click();
+      });
+      expect(transform()).toContain("rotate(90deg)");
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "+" }));
+      });
+      expect(pct()).toBe("125%");
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "0" }));
+      });
+      expect(pct()).toBe("100%");
+      expect(transform()).toContain("rotate(0deg)");
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "r" }));
+      });
+      expect(transform()).toContain("rotate(90deg)");
+      await act(async () => {
+        (toolbar.querySelector("[data-track-detail='reset']") as HTMLElement).click();
+      });
+      expect(transform()).toContain("rotate(0deg)");
+      // 倍率下限 50%：连点缩小不会更低
+      for (let i = 0; i < 6; i += 1) {
+        await act(async () => {
+          (toolbar.querySelector("[data-track-detail='out']") as HTMLElement).click();
+        });
+      }
+      expect(pct()).toBe("50%");
     } finally {
       await act(async () => {
         root.unmount();

@@ -30,6 +30,17 @@ export const filePath = {
     tabPreview: "Preview",
     tabSource: "Source",
     sandboxedHint: "Sandboxed rendering: scripts run isolated and cannot access your login",
+    // group navigation (paths in one reply / note attachments)
+    prev: "Previous",
+    next: "Next",
+    // image zoom toolbar
+    zoomToolbar: "Image zoom toolbar",
+    zoomIn: "Zoom in",
+    zoomOut: "Zoom out",
+    zoomActual: "1:1 actual pixels",
+    zoomReset: "Reset",
+    rotateLeft: "Rotate 90° left",
+    rotateRight: "Rotate 90° right",
   },
   // Panel outside-project mode (shared by side panel and full page)
   panel: {
