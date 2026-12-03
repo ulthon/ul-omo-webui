@@ -124,7 +124,11 @@ function unquote(v: string): string {
 export function aggregateClicks(entries: Array<LogEntry | ParsedLogEntry>, dates: string[]): ClickStats {
   const counts = new Map<string, { track: string; detail?: string; counts: Record<string, number>; total: number }>();
   for (const e of entries) {
-    if (e.mod !== "fe.ui" || e.ev !== "click") continue;
+    // 点击统计读两类条目：埋点点击（fe.ui/click）与聊天路径预览结果（fe.filePath/preview，
+    // detail = ok/failed，2026-12-02）——后者不是点击但同样带 track，让「能不能预览」不翻日志就能看到
+    const isClick = e.mod === "fe.ui" && e.ev === "click";
+    const isPreviewResult = e.mod === "fe.filePath" && e.ev === "preview";
+    if (!isClick && !isPreviewResult) continue;
     const day = e.t.slice(0, 10);
     if (!dates.includes(day)) continue;
     let track: string | undefined;

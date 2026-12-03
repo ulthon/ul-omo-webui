@@ -267,6 +267,19 @@ describe("aggregateClicks（点击统计聚合）", () => {
     expect(stats.rows.map((r) => r.total)).toEqual([2, 2, 1]);
   });
 
+  test("预览结果条目（fe.filePath/preview）也进统计：detail = ok/failed 各一行，其余字段不计入 key", () => {
+    const entries: LogEntry[] = [
+      { t: "2026-11-29T10:00:01.000Z", lvl: "info", seq: 1, mod: "fe.filePath", ev: "preview", f: { track: "filePath.preview", detail: "ok", kind: "image" }, line: "..." },
+      { t: "2026-11-29T10:00:02.000Z", lvl: "info", seq: 2, mod: "fe.filePath", ev: "preview", f: { track: "filePath.preview", detail: "failed", reason: "not_found" }, line: "..." },
+      { t: "2026-11-29T10:00:03.000Z", lvl: "warn", seq: 3, mod: "fe.filePath", ev: "preview_failed", f: { reason: "not_found" }, line: "..." },
+      { t: "2026-11-29T10:00:04.000Z", lvl: "info", seq: 4, mod: "fe.filePath", ev: "preview", f: { kind: "image" }, line: "..." },
+    ];
+    const stats = aggregateClicks(entries, ["2026-11-29"]);
+    expect(stats.rows.map((r) => `${r.track}:${r.detail ?? ""}:${r.total}`).sort()).toEqual(["filePath.preview:failed:1", "filePath.preview:ok:1"]);
+    // 缺 track 的条目不计；warn 级的 preview_failed 不进统计（它走日志回溯）
+    expect(stats.rows.some((r) => r.detail === undefined)).toBe(false);
+  });
+
   test("GET /api/diagnostics/click-stats：合并缓冲与文件，返回 dates + rows", async () => {
     // 端点按真实时钟取今天/昨天，这里用真实时钟的 logger（relay 落的 t 才落在今天）
     const logger = new ObsLogger({ level: "trace", capacity: 64, dir: null, stderr: () => undefined, now: () => new Date() });

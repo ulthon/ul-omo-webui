@@ -58,6 +58,10 @@ export function toErrorResponse(c: Context, err: unknown): Response {
 /** 慢请求阈值默认值（毫秒）；UL_OMO_WEBUI_SLOW_MS 可调 */
 export const DEFAULT_SLOW_MS = 1000;
 
+/** 预览相关只读接口（2026-12-02）：4xx 也记一行 info（路径不含查询串，不泄文件路径），
+ *  供「预览加载失败」回溯——此前只记 5xx，404 零痕迹 */
+const FS_PREVIEW_PATH_RE = /^\/api\/fs\/(?:abs\/(?:stat|list|file|raw)|download)$/;
+
 /** 慢阈值解析（导出供单测）：正数生效，缺省/非数值/0/负数回落默认 */
 export function slowThresholdMs(raw: string | undefined = process.env.UL_OMO_WEBUI_SLOW_MS): number {
   const parsed = Number(raw);
@@ -93,6 +97,10 @@ async function logRouteObservation(c: Context, res: Response, ms: number, err: u
   const path = c.req.path;
   if (ms > slowThresholdMs()) {
     process.stderr.write(`[slow] ${method} ${path} ms=${ms} status=${res.status}\n`);
+  }
+  if (res.status >= 400 && res.status < 500 && FS_PREVIEW_PATH_RE.test(c.req.path)) {
+    const { code } = await errorFields(res, err);
+    log.info("http", "4xx", { m: method, path, st: res.status, code });
   }
   if (res.status < 500) return;
   const { code, message } = await errorFields(res, err);
