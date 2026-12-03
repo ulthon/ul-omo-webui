@@ -3,6 +3,17 @@
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
 
+/* iOS / iPadOS Safari：表单控件字号小于 16px 时聚焦会自动放大整页且不缩回（2026-12-03 用户反馈）。
+   触屏主输入设备（pointer: coarse）下统一提到 16px——Apple 与无障碍指南推荐的做法；桌面鼠标环境保持原字号。
+   不用 viewport maximum-scale（安卓会真的禁掉整页缩放，无障碍不友好）。不放在 @layer 里，让规则压过工具类。 */
+@media (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
