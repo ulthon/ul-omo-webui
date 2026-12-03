@@ -423,4 +423,54 @@ describe("FileQuickPreview", () => {
       });
     }
   });
+
+  test("切换范围：两会话组不同才渲染“只看本消息”复选框，取消后按会话组切、计数变、再勾回去对齐当前条目；单范围时不渲染", async () => {
+    localStorage.clear();
+    const items = (names: string[]) =>
+      names.map((n) => ({ target: { kind: "absolute" as const, path: `/x/${n}` }, display: `/x/${n}`, preview: "image" as const, entryId: "m1" }));
+    const root = await mount();
+    try {
+      await act(async () => {
+        useUiStore.getState().openQuickPreviewGroups({ items: items(["a.png"]), index: 0 }, { items: items(["a.png", "b.png", "c.png"]), index: 0 });
+      });
+      const scopeLabel = () => q("[data-testid='file-quick-preview-scope']");
+      expect(scopeLabel()).not.toBeNull();
+      expect((scopeLabel()!.querySelector("input") as HTMLInputElement).checked).toBe(true);
+      // 本消息组只有一项：计数与切换钮不渲染
+      expect(q("[data-testid='file-quick-preview-counter']")).toBeNull();
+      await act(async () => {
+        (scopeLabel()!.querySelector("input") as HTMLInputElement).click();
+      });
+      expect((scopeLabel()!.querySelector("input") as HTMLInputElement).checked).toBe(false);
+      expect(q("[data-testid='file-quick-preview-counter']")?.textContent?.replace(/\s+/g, " ")).toBe("1 / 3");
+      expect(useUiStore.getState().quickPreview?.scope).toBe("session");
+      await act(async () => {
+        (q("[data-testid='file-quick-preview-next']") as HTMLElement).click();
+      });
+      expect(q("[data-testid='file-quick-preview-path']")?.textContent).toBe("/x/b.png");
+      await act(async () => {
+        (scopeLabel()!.querySelector("input") as HTMLInputElement).click();
+      });
+      // b.png 不在本消息组里 → 夹到唯一一项
+      expect(q("[data-testid='file-quick-preview-counter']")).toBeNull();
+      expect(q("[data-testid='file-quick-preview-path']")?.textContent).toBe("/x/a.png");
+
+      // 两组暂时一样（更早的消息还没翻进来）也渲染：会话范围随时可能变长
+      await act(async () => {
+        useUiStore.getState().openQuickPreviewGroups({ items: items(["a.png"]), index: 0 }, { items: items(["a.png"]), index: 0 });
+      });
+      expect(scopeLabel()).not.toBeNull();
+      // 单范围（笔记附件口径）→ 不渲染
+      await act(async () => {
+        useUiStore.getState().openQuickPreview(items(["a.png", "b.png"]), 0);
+      });
+      expect(scopeLabel()).toBeNull();
+      expect(useUiStore.getState().quickPreview?.scope).toBe("message");
+      expect(useUiStore.getState().quickPreview?.session).toBeNull();
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+    }
+  });
 });

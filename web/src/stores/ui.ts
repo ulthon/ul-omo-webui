@@ -4,7 +4,22 @@ import type { ModelInfo, ProjectMeta } from "@/lib/api";
 import type { ProjectSortMode, SessionSortMode } from "@/components/session-list/global-list-data";
 import type { TagDisplayMode } from "@/components/session-list/tag-data";
 import type { SendMode } from "@/lib/shortcuts";
-import type { FileRevealRequest, FileTarget, QuickPreviewItem, QuickPreviewRequest } from "@/lib/file-target";
+import type {
+  FileRevealRequest,
+  FileTarget,
+  QuickPreviewGroup,
+  QuickPreviewItem,
+  QuickPreviewRequest,
+  QuickPreviewScope,
+  QuickPreviewContext,
+} from "@/lib/file-target";
+import {
+  alignGroupIndex,
+  loadQuickPreviewScope,
+  makeQuickPreviewRequest,
+  saveQuickPreviewScope,
+} from "@/lib/file-target";
+import { collectSessionPreviewItems, expandSessionWindow, sessionHasOlder } from "@/lib/quick-preview-scope";
 
 export type ConnectionStatus = "online" | "reconnecting";
 
@@ -253,11 +268,17 @@ interface UiState {
    *  侧面板/全屏页消费后走同一条打开路径；seq 每次自增，同路径连点也重新定位。 */
   fileReveal: FileRevealRequest | null;
   requestFileReveal(target: FileTarget): void;
-  /** 快速预览层请求（全屏模态，shell 挂载一次）：null = 关闭。2026-12-03 改为列表 + 索引：
- *  openQuickPreview 接单条或同组列表（聊天同回复内路径 / 笔记附件清单），shiftQuickPreview 左右切换，到头停 */
+  /** 快速预览层请求（全屏模态，shell 挂载一次）：null = 关闭。2026-12-03 改为列表 + 索引；2026-12-04 双范围：
+   *  openQuickPreview 接单条或同组列表（笔记附件清单等）只有本消息组；openQuickPreviewGroups 另携会话组
+   *  （聊天路径跨消息切换）；shiftQuickPreview 左右切换当前范围，到头停；setQuickPreviewScope 切换范围
+   *  （记住选择），当前条目在新范围里对齐 */
   quickPreview: QuickPreviewRequest | null;
   openQuickPreview(item: QuickPreviewItem | QuickPreviewItem[], index?: number): void;
+  openQuickPreviewGroups(message: QuickPreviewGroup, session: QuickPreviewGroup | null, context?: QuickPreviewContext): void;
+  /** 会话组刷新（自动翻页每落一页调一次）：重收会话组，当前条目对齐 */
+  refreshQuickPreviewSession(): void;
   shiftQuickPreview(delta: number): void;
+  setQuickPreviewScope(scope: QuickPreviewScope): void;
   closeQuickPreview(): void;
   setExternalLinks(links: ExternalLinks): void;
   setProjectSort(sort: ProjectSortMode): void;
@@ -386,18 +407,67 @@ export const useUiStore = create<UiState>()((set, get) => ({
   requestFileReveal: (target) => set((s) => ({ fileReveal: { target, seq: (s.fileReveal?.seq ?? 0) + 1 } })),
   openQuickPreview: (item, index = 0) =>
     set((s) => ({
-      quickPreview: {
-        items: Array.isArray(item) ? item : [item],
-        index: Math.min(Math.max(0, index), (Array.isArray(item) ? item.length : 1) - 1),
-        seq: (s.quickPreview?.seq ?? 0) + 1,
-      },
+      quickPreview: makeQuickPreviewRequest(
+        { items: Array.isArray(item) ? item : [item], index },
+        null,
+        (s.quickPreview?.seq ?? 0) + 1,
+      ),
     })),
+  openQuickPreviewGroups: (message, session, context) => {
+    const scope = loadQuickPreviewScope();
+    set((s) => ({
+      quickPreview: makeQuickPreviewRequest(message, session, (s.quickPreview?.seq ?? 0) + 1, scope, context ?? null),
+    }));
+    // 会话范围 + 还有更早的：自动翻页把整段会话收齐
+    if (context !== undefined && scope === "session" && session !== null && sessionHasOlder(context.sessionId)) {
+      void expandSessionWindow(context.sessionId, () => get().refreshQuickPreviewSession());
+    }
+  },
   shiftQuickPreview: (delta) =>
     set((s) => {
       const cur = s.quickPreview;
       if (cur === null || cur.items.length < 2) return s;
       const next = Math.min(Math.max(0, cur.index + delta), cur.items.length - 1);
-      return next === cur.index ? s : { quickPreview: { ...cur, index: next } };
+      if (next === cur.index) return s;
+      const group = { items: cur.items, index: next };
+      return {
+        quickPreview: {
+          ...cur,
+          index: next,
+          message: cur.scope === "message" ? group : cur.message,
+          session: cur.scope === "session" && cur.session !== null ? group : cur.session,
+        },
+      };
+    }),
+  setQuickPreviewScope: (scope) => {
+    set((s) => {
+      const cur = s.quickPreview;
+      if (cur === null || cur.scope === scope) return s;
+      saveQuickPreviewScope(scope);
+      if (scope === "session" && cur.session !== null) {
+        const session = { items: cur.session.items, index: alignGroupIndex(cur.session, cur.items[cur.index]!, cur.index) };
+        return { quickPreview: { ...cur, scope, items: session.items, index: session.index, session } };
+      }
+      const message = { items: cur.message.items, index: alignGroupIndex(cur.message, cur.items[cur.index]!, cur.message.index) };
+      return { quickPreview: { ...cur, scope: "message", items: message.items, index: message.index, message } };
+    });
+    // 切到会话范围且还有更早的：自动翻页把整段会话收齐
+    const cur = get().quickPreview;
+    if (cur !== null && cur.scope === "session" && cur.context !== null && sessionHasOlder(cur.context.sessionId)) {
+      void expandSessionWindow(cur.context.sessionId, () => get().refreshQuickPreviewSession());
+    }
+  },
+  refreshQuickPreviewSession: () =>
+    set((s) => {
+      const cur = s.quickPreview;
+      if (cur === null || cur.context === null) return s;
+      const items = collectSessionPreviewItems(cur.context.sessionId, cur.context.project);
+      if (items === null) return s;
+      const current = cur.items[cur.index] ?? null;
+      const message = { items: cur.message.items, index: cur.message.index };
+      const session = { items, index: alignGroupIndex({ items, index: 0 }, current ?? message.items[message.index]!, 0) };
+      if (cur.scope === "session") return { quickPreview: { ...cur, items, index: session.index, session } };
+      return { quickPreview: { ...cur, session } };
     }),
   closeQuickPreview: () => set({ quickPreview: null }),
   setExternalLinks: (links) => set({ externalLinks: links }),

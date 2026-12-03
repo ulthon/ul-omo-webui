@@ -14,19 +14,94 @@ export interface FileRevealRequest {
   seq: number;
 }
 
-/** 快速预览条目（2026-12-03 成组切换）：display 为聊天里显示的原文（面包屑/复制用），preview 决定渲染器档位 */
+/** 快速预览条目（2026-12-03 成组切换）：display 为聊天里显示的原文（面包屑/复制用），preview 决定渲染器档位；
+ *  entryId 为所属消息条目 id（2026-12-04 跨消息切换：会话范围组按它对齐当前条目；笔记附件等非消息来源不带） */
 export interface QuickPreviewItem {
   target: FileTarget;
   display: string;
   preview: "image" | "audio" | "video" | "pdf" | "text";
+  entryId?: string;
 }
 
-/** 快速预览请求（2026-12-03 改为列表 + 索引）：items 为同一组可切换条目（聊天里同一条回复内的路径、
- *  一篇笔记的附件清单），index 为当前条目；seq 每次打开自增驱动重挂载 */
+/** 一个范围（本消息 / 整个会话）的可切换条目与当前游标 */
+export interface QuickPreviewGroup {
+  items: QuickPreviewItem[];
+  index: number;
+}
+
+/** 切换范围：message = 同一条回复内（聊天 DOM 收集）；session = 会话里已加载的全部助手回复（消息数据收集） */
+export type QuickPreviewScope = "message" | "session";
+
+/** 快速预览请求（2026-12-03 改为列表 + 索引；2026-12-04 双范围）：items/index 是当前范围（scope）组的
+ *  视图，message/session 是两个范围各自的组与游标（切换范围时互换视图、按当前条目对齐游标）；
+ *  session 为 null = 没有会话级数据（笔记附件、预览层内的 markdown 等）；context 为会话组的来源
+ *  （自动翻更早的消息、刷新会话组用）；seq 每次打开自增驱动重挂载 */
 export interface QuickPreviewRequest {
   items: QuickPreviewItem[];
   index: number;
   seq: number;
+  scope: QuickPreviewScope;
+  message: QuickPreviewGroup;
+  session: QuickPreviewGroup | null;
+  context: QuickPreviewContext | null;
+}
+
+export interface QuickPreviewContext {
+  sessionId: string;
+  project: string | null;
+}
+
+const QUICK_PREVIEW_SCOPE_KEY = "ul_omo_quick_preview_scope";
+
+/** 记住的切换范围（“只看本消息”复选框），缺省 message */
+export function loadQuickPreviewScope(): QuickPreviewScope {
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem(QUICK_PREVIEW_SCOPE_KEY) === "session" ? "session" : "message";
+  } catch {
+    return "message";
+  }
+}
+
+export function saveQuickPreviewScope(scope: QuickPreviewScope): void {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(QUICK_PREVIEW_SCOPE_KEY, scope);
+  } catch {
+    // 隐私模式等存储不可用：仅本次有效
+  }
+}
+
+const clampIndex = (index: number, group: QuickPreviewGroup): number => Math.min(Math.max(0, index), Math.max(0, group.items.length - 1));
+
+/** 组装请求：当前条目落在 current 上（message 组的当前游标），session 组游标按同一项对齐 */
+export function makeQuickPreviewRequest(
+  message: QuickPreviewGroup,
+  session: QuickPreviewGroup | null,
+  seq: number,
+  scope: QuickPreviewScope = "message",
+  context: QuickPreviewContext | null = null,
+): QuickPreviewRequest {
+  const effective: QuickPreviewScope = session === null ? "message" : scope;
+  const cur = message.items[clampIndex(message.index, message)] ?? null;
+  const sessionGroup = session === null ? null : { items: session.items, index: cur === null ? clampIndex(session.index, session) : alignGroupIndex(session, cur, session.index) };
+  const active = effective === "session" && sessionGroup !== null ? sessionGroup : { items: message.items, index: clampIndex(message.index, message) };
+  return {
+    items: active.items,
+    index: active.index,
+    seq,
+    scope: effective,
+    message: { items: message.items, index: clampIndex(message.index, message) },
+    session: sessionGroup,
+    context: sessionGroup === null ? null : context,
+  };
+}
+
+/** 在目标组里找与 current 同一项（entryId + display；无 entryId 时按 display；同路径多次出现按 fallback 游标就近），找不到则夹到范围内 */
+export function alignGroupIndex(group: QuickPreviewGroup, current: QuickPreviewItem, fallback: number): number {
+  const keyed = group.items.findIndex((it) => it.entryId !== undefined && it.entryId === current.entryId && it.display === current.display);
+  if (keyed >= 0) return keyed;
+  const same = group.items.map((it, i) => (it.display === current.display ? i : -1)).filter((i) => i >= 0);
+  if (same.length === 0) return clampIndex(fallback, group);
+  return same.reduce((best, i) => (Math.abs(i - fallback) < Math.abs(best - fallback) ? i : best), same[0]!);
 }
 
 /** 折叠相对路径里的 . 与 .. 段；返回以 "/" 连接的段数组，开头的 ".." 表示出项目 */

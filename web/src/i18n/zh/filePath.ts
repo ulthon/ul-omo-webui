@@ -33,6 +33,9 @@ export const filePath = {
     // 成组切换（聊天同回复内路径 / 笔记附件）
     prev: "上一个",
     next: "下一个",
+    // 切换范围（“只看本消息”复选框；取消 = 整个会话已加载的消息）
+    scopeMessage: "只看本消息",
+    scopeHint: "取消后在整个会话里切换，更早的消息会自动加载",
     // 图片缩放工具条
     zoomToolbar: "图片缩放工具条",
     zoomIn: "放大",

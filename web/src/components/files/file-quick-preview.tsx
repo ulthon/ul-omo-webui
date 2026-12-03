@@ -120,6 +120,7 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
   const t = useT();
   const close = useUiStore((s) => s.closeQuickPreview);
   const shift = useUiStore((s) => s.shiftQuickPreview);
+  const setScope = useUiStore((s) => s.setQuickPreviewScope);
   const requestFileReveal = useUiStore((s) => s.requestFileReveal);
   const showToast = useUiStore((s) => s.showToast);
   const item = req.items[req.index] ?? req.items[0];
@@ -153,8 +154,14 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
     },
     [close, showToast, requestFileReveal, item.target],
   );
+  // 手机档头部两行（2026-12-04）：第一行 徽标 + 路径 + 关闭，第二行 切换 + 范围开关 + 操作；靠 order 排序，
+  // 换行用 basis-full 的空占位（桌面 sm 起隐藏并 nowrap 回一行：切换、开关、徽标、路径、操作、关闭）。
+  // 手机档切换钮 36px、间距 4px，给“只看本消息”开关和三个操作钮留出一行的宽度
   const NAV_BTN =
-    "flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40";
+    "flex size-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40 sm:size-8";
+  const ACTION_BTN =
+    "flex h-10 shrink-0 items-center justify-center gap-1 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground sm:h-8";
+  const scopeToggle = req.session !== null;
 
   return createPortal(
     <div
@@ -170,7 +177,7 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
         className="mx-auto flex h-full w-full max-w-6xl flex-col overflow-hidden rounded-xl border bg-background text-foreground shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <header className="flex shrink-0 items-center gap-1.5 border-b px-2 py-1.5 sm:gap-2 sm:px-3">
+        <header className="flex shrink-0 flex-wrap items-center gap-x-1 gap-y-1 border-b px-2 py-1.5 sm:flex-nowrap sm:gap-2 sm:px-3">
           {multi && (
             <>
               <button
@@ -182,11 +189,11 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
                 data-testid="file-quick-preview-prev"
                 data-track="file-preview.nav"
                 data-track-detail="prev"
-                className={NAV_BTN}
+                className={`${NAV_BTN} order-4 sm:order-1`}
               >
                 <ChevronLeft className="size-4" />
               </button>
-              <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground" data-testid="file-quick-preview-counter">
+              <span className="order-5 shrink-0 font-mono text-xs tabular-nums text-muted-foreground sm:order-2" data-testid="file-quick-preview-counter">
                 {req.index + 1} / {req.items.length}
               </span>
               <button
@@ -198,30 +205,58 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
                 data-testid="file-quick-preview-next"
                 data-track="file-preview.nav"
                 data-track-detail="next"
-                className={NAV_BTN}
+                className={`${NAV_BTN} order-6 sm:order-3`}
               >
                 <ChevronRight className="size-4" />
               </button>
             </>
           )}
+          {scopeToggle && (
+            <label
+              className="order-7 flex shrink-0 cursor-pointer select-none items-center gap-1 rounded-lg px-1 py-1.5 text-xs text-muted-foreground hover:text-foreground sm:order-4 sm:px-1.5 sm:py-1"
+              title={t("filePath.preview.scopeHint")}
+              data-testid="file-quick-preview-scope"
+            >
+              <input
+                type="checkbox"
+                checked={req.scope === "message"}
+                onChange={(e) => setScope(e.target.checked ? "message" : "session")}
+                data-track="file-preview.scope"
+                className="size-3.5 accent-primary"
+              />
+              <span className="whitespace-nowrap">{t("filePath.preview.scopeMessage")}</span>
+            </label>
+          )}
           {item.target.kind === "absolute" && (
             <span
               data-testid="file-quick-preview-outside"
-              className="shrink-0 rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-400"
+              className="order-1 shrink-0 rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-400 sm:order-5"
             >
               {t("filePath.preview.outsideProject")}
             </span>
           )}
-          <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" title={display} data-testid="file-quick-preview-path">
+          <span className="order-2 min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground sm:order-6" title={display} data-testid="file-quick-preview-path">
             {display}
           </span>
+          <button
+            type="button"
+            onClick={close}
+            autoFocus
+            aria-label={t("filePath.preview.close")}
+            data-testid="file-quick-preview-close"
+            data-track="file-preview.close"
+            className={`${NAV_BTN} order-3 size-10 sm:order-10`}
+          >
+            <X className="size-4" />
+          </button>
+          <div aria-hidden className="order-3 basis-full sm:hidden" />
           <a
             href={urls.download}
             data-testid="file-quick-preview-download"
             data-track="file-preview.download"
-            className="flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className={`${ACTION_BTN} order-8 ml-auto sm:order-7 sm:ml-0`}
           >
-            <Download className="size-3.5" />
+            <Download className="size-4 sm:size-3.5" />
             <span className="hidden sm:inline">{t("filePath.preview.download")}</span>
           </a>
           <button
@@ -229,9 +264,9 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
             onClick={revealInPanel}
             data-testid="file-quick-preview-reveal"
             data-track="file-preview.open-in-panel"
-            className="flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className={`${ACTION_BTN} order-9 sm:order-8`}
           >
-            <ExternalLink className="size-3.5" />
+            <ExternalLink className="size-4 sm:size-3.5" />
             <span className="hidden sm:inline">{t("filePath.preview.openInPanel")}</span>
           </button>
           <button
@@ -240,21 +275,10 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
             data-testid="file-quick-preview-copy"
             aria-label={t("filePath.preview.copyPath")}
             data-track="file-preview.copy-path"
-            className="flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className={`${ACTION_BTN} order-10 sm:order-9`}
           >
-            <Copy className="size-3.5" />
+            <Copy className="size-4 sm:size-3.5" />
             <span className="hidden sm:inline">{t("filePath.preview.copyPath")}</span>
-          </button>
-          <button
-            type="button"
-            onClick={close}
-            autoFocus
-            aria-label={t("filePath.preview.close")}
-            data-testid="file-quick-preview-close"
-            data-track="file-preview.close"
-            className="flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-          >
-            <X className="size-4" />
           </button>
         </header>
         <div className="flex min-h-0 flex-1 flex-col overflow-auto p-2 sm:p-6" data-testid="file-quick-preview-content">

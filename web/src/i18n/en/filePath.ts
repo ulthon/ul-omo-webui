@@ -33,6 +33,9 @@ export const filePath = {
     // group navigation (paths in one reply / note attachments)
     prev: "Previous",
     next: "Next",
+    // Switching scope ("this message only" checkbox; unchecked = the whole session, older messages load automatically)
+    scopeMessage: "This message",
+    scopeHint: "Uncheck to switch across the whole session; older messages load automatically",
     // image zoom toolbar
     zoomToolbar: "Image zoom toolbar",
     zoomIn: "Zoom in",

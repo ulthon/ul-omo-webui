@@ -10,8 +10,9 @@
 import { FolderOpen } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
 import { detectPath } from "./path-detect";
-import { resolveFileTarget, type QuickPreviewItem } from "@/lib/file-target";
-import { useActiveProject } from "@/stores/sessions";
+import { alignGroupIndex, resolveFileTarget, type QuickPreviewGroup, type QuickPreviewItem } from "@/lib/file-target";
+import { collectSessionPreviewItems } from "@/lib/quick-preview-scope";
+import { useActiveProject, useSessionsStore } from "@/stores/sessions";
 import { useUiStore } from "@/stores/ui";
 import { useT } from "@/i18n/i18n";
 
@@ -28,12 +29,14 @@ function trackDetail(info: ReturnType<typeof detectPath>): string {
 /**
  * 同一条回复内的可预览路径成组（2026-12-03 左右切换）：从当前链接所在的 .md-body 容器里收集所有
  * 带图标的路径（data-file-path-group 且带 data-preview-kind 的按钮），按出现顺序；相对路径在无活跃
- * 项目时解析不出来则跳过。点击的链接本身一定在组里。
+ * 项目时解析不出来则跳过。点击的链接本身一定在组里；同一路径在回复里出现多次时按“第几次出现”对号。
+ * 返回组与被点链接在组里的游标。
  */
-function collectPreviewItems(anchor: HTMLAnchorElement, project: string | null): QuickPreviewItem[] {
+function collectMessageGroup(anchor: HTMLAnchorElement, messageId: string | null, project: string | null): QuickPreviewGroup {
   const scope = anchor.closest(".md-body");
   const groups: Element[] = scope ? Array.from(scope.querySelectorAll("[data-file-path-group]")) : anchor.parentElement ? [anchor.parentElement] : [];
-  const out: QuickPreviewItem[] = [];
+  const items: QuickPreviewItem[] = [];
+  let index = 0;
   for (const g of groups) {
     const a = g.querySelector<HTMLAnchorElement>("[data-testid='file-path-link']");
     const kind = g.querySelector("[data-preview-kind]")?.getAttribute("data-preview-kind") as QuickPreviewItem["preview"] | null;
@@ -43,16 +46,31 @@ function collectPreviewItems(anchor: HTMLAnchorElement, project: string | null):
     const detected = detectPath(rawPath);
     const target = resolveFileTarget(rawPath, detected?.kind ?? "absolute", project);
     if (target === null) continue;
-    out.push({ target, display: rawPath, preview: kind });
+    if (g.contains(anchor)) index = items.length;
+    items.push({ target, display: rawPath, preview: kind, ...(messageId === null ? {} : { entryId: messageId }) });
   }
-  return out;
+  return { items, index };
+}
+
+/** 会话范围组：按被点链接所属消息条目（列表行 data-entry-key）与“同路径第几次出现”在全表里对号 */
+function collectSessionGroup(sessionId: string, messageId: string | null, message: QuickPreviewGroup, index: number, project: string | null): QuickPreviewGroup | null {
+  if (messageId === null) return null;
+  const items = collectSessionPreviewItems(sessionId, project);
+  if (items === null) return null;
+  const current = message.items[index] ?? null;
+  if (current === null) return { items, index: 0 };
+  const occurrence = message.items.slice(0, index).filter((it) => it.display === current.display).length;
+  const inMessage = items.map((it, i) => ({ it, i })).filter(({ it }) => it.entryId === messageId && it.display === current.display);
+  const hit = inMessage[occurrence];
+  return { items, index: hit ? hit.i : alignGroupIndex({ items, index: 0 }, current, 0) };
 }
 
 export function FilePathLink({ raw, label }: { raw: string; label?: ReactNode }) {
   const t = useT();
   const project = useActiveProject();
+  const sessionId = useSessionsStore((s) => s.selectedId);
   const requestFileReveal = useUiStore((s) => s.requestFileReveal);
-  const openQuickPreview = useUiStore((s) => s.openQuickPreview);
+  const openQuickPreviewGroups = useUiStore((s) => s.openQuickPreviewGroups);
   const showToast = useUiStore((s) => s.showToast);
   const info = detectPath(raw);
 
@@ -70,10 +88,14 @@ export function FilePathLink({ raw, label }: { raw: string; label?: ReactNode })
   const preview = (e: MouseEvent<HTMLAnchorElement>) => {
     e.preventDefault();
     e.stopPropagation();
-    const items = collectPreviewItems(e.currentTarget, project);
-    const me = items.findIndex((it) => it.display === raw);
-    if (items.length === 0) return;
-    openQuickPreview(items, me >= 0 ? me : 0);
+    const anchor = e.currentTarget;
+    // 所属消息条目 id（消息列表行 data-entry-key）；预览层里的 markdown 等不在列表里的没有，只开本消息组。
+    // 本消息组也带 entryId：切到会话范围时同一路径在别的回复里也出现过，靠它对号
+    const messageId = anchor.closest("[data-entry-key]")?.getAttribute("data-entry-key") ?? null;
+    const message = collectMessageGroup(anchor, messageId, project);
+    if (message.items.length === 0) return;
+    const session = sessionId === null ? null : collectSessionGroup(sessionId, messageId, message, message.index, project);
+    openQuickPreviewGroups(message, session, sessionId === null || session === null ? undefined : { sessionId, project });
   };
 
   if (info === null) {
