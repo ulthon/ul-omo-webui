@@ -1,10 +1,16 @@
-// 快速预览层（2026-12-01 聊天路径预览）：聊天路径后的常显图标点击 → 全屏半透明黑底模态，
-// 不离开聊天。按档位渲染：image 放大 / audio、video 浏览器原生播放器 / pdf iframe /
-// text 只读等宽 + 高亮（2MB 截断提示）。顶部一行：路径（项目外徽标）+ 下载 / 在面板中打开 /
-// 复制路径 / 关闭。Esc / 点遮罩关闭。
+// 快速预览层（2026-12-01 聊天路径预览；2026-12-02 升级）：聊天路径链接点击 → 全屏半透明黑底模态。
+// 按档位渲染：image 放大 / audio、video 浏览器原生播放器 / pdf iframe / 文本只读等宽 + 高亮（2MB 截断提示）。
+// 文本型可渲染文件（html / markdown / svg）给「预览 / 源码」页签：html 用沙箱 iframe（allow-scripts、
+// 不给 same-origin，脚本隔离运行拿不到登录态；服务端对 html/svg 仍 attachment+sandbox 不变）、markdown 用
+// 聊天同款渲染、svg 用图片渲染。
+// 顶部一行：路径（项目外徽标）+ 下载 / 在面板中打开 / 复制路径 / 关闭。Esc / 点遮罩关闭。
 // 数据源按目标：project → /api/fs/file + /api/fs/download?inline=1；absolute → /api/fs/abs/*。
-// 媒体档位不先读文本（省 2MB 读），直接给 src，onError 兜底提示；文本档位走 fsFile/fsAbsFile，
-// 目录（not_a_file）→ 提示并转面板定位。shell 挂载一次，ui store quickPreview 驱动，seq 变化重挂载。
+// 监控（2026-12-02 用户反馈“有时加载失败不知道为什么”）：媒体加载出错后补一次 1 字节 Range 探测拿状态码，
+// 把原因分成 not_found / forbidden / server_error / decode / network 记诊断 warn（filePath/preview_failed，
+// 含类型、扩展名、项目内外、状态码、content-type、大小，不含路径全文），并按原因给文案；成功记 info。
+// 成败各记一条 fe.filePath/preview（track=filePath.preview，detail=ok/failed），诊断页点击统计可见比例。
+// 媒体档位不先读文本（省 2MB 读），直接给 src；文本档位走 fsFile/fsAbsFile，目录（not_a_file）→ 提示并转面板定位。
+// shell 挂载一次，ui store quickPreview 驱动，seq 变化重挂载。
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Download, ExternalLink, Copy, X, LoaderCircle, FileWarning } from "lucide-react";
@@ -14,10 +20,13 @@ import { copyText } from "@/lib/clipboard";
 import { useT } from "@/i18n/i18n";
 import { useUiStore } from "@/stores/ui";
 import { highlight } from "@/lib/highlight-client";
+import { diag } from "@/lib/diag";
 import { shikiLangOf } from "@/components/file-tree/preview-git-badge";
-import { formatBytes } from "@/components/file-tree/file-tree-logic";
+import { formatBytes, sourceViewModeOf } from "@/components/file-tree/file-tree-logic";
+import { Markdown } from "@/components/chat/markdown";
 
 type TextFile = FsFileResponse | FsAbsFileResponse;
+type FailReason = "not_found" | "forbidden" | "server_error" | "decode" | "network";
 
 /** 目标 → 下载 / 内联字节流地址（项目内走 download 端点，项目外走 abs/raw） */
 function mediaUrls(target: FileTarget): { download: string; inline: string } {
@@ -29,6 +38,76 @@ function mediaUrls(target: FileTarget): { download: string; inline: string } {
   }
   return { download: api.fsAbsRawUrl(target.path), inline: api.fsAbsRawUrl(target.path, { inline: true }) };
 }
+
+function extOf(path: string): string {
+  const name = path.split("/").pop() ?? "";
+  const dot = name.lastIndexOf(".");
+  return dot >= 0 ? name.slice(dot + 1).toLowerCase() : "";
+}
+
+// ---- 预览结果监控 ----
+
+function reportOk(req: QuickPreviewRequest, ms: number): void {
+  diag.info("filePath", "preview", {
+    track: "filePath.preview",
+    detail: "ok",
+    kind: req.preview,
+    ext: extOf(req.display),
+    outside: req.target.kind === "absolute",
+    ms,
+  });
+}
+
+function reportFail(req: QuickPreviewRequest, reason: FailReason, extra: Record<string, unknown> = {}): void {
+  diag.warn("filePath", "preview_failed", {
+    kind: req.preview,
+    ext: extOf(req.display),
+    outside: req.target.kind === "absolute",
+    reason,
+    ...extra,
+  });
+  diag.info("filePath", "preview", { track: "filePath.preview", detail: "failed", reason });
+}
+
+interface Probe {
+  reason: FailReason;
+  status?: number;
+  type?: string | null;
+  size?: number | null;
+}
+
+/** 媒体加载失败后探测：1 字节 Range 请求拿状态码 / 类型 / 总大小，区分原因 */
+async function probeMedia(src: string): Promise<Probe> {
+  try {
+    const r = await fetch(src, { headers: { range: "bytes=0-0" } });
+    const range = r.headers.get("content-range");
+    const size = range ? Number(range.split("/")[1]) : null;
+    const base = { status: r.status, type: r.headers.get("content-type"), size: Number.isFinite(size) ? size : null };
+    if (r.status === 404) return { reason: "not_found", ...base };
+    if (r.status === 401 || r.status === 403) return { reason: "forbidden", ...base };
+    if (r.status >= 500) return { reason: "server_error", ...base };
+    return { reason: "decode", ...base };
+  } catch {
+    return { reason: "network" };
+  }
+}
+
+function failMessage(t: ReturnType<typeof useT>, reason: FailReason, probe: Probe | undefined, path: string, decodeMsg: string): string {
+  switch (reason) {
+    case "not_found":
+      return t("filePath.preview.notFound", { path });
+    case "forbidden":
+      return t("filePath.preview.forbidden");
+    case "server_error":
+      return t("filePath.preview.serverError", { code: probe?.status ?? "?" });
+    case "network":
+      return t("filePath.preview.network");
+    default:
+      return decodeMsg;
+  }
+}
+
+// ---- 组件 ----
 
 export function FileQuickPreview() {
   const req = useUiStore((s) => s.quickPreview);
@@ -98,6 +177,7 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
           <a
             href={urls.download}
             data-testid="file-quick-preview-download"
+            data-track="file-preview.download"
             className="flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
             <Download className="size-3.5" />
@@ -107,6 +187,7 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
             type="button"
             onClick={revealInPanel}
             data-testid="file-quick-preview-reveal"
+            data-track="file-preview.open-in-panel"
             className="flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
             <ExternalLink className="size-3.5" />
@@ -117,6 +198,7 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
             onClick={() => void copyPath()}
             data-testid="file-quick-preview-copy"
             aria-label={t("filePath.preview.copyPath")}
+            data-track="file-preview.copy-path"
             className="flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
             <Copy className="size-3.5" />
@@ -128,17 +210,26 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
             autoFocus
             aria-label={t("filePath.preview.close")}
             data-testid="file-quick-preview-close"
+            data-track="file-preview.close"
             className="flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
             <X className="size-4" />
           </button>
         </header>
         <div className="min-h-0 flex-1 overflow-auto p-2 sm:p-6" data-testid="file-quick-preview-content">
-          {req.preview === "image" && <ImageBody src={urls.inline} alt={display} />}
-          {req.preview === "audio" && <AudioBody src={urls.inline} name={display} />}
-          {req.preview === "video" && <VideoBody src={urls.inline} />}
-          {req.preview === "pdf" && <PdfBody src={urls.inline} />}
-          {req.preview === "text" && <TextBody target={req.target} path={display} onError={notifyAndClose} />}
+          {req.preview === "image" && sourceViewModeOf(display) === "svg" ? (
+            <TextFileBody req={req} path={display} inlineSrc={urls.inline} onError={notifyAndClose} />
+          ) : req.preview === "image" ? (
+            <MediaBody req={req} kind="image" src={urls.inline} decodeMsg={t("filePath.preview.decode")} alt={display} />
+          ) : req.preview === "audio" ? (
+            <MediaBody req={req} kind="audio" src={urls.inline} decodeMsg={t("filePath.preview.browserCannotPlay")} name={display} />
+          ) : req.preview === "video" ? (
+            <MediaBody req={req} kind="video" src={urls.inline} decodeMsg={t("filePath.preview.browserCannotPlay")} />
+          ) : req.preview === "pdf" ? (
+            <PdfBody src={urls.inline} req={req} />
+          ) : (
+            <TextFileBody req={req} path={display} inlineSrc={urls.inline} onError={notifyAndClose} />
+          )}
         </div>
       </div>
     </div>,
@@ -163,35 +254,58 @@ function Failed({ message }: { message: string }) {
   );
 }
 
-function ImageBody({ src, alt }: { src: string; alt: string }) {
+type MediaState = "loading" | "ok" | { failed: string };
+
+/** 图片 / 音频 / 视频：浏览器原生加载；出错后探测原因、记诊断、按原因给文案 */
+function MediaBody({
+  req,
+  kind,
+  src,
+  decodeMsg,
+  alt,
+  name,
+}: {
+  req: QuickPreviewRequest;
+  kind: "image" | "audio" | "video";
+  src: string;
+  decodeMsg: string;
+  alt?: string;
+  name?: string;
+}) {
   const t = useT();
-  const [state, setState] = useState<"loading" | "ok" | "error">("loading");
-  return (
-    <div className="flex h-full min-h-40 items-center justify-center">
-      {state === "loading" && <Loading />}
-      {state === "error" && <Failed message={t("filePath.preview.loadFailed")} />}
-      {state !== "error" && (
+  const [startedAt] = useState(() => Date.now());
+  const [state, setState] = useState<MediaState>("loading");
+
+  const onLoaded = () => {
+    if (state === "loading") reportOk(req, Date.now() - startedAt);
+    setState("ok");
+  };
+  const onError = async () => {
+    const probe = await probeMedia(src);
+    reportFail(req, probe.reason, { stage: "media", status: probe.status, type: probe.type, size: probe.size });
+    setState({ failed: failMessage(t, probe.reason, probe, req.display, decodeMsg) });
+  };
+
+  if (typeof state === "object") return <Failed message={state.failed} />;
+  if (kind === "image") {
+    return (
+      <div className="flex h-full min-h-40 items-center justify-center">
+        {state === "loading" && <Loading />}
         <img
           src={src}
-          alt={alt}
+          alt={alt ?? req.display}
           data-testid="file-quick-preview-image"
-          onLoad={() => setState("ok")}
-          onError={() => setState("error")}
+          onLoad={onLoaded}
+          onError={() => void onError()}
           className={`max-h-full max-w-full rounded-lg object-contain ${state === "loading" ? "invisible" : ""}`}
         />
-      )}
-    </div>
-  );
-}
-
-function AudioBody({ src, name }: { src: string; name: string }) {
-  const t = useT();
-  const [state, setState] = useState<"loading" | "ok" | "error">("loading");
-  return (
-    <div className="flex h-full min-h-40 flex-col items-center justify-center gap-4 p-4">
-      {state === "loading" && <Loading />}
-      {state === "error" && <Failed message={t("filePath.preview.browserCannotPlay")} />}
-      {state !== "error" && (
+      </div>
+    );
+  }
+  if (kind === "audio") {
+    return (
+      <div className="flex h-full min-h-40 flex-col items-center justify-center gap-4 p-4">
+        {state === "loading" && <Loading />}
         <div className="w-full max-w-2xl rounded-xl border bg-muted/30 p-4">
           <p className="mb-3 truncate font-mono text-xs text-muted-foreground" title={name}>
             {name}
@@ -201,48 +315,57 @@ function AudioBody({ src, name }: { src: string; name: string }) {
             controls
             autoPlay
             data-testid="file-quick-preview-audio"
-            onLoadedMetadata={() => setState("ok")}
-            onError={() => setState("error")}
+            onLoadedMetadata={onLoaded}
+            onError={() => void onError()}
             className="w-full"
           />
         </div>
-      )}
-    </div>
-  );
-}
-
-function VideoBody({ src }: { src: string }) {
-  const t = useT();
-  const [state, setState] = useState<"loading" | "ok" | "error">("loading");
+      </div>
+    );
+  }
   return (
     <div className="flex h-full min-h-40 items-center justify-center">
       {state === "loading" && <Loading />}
-      {state === "error" && <Failed message={t("filePath.preview.browserCannotPlay")} />}
-      {state !== "error" && (
-        <video
-          src={src}
-          controls
-          autoPlay
-          playsInline
-          data-testid="file-quick-preview-video"
-          onLoadedMetadata={() => setState("ok")}
-          onError={() => setState("error")}
-          className={`max-h-full max-w-full rounded-lg ${state === "loading" ? "invisible" : ""}`}
-        />
-      )}
+      <video
+        src={src}
+        controls
+        autoPlay
+        playsInline
+        data-testid="file-quick-preview-video"
+        onLoadedMetadata={onLoaded}
+        onError={() => void onError()}
+        className={`max-h-full max-w-full rounded-lg ${state === "loading" ? "invisible" : ""}`}
+      />
     </div>
   );
 }
 
-function PdfBody({ src }: { src: string }) {
-  return (
-    <iframe
-      src={src}
-      title="pdf"
-      data-testid="file-quick-preview-pdf"
-      className="h-full min-h-60 w-full rounded-lg border-0 bg-white"
-    />
-  );
+/** PDF：iframe 的 load 事件对 404 也会触发，所以先用 1 字节探测确认是 200 且类型为 pdf 再嵌入；
+ *  探测不过直接按原因给文案（不记“成功”） */
+function PdfBody({ src, req }: { src: string; req: QuickPreviewRequest }) {
+  const t = useT();
+  const [state, setState] = useState<"loading" | "ok" | { failed: string }>("loading");
+  useEffect(() => {
+    let cancelled = false;
+    probeMedia(src).then((probe) => {
+      if (cancelled) return;
+      const isPdf = (probe.status === 200 || probe.status === 206) && /pdf/i.test(probe.type ?? "");
+      if (!isPdf) {
+        const reason: FailReason = isPdf || probe.reason === "decode" ? "server_error" : probe.reason;
+        reportFail(req, reason, { stage: "pdf", status: probe.status, type: probe.type, size: probe.size });
+        setState({ failed: failMessage(t, reason, probe, req.display, t("filePath.preview.decode")) });
+        return;
+      }
+      reportOk(req, 0);
+      setState("ok");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [src, req, t]);
+  if (typeof state === "object") return <Failed message={state.failed} />;
+  if (state === "loading") return <Loading />;
+  return <iframe src={src} title="pdf" data-testid="file-quick-preview-pdf" className="h-full min-h-60 w-full rounded-lg border-0 bg-white" />;
 }
 
 type TextState =
@@ -252,26 +375,34 @@ type TextState =
 
 const TEXT_HIGHLIGHT_MAX_CHARS = 10_000;
 
-function TextBody({
-  target,
+/** 文本类：拉文本；html / markdown / svg 给「预览 / 源码」页签，其余只显示源码 */
+function TextFileBody({
+  req,
   path,
+  inlineSrc,
   onError,
 }: {
-  target: FileTarget;
+  req: QuickPreviewRequest;
   path: string;
+  inlineSrc: string;
   /** 目录 / 不存在等：提示并关闭（目录同时转面板定位） */
   onError: (message: string, reveal: boolean) => void;
 }) {
   const t = useT();
+  const [startedAt] = useState(() => Date.now());
   const [state, setState] = useState<TextState>({ kind: "loading" });
   const [highlighted, setHighlighted] = useState<string | null>(null);
+  const mode = sourceViewModeOf(path);
+  const [tab, setTab] = useState<"preview" | "source">("preview");
 
   useEffect(() => {
     let cancelled = false;
-    const load = target.kind === "project" ? api.fsFile(target.project, target.path) : api.fsAbsFile(target.path);
+    const load = req.target.kind === "project" ? api.fsFile(req.target.project, req.target.path) : api.fsAbsFile(req.target.path);
     load.then(
       (data) => {
-        if (!cancelled) setState({ kind: "file", data });
+        if (cancelled) return;
+        reportOk(req, Date.now() - startedAt);
+        setState({ kind: "file", data });
       },
       (err: unknown) => {
         if (cancelled) return;
@@ -281,17 +412,23 @@ function TextBody({
             return;
           }
           if (err.code === "not_found" || err.code === "path_escape") {
-            onError(t("filePath.preview.notFound", { path }), false);
+            const reason: FailReason = err.status === 403 ? "forbidden" : "not_found";
+            reportFail(req, reason, { stage: "text", status: err.status, code: err.code });
+            onError(t(reason === "forbidden" ? "filePath.preview.forbidden" : "filePath.preview.notFound", { path }), false);
             return;
           }
+          reportFail(req, "server_error", { stage: "text", status: err.status, code: err.code });
+          setState({ kind: "error", message: t("filePath.preview.serverError", { code: err.code }) });
+          return;
         }
-        setState({ kind: "error", message: err instanceof Error ? err.message : t("filePath.preview.loadFailed") });
+        reportFail(req, "network", { stage: "text", message: err instanceof Error ? err.message : String(err) });
+        setState({ kind: "error", message: t("filePath.preview.network") });
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [target, path, onError, t]);
+  }, [req, path, onError, t, startedAt]);
 
   useEffect(() => {
     if (state.kind !== "file" || state.data.binary || state.data.truncated) return;
@@ -313,29 +450,91 @@ function TextBody({
   if (data.binary) {
     return <Failed message={`${t("filePath.preview.binary")} · ${formatBytes(data.size)}`} />;
   }
+  const content = data.content ?? "";
+  const source =
+    content === "" ? (
+      <p className="p-6 text-center text-sm text-muted-foreground">{t("fileTree.preview.emptyFile")}</p>
+    ) : highlighted ? (
+      <pre
+        data-testid="file-quick-preview-text"
+        className="min-h-0 overflow-auto rounded-lg bg-muted/40 p-3 font-mono text-xs leading-relaxed"
+        dangerouslySetInnerHTML={{ __html: highlighted }}
+      />
+    ) : (
+      <pre
+        data-testid="file-quick-preview-text"
+        className="min-h-0 overflow-auto rounded-lg bg-muted/40 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all"
+      >
+        {content}
+      </pre>
+    );
+
+  if (mode === null) {
+    return (
+      <div className="flex min-h-0 flex-col gap-2">
+        {data.truncated && <TruncatedNotice size={data.size} />}
+        {source}
+      </div>
+    );
+  }
+
+  const preview =
+    mode === "html" ? (
+      // 沙箱渲染：允许脚本但不给同源权限——脚本跑在隔离源，拿不到登录态与父页面
+      <iframe
+        srcDoc={content}
+        sandbox="allow-scripts"
+        referrerPolicy="no-referrer"
+        title={path}
+        data-testid="file-quick-preview-html"
+        className="h-full min-h-80 w-full rounded-lg border bg-white"
+      />
+    ) : mode === "markdown" ? (
+      <div data-testid="file-quick-preview-markdown" className="min-h-0 flex-1 overflow-auto rounded-lg border bg-background p-4">
+        <Markdown text={content} />
+      </div>
+    ) : (
+      <div className="flex h-full min-h-40 items-center justify-center">
+        <img src={inlineSrc} alt={path} data-testid="file-quick-preview-image" className="max-h-full max-w-full rounded-lg border object-contain" />
+      </div>
+    );
+
   return (
-    <div className="flex min-h-0 flex-col gap-2">
-      {data.truncated && (
-        <div data-testid="file-quick-preview-truncated" className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
-          {t("filePath.preview.truncated", { size: formatBytes(data.size) })}
-        </div>
-      )}
-      {data.content === "" ? (
-        <p className="p-6 text-center text-sm text-muted-foreground">{t("fileTree.preview.emptyFile")}</p>
-      ) : highlighted ? (
-        <pre
-          data-testid="file-quick-preview-text"
-          className="min-h-0 overflow-auto rounded-lg bg-muted/40 p-3 font-mono text-xs leading-relaxed"
-          dangerouslySetInnerHTML={{ __html: highlighted }}
-        />
-      ) : (
-        <pre
-          data-testid="file-quick-preview-text"
-          className="min-h-0 overflow-auto rounded-lg bg-muted/40 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all"
-        >
-          {data.content}
-        </pre>
-      )}
+    <div className="flex min-h-0 flex-1 flex-col gap-2" data-testid="file-quick-preview-sourceview" data-mode={mode}>
+      <div className="flex shrink-0 items-center gap-1" role="tablist">
+        {(["preview", "source"] as const).map((k) => (
+          <button
+            key={k}
+            type="button"
+            role="tab"
+            aria-selected={tab === k}
+            data-testid={`file-quick-preview-tab-${k}`}
+            data-track="file-preview.tab"
+            data-track-detail={k}
+            onClick={() => setTab(k)}
+            className={`rounded-md px-2.5 py-1 text-xs transition-colors ${tab === k ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`}
+          >
+            {k === "preview" ? t("filePath.preview.tabPreview") : t("filePath.preview.tabSource")}
+          </button>
+        ))}
+        {mode === "html" && (
+          <span className="ml-2 hidden text-[11px] text-muted-foreground sm:inline" title={t("filePath.preview.sandboxedHint")}>
+            {t("filePath.preview.sandboxedHint")}
+          </span>
+        )}
+        {data.truncated && <span className="ml-auto text-[11px] text-amber-700 dark:text-amber-400">{t("fileTree.preview.truncatedSuffix")}</span>}
+      </div>
+      {tab === "preview" && data.truncated && <TruncatedNotice size={data.size} />}
+      {tab === "preview" ? preview : source}
+    </div>
+  );
+}
+
+function TruncatedNotice({ size }: { size: number }) {
+  const t = useT();
+  return (
+    <div data-testid="file-quick-preview-truncated" className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
+      {t("filePath.preview.truncated", { size: formatBytes(size) })}
     </div>
   );
 }

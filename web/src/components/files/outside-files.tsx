@@ -123,7 +123,7 @@ export function OutsideToolbar({ onExit, onRefresh, testId }: { onExit: () => vo
   const t = useT();
   return (
     <div data-testid={`${testId}-toolbar`} className="flex shrink-0 items-center gap-1 border-b px-2 py-1.5">
-      <Button variant="outline" size="sm" data-testid={`${testId}-back`} onClick={onExit}>
+      <Button variant="outline" size="sm" data-testid={`${testId}-back`} data-track="files.outside.back" onClick={onExit}>
         <ArrowLeft className="size-4" aria-hidden />
         {t("filePath.panel.backToProject")}
       </Button>
@@ -164,6 +164,7 @@ export function OutsideBreadcrumb({
       <button
         type="button"
         data-testid={`${testId}-breadcrumb-root`}
+        data-track="files.outside.navigate"
         onClick={() => onNavigate("/")}
         className="rounded px-1 transition-colors hover:text-foreground"
         title="/"
@@ -175,6 +176,7 @@ export function OutsideBreadcrumb({
           <ChevronRight className="size-3" aria-hidden />
           <button
             type="button"
+            data-track="files.outside.navigate"
             onClick={() => onNavigate("/" + segs.slice(0, i + 1).join("/"))}
             className="rounded px-1 transition-colors hover:text-foreground"
           >
@@ -234,6 +236,8 @@ export function OutsideList({
             <button
               type="button"
               data-testid={`${testId}-row-name-${entry.name}`}
+              data-track="files.outside.entry"
+              data-track-detail={isDir ? "dir" : "file"}
               onClick={() => onOpenEntry(entry)}
               className="min-w-0 flex-1 truncate rounded text-left text-sm transition-colors hover:text-primary"
               title={full}
@@ -248,6 +252,7 @@ export function OutsideList({
               <button
                 type="button"
                 data-testid={`${testId}-download-${entry.name}`}
+                data-track="files.outside.download"
                 aria-label={t("files.menu.download")}
                 title={t("files.menu.download")}
                 onClick={() => downloadAbs(full)}
@@ -279,6 +284,7 @@ export function OutsideDownloadAction({ path }: { path: string }) {
     <button
       type="button"
       data-testid="files-outside-download"
+      data-track="files.outside.download"
       onClick={() => downloadAbs(path)}
       className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-input px-3 text-xs transition-colors hover:bg-muted/50"
     >

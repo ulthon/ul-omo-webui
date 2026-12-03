@@ -17,12 +17,19 @@ export const filePath = {
     pathCopied: "Path copied",
     copyFailed: "Copy failed",
     close: "Close",
-    loadFailed: "Failed to load file",
     notFound: "Path does not exist or is not accessible: {path}",
     isDirectory: "This is a directory; opened in the file panel",
     binary: "Binary file; the browser cannot preview it",
     truncated: "Large file (full size {size}); only the first 2 MB is shown",
     browserCannotPlay: "The browser cannot play this format; download and open it in a local player",
+    decode: "The browser cannot decode this file; download and open it locally",
+    serverError: "Server returned an error ({code}); retry later or check the server log",
+    forbidden: "No permission to read this file",
+    network: "Network interrupted or the server did not respond; try again later",
+    // preview / source tabs (html / markdown / svg)
+    tabPreview: "Preview",
+    tabSource: "Source",
+    sandboxedHint: "Sandboxed rendering: scripts run isolated and cannot access your login",
   },
   // Panel outside-project mode (shared by side panel and full page)
   panel: {

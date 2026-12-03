@@ -17,12 +17,19 @@ export const filePath = {
     pathCopied: "路径已复制",
     copyFailed: "复制失败",
     close: "关闭",
-    loadFailed: "文件加载失败",
     notFound: "路径不存在或不可访问：{path}",
     isDirectory: "这是一个目录，已在文件面板中打开",
     binary: "二进制文件，浏览器无法预览",
     truncated: "文件较大（完整 {size}），仅显示前 2 MB",
     browserCannotPlay: "浏览器不支持播放此格式，可下载后用本地播放器打开",
+    decode: "浏览器无法解码这个文件，可下载后用本地软件打开",
+    serverError: "服务端返回错误（{code}），稍后重试或查看服务端日志",
+    forbidden: "没有权限读取这个文件",
+    network: "网络中断或服务未响应，请稍后重试",
+    // 预览 / 源码页签（html / markdown / svg）
+    tabPreview: "预览",
+    tabSource: "源码",
+    sandboxedHint: "沙箱渲染：脚本隔离运行，无法访问登录态",
   },
   // 面板项目外模式（侧面板 / 全屏页共用）
   panel: {

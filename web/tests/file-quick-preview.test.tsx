@@ -1,6 +1,7 @@
-// 快速预览层单测（2026-12-01 聊天路径预览）：ui store openQuickPreview → 模态渲染档位
-// （音频 inline 地址 / 项目外徽标 / 文本拉取与截断提示 / 目录转面板定位 / Esc 与按钮关闭）。
-// api 层走 fetch 桩（同 files-page.test.tsx 口径）。
+// 快速预览层单测（2026-12-01 聊天路径预览；2026-12-02 升级）：ui store openQuickPreview → 模态渲染档位
+// （音频 inline 地址 / 项目外徽标 / 文本拉取与截断提示 / 目录转面板定位 / Esc 与按钮关闭）；
+// 源码与预览页签（html 沙箱 iframe、markdown 渲染、svg 图片 + 源码）；加载失败的探测、诊断日志与文案细分；
+// 埋点 data-track 齐全。api 层走 fetch 桩（同 files-page.test.tsx 口径）。
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 
@@ -14,26 +15,36 @@ const { createRoot } = await import("react-dom/client");
 const { createElement } = await import("react");
 const { FileQuickPreview } = await import("@/components/files/file-quick-preview");
 const { useUiStore } = await import("@/stores/ui");
+const { diag } = await import("@/lib/diag");
 
 const ORIGINAL_FETCH = globalThis.fetch;
 const fetched: string[] = [];
+type Res = { status: number; body?: unknown; headers?: Record<string, string> };
+let routes: Array<{ match: (url: string) => boolean; res: Res | (() => Res) }> = [];
 
-function okJson(payload: unknown): Response {
-  return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
+function json(payload: unknown, status = 200, headers: Record<string, string> = { "content-type": "application/json" }): Response {
+  return new Response(JSON.stringify(payload), { status, headers });
 }
-
-let fileResponse: unknown = { path: "a.md", real: "/p/a.md", size: 5, truncated: false, binary: false, content: "hello" };
 
 beforeEach(() => {
   fetched.length = 0;
+  routes = [];
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
     fetched.push(url);
-    if (url.includes("/api/fs/file")) return okJson(fileResponse);
-    return okJson({ ok: true });
+    const hit = routes.find((r) => r.match(url));
+    if (!hit) return json({ ok: true });
+    const res = typeof hit.res === "function" ? hit.res() : hit.res;
+    if (res.body === undefined) return new Response(null, { status: res.status, headers: res.headers });
+    return json(res.body, res.status, res.headers);
   }) as typeof fetch;
   useUiStore.setState({ quickPreview: null, fileReveal: null, notifications: [] });
+  // 诊断环形缓冲只增不减，用例内只看末尾新增条目
+  diagMark = diag.entries().length;
 });
+
+let diagMark = 0;
+const newDiag = () => diag.entries().slice(diagMark);
 
 afterEach(() => {
   globalThis.fetch = ORIGINAL_FETCH;
@@ -50,9 +61,10 @@ async function mount(): Promise<ReturnType<typeof createRoot>> {
   return root;
 }
 
-async function open(req: { target: { kind: "project"; project: string; path: string } | { kind: "absolute"; path: string }; display: string; preview: "image" | "audio" | "video" | "pdf" | "text" }): Promise<void> {
+type Target = { kind: "project"; project: string; path: string } | { kind: "absolute"; path: string };
+async function open(target: Target, display: string, preview: "image" | "audio" | "video" | "pdf" | "text"): Promise<void> {
   await act(async () => {
-    useUiStore.getState().openQuickPreview(req);
+    useUiStore.getState().openQuickPreview({ target, display, preview });
   });
 }
 
@@ -66,20 +78,19 @@ async function waitFor(pred: () => boolean, what: string): Promise<void> {
 const q = (sel: string): Element | null => document.querySelector(sel);
 
 describe("FileQuickPreview", () => {
-  test("关闭态不渲染；打开后全屏模态 + 项目外徽标 + 音频 inline 地址（绝对路径走 abs/raw）", async () => {
+  test("关闭态不渲染；打开后全屏模态 + 项目外徽标 + 音频 inline 地址（绝对路径走 abs/raw）+ 四个埋点按钮", async () => {
     const root = await mount();
     try {
       expect(q("[data-testid='file-quick-preview']")).toBeNull();
-      await open({ target: { kind: "absolute", path: "/tmp/outside/clip.mp3" }, display: "/tmp/outside/clip.mp3", preview: "audio" });
+      await open({ kind: "absolute", path: "/tmp/outside/clip.mp3" }, "/tmp/outside/clip.mp3", "audio");
       expect(q("[data-testid='file-quick-preview']")).not.toBeNull();
       expect(q("[data-testid='file-quick-preview-outside']")?.textContent).toContain("项目外");
       expect(q("[data-testid='file-quick-preview-path']")?.textContent).toBe("/tmp/outside/clip.mp3");
-      const audio = q("[data-testid='file-quick-preview-audio']");
-      expect(audio?.getAttribute("src")).toBe(`/api/fs/abs/raw?path=${encodeURIComponent("/tmp/outside/clip.mp3")}&inline=1`);
-      expect((q("[data-testid='file-quick-preview-download']") as HTMLAnchorElement | null)?.getAttribute("href")).toBe(
-        `/api/fs/abs/raw?path=${encodeURIComponent("/tmp/outside/clip.mp3")}`,
-      );
-      // 媒体档位不读文本接口
+      expect(q("[data-testid='file-quick-preview-audio']")?.getAttribute("src")).toBe(`/api/fs/abs/raw?path=${encodeURIComponent("/tmp/outside/clip.mp3")}&inline=1`);
+      expect((q("[data-testid='file-quick-preview-download']") as HTMLAnchorElement | null)?.getAttribute("href")).toBe(`/api/fs/abs/raw?path=${encodeURIComponent("/tmp/outside/clip.mp3")}`);
+      for (const track of ["download", "open-in-panel", "copy-path", "close"]) {
+        expect(document.querySelector(`[data-track='file-preview.${track}']`), track).not.toBeNull();
+      }
       expect(fetched.length).toBe(0);
     } finally {
       await act(async () => {
@@ -91,11 +102,9 @@ describe("FileQuickPreview", () => {
   test("项目内视频走 download?inline=1，无项目外徽标", async () => {
     const root = await mount();
     try {
-      await open({ target: { kind: "project", project: "/p", path: "v/demo.webm" }, display: "v/demo.webm", preview: "video" });
+      await open({ kind: "project", project: "/p", path: "v/demo.webm" }, "v/demo.webm", "video");
       expect(q("[data-testid='file-quick-preview-outside']")).toBeNull();
-      expect(q("[data-testid='file-quick-preview-video']")?.getAttribute("src")).toBe(
-        `/api/fs/download?project=${encodeURIComponent("/p")}&path=${encodeURIComponent("v/demo.webm")}&inline=1`,
-      );
+      expect(q("[data-testid='file-quick-preview-video']")?.getAttribute("src")).toBe(`/api/fs/download?project=${encodeURIComponent("/p")}&path=${encodeURIComponent("v/demo.webm")}&inline=1`);
     } finally {
       await act(async () => {
         root.unmount();
@@ -103,21 +112,29 @@ describe("FileQuickPreview", () => {
     }
   });
 
-  test("文本档位：拉 /api/fs/file 渲染内容；截断时提示；二进制给占位", async () => {
+  test("纯文本：拉 /api/fs/file 渲染源码；截断提示；二进制占位", async () => {
     const root = await mount();
     try {
-      await open({ target: { kind: "project", project: "/p", path: "a.md" }, display: "a.md", preview: "text" });
-      await waitFor(() => q("[data-testid='file-quick-preview-text']") !== null, "text");
-      expect(fetched[0]).toContain(`/api/fs/file?project=${encodeURIComponent("/p")}&path=a.md`);
-      expect(q("[data-testid='file-quick-preview-text']")?.textContent).toContain("hello");
-      expect(q("[data-testid='file-quick-preview-truncated']")).toBeNull();
+      routes.push({ match: (u) => u.includes("/api/fs/file?") && u.includes("a.md"), res: { status: 200, body: { path: "a.md", real: "/p/a.md", size: 5, truncated: false, binary: false, content: "# 标题\n\n正文 hello" } } });
+      routes.push({ match: (u) => u.includes("/api/fs/file?") && u.includes("big.md"), res: { status: 200, body: { path: "big.md", real: "/p/big.md", size: 3 * 1024 * 1024, truncated: true, binary: false, content: "abc" } } });
+      routes.push({ match: (u) => u.includes("/api/fs/file?") && u.includes("blob.bin"), res: { status: 200, body: { path: "blob.bin", real: "/p/blob.bin", size: 9, truncated: false, binary: true, content: null } } });
 
-      fileResponse = { path: "big.md", real: "/p/big.md", size: 3 * 1024 * 1024, truncated: true, binary: false, content: "abc" };
-      await open({ target: { kind: "project", project: "/p", path: "big.md" }, display: "big.md", preview: "text" });
+      await open({ kind: "project", project: "/p", path: "a.md" }, "a.md", "text");
+      await waitFor(() => q("[data-testid='file-quick-preview-markdown'] h1") !== null, "rendered markdown");
+      expect(fetched[0]).toContain(`/api/fs/file?project=${encodeURIComponent("/p")}&path=a.md`);
+      // markdown 属于可渲染类型：默认预览页渲染出标题；切到源码页显示原文
+      expect(q("[data-testid='file-quick-preview-sourceview']")?.getAttribute("data-mode")).toBe("markdown");
+      expect(q("[data-testid='file-quick-preview-markdown'] h1")?.textContent).toBe("标题");
+      expect(newDiag().some((e) => e.mod === "filePath" && e.ev === "preview" && e.f?.detail === "ok")).toBe(true);
+      await act(async () => {
+        (q("[data-testid='file-quick-preview-tab-source']") as HTMLElement).click();
+      });
+      await waitFor(() => q("[data-testid='file-quick-preview-text']")?.textContent?.includes("hello") ?? false, "source tab");
+
+      await open({ kind: "project", project: "/p", path: "big.md" }, "big.md", "text");
       await waitFor(() => q("[data-testid='file-quick-preview-truncated']") !== null, "truncated notice");
 
-      fileResponse = { path: "blob.bin", real: "/p/blob.bin", size: 9, truncated: false, binary: true, content: null };
-      await open({ target: { kind: "project", project: "/p", path: "blob.bin" }, display: "blob.bin", preview: "text" });
+      await open({ kind: "project", project: "/p", path: "blob.bin" }, "blob.bin", "text");
       await waitFor(() => (q("[data-testid='file-quick-preview-error']")?.textContent ?? "").includes("二进制"), "binary placeholder");
     } finally {
       await act(async () => {
@@ -126,23 +143,141 @@ describe("FileQuickPreview", () => {
     }
   });
 
-  test("目录（not_a_file）→ 提示并转面板定位后关闭；不存在（not_found）→ 提示后关闭", async () => {
+  test("html：默认预览页是沙箱 iframe（allow-scripts、无 same-origin）srcDoc 为文件内容；切源码页显示高亮文本", async () => {
     const root = await mount();
     try {
-      globalThis.fetch = (async () =>
-        new Response(JSON.stringify({ error: { code: "not_a_file", message: "dir" } }), { status: 400, headers: { "content-type": "application/json" } })) as typeof fetch;
-      await open({ target: { kind: "project", project: "/p", path: "docs" }, display: "docs", preview: "text" });
+      routes.push({ match: (u) => u.includes("/api/fs/abs/file?"), res: { status: 200, body: { path: "/x/a.html", real: "/x/a.html", size: 60, truncated: false, binary: false, content: "<!doctype html><h1>你好</h1><script>alert(1)</script>" } } });
+      await open({ kind: "absolute", path: "/x/a.html" }, "/x/a.html", "text");
+      await waitFor(() => q("[data-testid='file-quick-preview-html']") !== null, "html iframe");
+      const iframe = q("[data-testid='file-quick-preview-html']") as HTMLIFrameElement;
+      expect(iframe.getAttribute("sandbox")).toBe("allow-scripts");
+      expect(iframe.getAttribute("srcdoc")).toContain("<h1>你好</h1>");
+      expect(q("[data-testid='file-quick-preview-sourceview']")?.getAttribute("data-mode")).toBe("html");
+      expect(q("[data-testid='file-quick-preview-text']")).toBeNull();
+      await act(async () => {
+        (q("[data-testid='file-quick-preview-tab-source']") as HTMLElement).click();
+      });
+      await waitFor(() => q("[data-testid='file-quick-preview-text']") !== null, "source tab");
+      expect(q("[data-testid='file-quick-preview-text']")?.textContent).toContain("alert(1)");
+      expect(q("[data-testid='file-quick-preview-html']")).toBeNull();
+      expect(document.querySelectorAll("[data-track='file-preview.tab']").length).toBe(2);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+    }
+  });
+
+  test("svg：预览页是图片（走 inline 字节流），源码页是 svg 文本", async () => {
+    const root = await mount();
+    try {
+      routes.push({ match: (u) => u.includes("/api/fs/abs/file?"), res: { status: 200, body: { path: "/x/a.svg", real: "/x/a.svg", size: 40, truncated: false, binary: false, content: "<svg xmlns=\"http://www.w3.org/2000/svg\"/>" } } });
+      await open({ kind: "absolute", path: "/x/a.svg" }, "/x/a.svg", "image");
+      await waitFor(() => q("[data-testid='file-quick-preview-image']") !== null, "svg image");
+      expect(q("[data-testid='file-quick-preview-image']")?.getAttribute("src")).toContain("/api/fs/abs/raw?");
+      expect(q("[data-testid='file-quick-preview-sourceview']")?.getAttribute("data-mode")).toBe("svg");
+      await act(async () => {
+        (q("[data-testid='file-quick-preview-tab-source']") as HTMLElement).click();
+      });
+      await waitFor(() => q("[data-testid='file-quick-preview-text']") !== null, "svg source");
+      expect(q("[data-testid='file-quick-preview-text']")?.textContent).toContain("<svg");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+    }
+  });
+
+  test("图片加载失败：探测 404 → 文案“路径不存在”+ warn 日志（含状态码、不含路径全文）+ 统计条目 failed", async () => {
+    const root = await mount();
+    try {
+      const png = "/root/media-samples/images/missing.png";
+      routes.push({ match: (u) => u.includes("/api/fs/abs/raw?") && u.includes("missing.png"), res: { status: 404, headers: { "content-type": "application/json" } } });
+      await open({ kind: "absolute", path: png }, png, "image");
+      await waitFor(() => q("[data-testid='file-quick-preview-error']") !== null, "error state");
+      // happy-dom 的 <img> 不发请求也不触发 onerror，这里直接驱动：模拟 onError 事件
+      const img = q("[data-testid='file-quick-preview-image']") as HTMLImageElement | null;
+      if (img) {
+        await act(async () => {
+          img.dispatchEvent(new Event("error"));
+        });
+      }
+      await waitFor(() => (q("[data-testid='file-quick-preview-error']")?.textContent ?? "").includes("路径不存在"), "not found copy");
+      const warn = newDiag().find((e) => e.mod === "filePath" && e.ev === "preview_failed");
+      expect(warn?.f).toMatchObject({ reason: "not_found", status: 404, stage: "media", kind: "image", ext: "png", outside: true });
+      expect(JSON.stringify(warn?.f ?? {})).not.toContain("missing.png");
+      expect(newDiag().some((e) => e.ev === "preview" && e.f?.track === "filePath.preview" && e.f?.detail === "failed")).toBe(true);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+    }
+  });
+
+  test("图片加载失败：探测 200 非图片 → 文案“浏览器无法解码”；探测抛错 → “网络中断”", async () => {
+    const root = await mount();
+    try {
+      routes.push({ match: (u) => u.includes("/api/fs/download?") && u.includes("weird"), res: { status: 200, headers: { "content-type": "text/plain", "content-range": "bytes 0-0/10" } } });
+      await open({ kind: "project", project: "/p", path: "weird.png" }, "weird.png", "image");
+      await act(async () => {
+        q("[data-testid='file-quick-preview-image']")?.dispatchEvent(new Event("error"));
+      });
+      await waitFor(() => (q("[data-testid='file-quick-preview-error']")?.textContent ?? "").includes("无法解码"), "decode copy");
+
+      routes.length = 0;
+      routes.push({ match: () => true, res: () => { throw new TypeError("Failed to fetch"); } });
+      await open({ kind: "project", project: "/p", path: "net.png" }, "net.png", "image");
+      await act(async () => {
+        q("[data-testid='file-quick-preview-image']")?.dispatchEvent(new Event("error"));
+      });
+      await waitFor(() => (q("[data-testid='file-quick-preview-error']")?.textContent ?? "").includes("网络"), "network copy");
+      expect(newDiag().filter((e) => e.ev === "preview_failed").map((e) => e.f?.reason)).toEqual(expect.arrayContaining(["decode", "network"]));
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+    }
+  });
+
+  test("PDF：探测不是 200/pdf → 不嵌 iframe，按原因给文案", async () => {
+    const root = await mount();
+    try {
+      routes.push({ match: (u) => u.includes("/api/fs/abs/raw?"), res: { status: 404, headers: { "content-type": "application/json" } } });
+      await open({ kind: "absolute", path: "/x/none.pdf" }, "/x/none.pdf", "pdf");
+      await waitFor(() => (q("[data-testid='file-quick-preview-error']")?.textContent ?? "").includes("路径不存在"), "pdf not found");
+      expect(q("[data-testid='file-quick-preview-pdf']")).toBeNull();
+      routes.length = 0;
+      routes.push({ match: (u) => u.includes("/api/fs/abs/raw?"), res: { status: 200, headers: { "content-type": "application/pdf", "content-range": "bytes 0-0/100" } } });
+      await open({ kind: "absolute", path: "/x/ok.pdf" }, "/x/ok.pdf", "pdf");
+      await waitFor(() => q("[data-testid='file-quick-preview-pdf']") !== null, "pdf iframe");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+    }
+  });
+
+  test("文本拉取：目录（not_a_file）→ 提示并转面板定位后关闭；不存在 → 提示后关闭；服务端 500 → 带错误码文案", async () => {
+    const root = await mount();
+    try {
+      routes.push({ match: (u) => u.includes("/api/fs/file?") && u.includes("docs"), res: { status: 400, body: { error: { code: "not_a_file", message: "dir" } } } });
+      await open({ kind: "project", project: "/p", path: "docs" }, "docs", "text");
       await waitFor(() => useUiStore.getState().fileReveal !== null, "reveal issued");
       expect(useUiStore.getState().fileReveal?.target).toEqual({ kind: "project", project: "/p", path: "docs" });
       expect(useUiStore.getState().quickPreview).toBeNull();
       expect(useUiStore.getState().notifications.some((n) => n.text.includes("目录"))).toBe(true);
 
-      globalThis.fetch = (async () =>
-        new Response(JSON.stringify({ error: { code: "not_found", message: "x" } }), { status: 404, headers: { "content-type": "application/json" } })) as typeof fetch;
-      await open({ target: { kind: "absolute", path: "/nope/x.txt" }, display: "/nope/x.txt", preview: "text" });
+      routes.length = 0;
+      routes.push({ match: (u) => u.includes("/api/fs/abs/file?") && u.includes("nope"), res: { status: 404, body: { error: { code: "not_found", message: "x" } } } });
+      await open({ kind: "absolute", path: "/nope/x.txt" }, "/nope/x.txt", "text");
       await waitFor(() => useUiStore.getState().quickPreview === null, "closed on 404");
       expect(useUiStore.getState().notifications.some((n) => n.text.includes("/nope/x.txt"))).toBe(true);
-      expect(useUiStore.getState().fileReveal?.target).toEqual({ kind: "project", project: "/p", path: "docs" });
+
+      routes.length = 0;
+      routes.push({ match: (u) => u.includes("/api/fs/abs/file?") && u.includes("boom"), res: { status: 500, body: { error: { code: "internal", message: "boom" } } } });
+      await open({ kind: "absolute", path: "/x/boom.txt" }, "/x/boom.txt", "text");
+      await waitFor(() => (q("[data-testid='file-quick-preview-error']")?.textContent ?? "").includes("internal"), "server error copy");
+      expect(newDiag().some((e) => e.ev === "preview_failed" && e.f?.reason === "server_error" && e.f?.status === 500)).toBe(true);
     } finally {
       await act(async () => {
         root.unmount();
@@ -153,14 +288,14 @@ describe("FileQuickPreview", () => {
   test("Esc 关闭；「在面板中打开」发定位并关闭", async () => {
     const root = await mount();
     try {
-      await open({ target: { kind: "project", project: "/p", path: "i.png" }, display: "i.png", preview: "image" });
+      await open({ kind: "project", project: "/p", path: "i.png" }, "i.png", "image");
       await act(async () => {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
       });
       expect(useUiStore.getState().quickPreview).toBeNull();
       expect(q("[data-testid='file-quick-preview']")).toBeNull();
 
-      await open({ target: { kind: "project", project: "/p", path: "i.png" }, display: "i.png", preview: "image" });
+      await open({ kind: "project", project: "/p", path: "i.png" }, "i.png", "image");
       await act(async () => {
         (q("[data-testid='file-quick-preview-reveal']") as HTMLElement).click();
       });

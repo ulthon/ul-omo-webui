@@ -59,6 +59,25 @@ export function mediaKindOf(path: string): MediaKind | null {
   return MEDIA_EXT_KIND[name.slice(dot + 1).toLowerCase()] ?? null;
 }
 
+/** 预览弹框里“预览 / 源码”可切换的文本型文件（2026-12-02）：html 用沙箱 iframe 渲染、markdown 用聊天同款渲染、
+ *  svg 用图片渲染；其余文本只有源码，媒体只有预览 */
+export type SourceViewMode = "html" | "markdown" | "svg";
+const SOURCE_VIEW_EXT: Record<string, SourceViewMode> = {
+  html: "html",
+  htm: "html",
+  xhtml: "html",
+  md: "markdown",
+  markdown: "markdown",
+  svg: "svg",
+};
+
+export function sourceViewModeOf(path: string): SourceViewMode | null {
+  const name = baseName(path);
+  const dot = name.lastIndexOf(".");
+  if (dot < 0) return null;
+  return SOURCE_VIEW_EXT[name.slice(dot + 1).toLowerCase()] ?? null;
+}
+
 /** 人类可读文件大小 */
 export function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`;
