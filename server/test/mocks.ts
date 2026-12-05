@@ -44,6 +44,14 @@ export class FakeRpcClient implements EngineClientLike {
   /** 会话绑定 open：超时之后的 open 被宿主拒 session_path_in_use（自己上一次打开还在处理中，
    *  2026-11-30 隔离实例实测形态）。true = 一直拒；数字 = 拒这么多次后放行（迟到打开完成）。 */
   bindInUseAfterTimeout: boolean | number = false
+  /** 会话绑定 open：超时之后的 open 被宿主拒 retirement_store_unavailable（senpi 2026.12.3 起 open 前先取
+   *  会话退休锁且持有到打开完成，自己上一次打开还在处理时重发撞锁的形态，2026-12-05 UA3 实录）。
+   *  true = 一直拒；数字 = 拒这么多次后放行（迟到打开完成）。action 由 bindRetirementAction 定。 */
+  bindRetirementLockAfterTimeout: boolean | number = false
+  /** 会话绑定 open：不管有没有先行超时，每次 open 都拒 retirement_store_unavailable（首发即撞锁 / 存储坏了）。 */
+  bindRetirementRefuse = false
+  /** retirement_store_unavailable 拒绝里带的 errorData.action（缺省取锁路径的 check_retirement_store_and_retry）。 */
+  bindRetirementAction = "check_retirement_store_and_retry"
   /** 会话绑定 open：宿主立刻拒 session_held（会话正被另一个引擎进程占住，带占用者 pid 与目录）。 */
   bindHeld = false
   private timedOut = false
@@ -107,6 +115,21 @@ export class FakeRpcClient implements EngineClientLike {
         if (remaining > 0) {
           if (remaining !== Infinity) this.bindInUseAfterTimeout = remaining - 1
           return { success: false, data: {}, error: "session_path_in_use" } as unknown as { success: boolean; data: unknown }
+        }
+      }
+      const retirementRefusal = () =>
+        ({
+          success: false,
+          data: {},
+          error: "retirement_store_unavailable",
+          errorData: { store: "retired-sessions", action: this.bindRetirementAction },
+        }) as unknown as { success: boolean; data: unknown }
+      if (this.bindRetirementRefuse) return retirementRefusal()
+      if (this.bindRetirementLockAfterTimeout && this.timedOut) {
+        const remaining = typeof this.bindRetirementLockAfterTimeout === "number" ? this.bindRetirementLockAfterTimeout : Infinity
+        if (remaining > 0) {
+          if (remaining !== Infinity) this.bindRetirementLockAfterTimeout = remaining - 1
+          return retirementRefusal()
         }
       }
       if (this.bindHeld) {

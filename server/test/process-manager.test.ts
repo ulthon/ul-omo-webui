@@ -1810,6 +1810,128 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7；2026-11-27 
       }
     })
 
+    test("(i4) 超时后重发撞上会话退休锁（retirement_store_unavailable / check_retirement_store_and_retry，senpi 2026.12.3 形态）→ 同进程继续重发等，自己上次打开随后完成 → ready 不重拉", async () => {
+      const warnSpy = vi.spyOn(log, "warn")
+      const h = makeGateHarness({
+        startupPatienceMs: 60_000,
+        inUseOpenWaitMs: 2_000,
+        fakeSetup: (fake, _n, probe) => {
+          fake.boundOpenReplyTimeouts = 1
+          fake.bindRetirementLockAfterTimeout = 3 // 撞锁 3 次后迟到的打开完成
+          const orig = fake.send.bind(fake)
+          fake.send = async (message) => {
+            if ((message as { type?: string }).type === "open_session") {
+              probe.cpuTicksByPid.set(fake.pid, (probe.cpuTicksByPid.get(fake.pid) ?? 0) + 1500)
+            }
+            return orig(message)
+          }
+        },
+      })
+      try {
+        const snap = await h.m.ensureRunning(h.sess, PROJ)
+        expect(snap.state).toBe("ready")
+        expect(h.fakes.length).toBe(1) // 不判死换代重拉（2026-12-05 UA3 线上正是每轮 30s+2.6s 被杀重来）
+        expect(h.fakes[0].stopCount).toBe(0)
+        expect(h.fakes[0].boundOpened).toHaveLength(5) // 首发超时 → 撞锁 3 次 → 第 5 次成功
+        expect(h.events.some((e) => e.type === "process_crashed")).toBe(false)
+        expect(warnSpy.mock.calls.filter((c) => c[0] === "engine" && c[1] === "startup_wait" && c[2]?.reason === "in_use").length).toBeGreaterThanOrEqual(1)
+        expect(warnSpy.mock.calls.some((c) => c[1] === "start_failed" || c[1] === "startup_in_use_exhausted")).toBe(false)
+      } finally {
+        await cleanupGate(h)
+        warnSpy.mockRestore()
+      }
+    })
+
+    test("(i5) 超时后重发一直撞退休锁，等满上限仍被拒 → 判失败（原因带 retirement_store_unavailable 与 session_in_use，不叫卡死）；连续两次 → unavailable", async () => {
+      const warnSpy = vi.spyOn(log, "warn")
+      const h = makeGateHarness({
+        startupPatienceMs: 60_000,
+        inUseOpenWaitMs: 200, // 夹具重发间隔 20ms：上限内约十次重发
+        fakeSetup: (fake, _n, probe) => {
+          fake.boundOpenReplyTimeouts = 1
+          fake.bindRetirementLockAfterTimeout = true
+          const orig = fake.send.bind(fake)
+          fake.send = async (message) => {
+            if ((message as { type?: string }).type === "open_session") {
+              probe.cpuTicksByPid.set(fake.pid, (probe.cpuTicksByPid.get(fake.pid) ?? 0) + 1500)
+            }
+            return orig(message)
+          }
+        },
+      })
+      try {
+        const snap = await h.m.ensureRunning(h.sess, PROJ)
+        expect(snap.state).toBe("backoff")
+        expect(snap.lastError).toContain("retirement_store_unavailable")
+        expect(snap.lastError).toContain("session_in_use")
+        expect(snap.lastError).not.toContain("引擎启动卡死")
+        expect(h.fakes[0].boundOpened.length).toBeGreaterThanOrEqual(3) // 同进程继续重发，不是一次就杀
+        expect(warnSpy.mock.calls.some((c) => c[0] === "engine" && c[1] === "startup_in_use_exhausted")).toBe(true)
+        await waitFor(() => h.m.getStatus(h.sess)?.state === "unavailable")
+        expect(h.fakes.length).toBe(2)
+        expect(h.events.find((e) => e.type === "engine_unavailable")).toMatchObject({ stalled: true })
+      } finally {
+        await cleanupGate(h)
+        warnSpy.mockRestore()
+      }
+    })
+
+    test("(i6) 没有先行超时、首发即被拒 retirement_store_unavailable → 硬失败不重发；start_failed 日志结构化带引擎错误码与 errorData", async () => {
+      const warnSpy = vi.spyOn(log, "warn")
+      const h = makeGateHarness({
+        startupPatienceMs: 60_000,
+        fakeSetup: (fake) => {
+          fake.bindRetirementRefuse = true
+        },
+      })
+      try {
+        const snap = await h.m.ensureRunning(h.sess, PROJ)
+        expect(snap.state).toBe("backoff")
+        expect(snap.lastError).toContain("retirement_store_unavailable")
+        expect(snap.lastError).toContain("check_retirement_store_and_retry")
+        expect(snap.lastError).not.toContain("session_opening")
+        expect(h.fakes[0].boundOpened).toHaveLength(1) // 不是「引擎未应答」超时：不重发
+        const failed = warnSpy.mock.calls.find((c) => c[0] === "engine" && c[1] === "start_failed")
+        expect(failed).toBeDefined()
+        expect(failed?.[2]).toMatchObject({
+          step: "session_bind",
+          engineCode: "retirement_store_unavailable",
+          engineData: '{"store":"retired-sessions","action":"check_retirement_store_and_retry"}',
+        })
+      } finally {
+        await cleanupGate(h)
+        warnSpy.mockRestore()
+      }
+    })
+
+    test("(i7) 超时后重发被拒 retirement_store_unavailable 但 action 是 repair_retirement_store（存储本身坏了）→ 不当成仍在打开，硬失败", async () => {
+      const h = makeGateHarness({
+        startupPatienceMs: 60_000,
+        inUseOpenWaitMs: 2_000,
+        fakeSetup: (fake, _n, probe) => {
+          fake.boundOpenReplyTimeouts = 1
+          fake.bindRetirementLockAfterTimeout = true
+          fake.bindRetirementAction = "repair_retirement_store"
+          const orig = fake.send.bind(fake)
+          fake.send = async (message) => {
+            if ((message as { type?: string }).type === "open_session") {
+              probe.cpuTicksByPid.set(fake.pid, (probe.cpuTicksByPid.get(fake.pid) ?? 0) + 1500)
+            }
+            return orig(message)
+          }
+        },
+      })
+      try {
+        const snap = await h.m.ensureRunning(h.sess, PROJ)
+        expect(snap.state).toBe("backoff")
+        expect(snap.lastError).toContain("retirement_store_unavailable，repair_retirement_store")
+        expect(snap.lastError).not.toContain("session_opening")
+        expect(h.fakes[0].boundOpened).toHaveLength(2) // 首发超时 → 重发一次被拒即判失败，不再每秒重发
+      } finally {
+        await cleanupGate(h)
+      }
+    })
+
     test("(j) 会话正被另一个引擎进程占住（宿主立刻拒 session_held）→ 原因带占用者且不重发；连续两次 → unavailable", async () => {
       const h = makeGateHarness({
         fakeSetup: (fake) => {

@@ -486,10 +486,25 @@ function isEngineReplyTimeout(err: unknown): boolean {
   return /Timeout waiting for response to open_session\b/.test(err.message)
 }
 
-/** 超时后重发被拒 session_path_in_use（openBoundSession 的 [session_opening] 标记）：自己上一次
- *  打开还在同一进程里处理，启动耐心继续等而不是判失败。 */
+/** 超时后重发被拒 session_path_in_use / retirement_store_unavailable（openBoundSession 的 [session_opening]
+ *  标记）：自己上一次打开还在同一进程里处理，启动耐心继续等而不是判失败。 */
 function isOpenStillInProgress(err: unknown): boolean {
   return err instanceof Error && err.message.startsWith("[session_opening]")
+}
+
+/** 引擎结构化拒绝 open 时附在抛出 Error 上的引擎侧错误码与 errorData。start_failed 日志按字段落，
+ *  不再只靠 message 的 300 字截断（2026-12-05 UA3 排查：errorData.action 正好被截掉，全文只剩页面弹框）。 */
+const ENGINE_REFUSAL = "engineRefusal"
+interface EngineRefusal {
+  code: string
+  data?: unknown
+}
+function withRefusal(err: Error, code: string, data?: unknown): Error {
+  return Object.assign(err, { [ENGINE_REFUSAL]: { code, data } satisfies EngineRefusal })
+}
+function refusalOf(err: unknown): EngineRefusal | undefined {
+  if (!(err instanceof Error)) return undefined
+  return (err as Error & Record<string, unknown>)[ENGINE_REFUSAL] as EngineRefusal | undefined
 }
 
 const DEFAULT_FACTORY: EngineClientFactory = (opts) => new RpcClient(opts)
@@ -884,11 +899,12 @@ export class EngineProcessManager {
       })
       phases.retries += bind.retries
       // 卡死两种形态：应答窗内 CPU 时间不涨（withStartupPatience 判定）；或超时后重发被宿主拒
-      // session_path_in_use（宿主迟到的 open 处理 + 工作线程无进展隔离）——后者进程其实很忙，
-      // CPU 判不出来，按重发后仍失败识别，同样计入连续卡死
+      // session_path_in_use / retirement_store_unavailable（宿主迟到的 open 处理 + 工作线程无进展隔离）——
+      // 后者进程其实很忙，CPU 判不出来，按重发后仍失败识别，同样计入连续卡死
       const bindMsg = bindError instanceof Error ? bindError.message : ""
       const held = bindMsg.startsWith("[session_held]")
-      const doomed = bind.stalled || held || (bind.retries > 0 && bindMsg.includes("session_path_in_use"))
+      const refusedAfterTimeout = bindMsg.includes("session_path_in_use") || bindMsg.includes("retirement_store_unavailable")
+      const doomed = bind.stalled || held || (bind.retries > 0 && refusedAfterTimeout)
       engine.stalledStarts = doomed ? engine.stalledStarts + 1 : 0
       if (!bind.ok) {
         if (bindError instanceof Error && bindError.message.startsWith("[probe_gate_failed]")) {
@@ -915,7 +931,7 @@ export class EngineProcessManager {
           // 2026-11-28：这种形态线上也出现在“会话正被命令行开着”时（打开请求等满 30s 才被拒），
           // 不一定是卡死，原因文案要把两种可能都说清
           throw new Error(
-            `[session_in_use] 会话绑定失败：打开请求超时后，重发一直被引擎拒绝（session_path_in_use），等满上限仍无进展。这个会话可能正被另一个引擎打开着（命令行或另一个网页版实例开着同一会话），如果是请先在那边退出再重发；也可能是宿主把这次打开卡住了。上次错误：${
+            `[session_in_use] 会话绑定失败：打开请求超时后，重发一直被引擎拒绝（session_path_in_use 或 retirement_store_unavailable），等满上限仍无进展。这个会话可能正被另一个引擎打开着（命令行或另一个网页版实例开着同一会话），如果是请先在那边退出再重发；也可能是宿主把这次打开卡住了。上次错误：${
               bindMsg || String(bindError)
             }`,
           )
@@ -948,8 +964,10 @@ export class EngineProcessManager {
       this.rescheduleIdleCheck(engine)
     } catch (err) {
       engine.lastError = err instanceof Error ? err.message : String(err)
-      // 失败摘要要在进程丢弃前记：阶段、各段耗时（含失败所在段的已耗时）、当时的常驻内存
+      // 失败摘要要在进程丢弃前记：阶段、各段耗时（含失败所在段的已耗时）、当时的常驻内存；
+      // 引擎结构化拒绝时另落引擎侧错误码与 errorData（message 有 300 字截断）
       enter(step)
+      const refusal = refusalOf(err)
       log.warn("engine", "start_failed", {
         proj: engine.projectPath,
         sess: engine.sessionPath,
@@ -959,6 +977,7 @@ export class EngineProcessManager {
         ...phases,
         rssMB: this.rssMbOf(engine),
         err: engine.lastError.slice(0, 300),
+        ...(refusal ? { engineCode: refusal.code, engineData: refusal.data === undefined ? undefined : JSON.stringify(refusal.data).slice(0, 300) } : {}),
       })
       await this.discardClient(engine)
       this.scheduleRestart(engine)
@@ -994,34 +1013,73 @@ export class EngineProcessManager {
       throw new Error(`[session_bind_failed] 会话绑定 open 调用失败（${engine.sessionPath}）：${detail.slice(0, 200)}`)
     }
     const state = res?.success === true && typeof res.data === "object" && res.data !== null ? res.data.state : undefined
+    // 引擎结构化拒绝：error + errorData；抛出的 Error 随身带上（start_failed 日志按字段落）
+    const refused = res?.success === false ? (res as { error?: unknown; errorData?: unknown }) : undefined
     // 会话正被另一个引擎进程占住（2026-11-28 隔离实例实测：宿主立刻拒，错误码 session_held，
     // errorData.holders 带占用进程 pid 与目录）——说清楚是谁占着，不让它走 5 次重拉
-    if (res?.success === false && (res as { error?: unknown }).error === "session_held") {
-      const holders = ((res as { errorData?: { holders?: unknown } }).errorData?.holders ?? []) as Array<{ pid?: unknown; cwd?: unknown }>;
+    if (refused?.error === "session_held") {
+      const holders = ((refused.errorData as { holders?: unknown } | undefined)?.holders ?? []) as Array<{ pid?: unknown; cwd?: unknown }>;
       const who =
         holders
           .map((h) => `pid ${String(h.pid)}${typeof h.cwd === "string" ? `，目录 ${h.cwd}` : ""}`)
           .join("；") || "未知进程";
-      throw new Error(`[session_held] 会话正被另一个引擎进程占用（${who}）：请先在那边关闭这个会话再重发（${engine.sessionPath}）`);
+      throw withRefusal(
+        new Error(`[session_held] 会话正被另一个引擎进程占用（${who}）：请先在那边关闭这个会话再重发（${engine.sessionPath}）`),
+        "session_held",
+        refused.errorData,
+      );
     }
     // 重发的 open 被拒 session_path_in_use：紧跟在本进程的一次「未应答」超时之后，就是自己上一次打开
     // 还没处理完（2026-11-30 隔离实例实证：客户端到期丢弃回执后，第一次打开在同一进程里 3–29s 后完成，
     // 完成前同路径 open 一律被拒，完成后重发即成功；list_sessions 行 status 由 opening 变 open）→
     // 不算失败，交给启动耐心同进程继续等。没有先行超时却收到它，才是别处在打开或宿主卡住
-    if (res?.success === false && (res as { error?: unknown }).error === "session_path_in_use") {
+    if (refused?.error === "session_path_in_use") {
       if (afterReplyTimeout) {
-        throw new Error(`[session_opening] 上次打开请求超时后仍在处理中，重发被拒（session_path_in_use）：${engine.sessionPath}`)
+        throw withRefusal(
+          new Error(`[session_opening] 上次打开请求超时后仍在处理中，重发被拒（session_path_in_use）：${engine.sessionPath}`),
+          "session_path_in_use",
+          refused.errorData,
+        )
       }
-      throw new Error(
-        `[session_bind_failed] 会话绑定 open 被拒（session_path_in_use）：会话正被另一个引擎打开着（命令行或另一个网页版实例开着同一会话），或宿主在应答期限之后才处理上一次 open（${engine.sessionPath}）`,
+      throw withRefusal(
+        new Error(
+          `[session_bind_failed] 会话绑定 open 被拒（session_path_in_use）：会话正被另一个引擎打开着（命令行或另一个网页版实例开着同一会话），或宿主在应答期限之后才处理上一次 open（${engine.sessionPath}）`,
+        ),
+        "session_path_in_use",
+        refused.errorData,
+      )
+    }
+    // 重发的 open 被拒 retirement_store_unavailable：senpi 2026.12.3 起 open 前先取会话退休锁
+    // （<agentDir>/retired-sessions/<id>.json.lock），锁持有到打开完成才放；自己上一次打开还在处理时
+    // 重发撞锁，proper-lockfile 退避约 1.6s 后 ELOCKED，被 lockRetirement 的 catch-all 包成这个码，
+    // 根本到不了 session_path_in_use（2026-12-05 UA3 148MB 老会话 9 次失败全是此形态：startup_wait
+    // 整 30s 后 2.6s 失败）→ 同样是「自己上一次打开还没处理完」，交给启动耐心同进程继续等。
+    // 只认 check_retirement_store_and_retry（取锁路径）；repair_retirement_store 是存储本身坏了（权限/
+    // 磁盘），等不出来。没有先行超时却收到它，首发就撞锁，也不是等能解决的，按失败处理并带出 errorData。
+    if (refused?.error === "retirement_store_unavailable") {
+      const action = String((refused.errorData as { action?: unknown } | undefined)?.action ?? "")
+      if (afterReplyTimeout && action === "check_retirement_store_and_retry") {
+        throw withRefusal(
+          new Error(`[session_opening] 上次打开请求超时后仍在处理中，重发撞上会话退休锁（retirement_store_unavailable）：${engine.sessionPath}`),
+          "retirement_store_unavailable",
+          refused.errorData,
+        )
+      }
+      throw withRefusal(
+        new Error(
+          `[session_bind_failed] 会话绑定 open 被拒（retirement_store_unavailable${action ? `，${action}` : ""}）：引擎的会话退休存储 <agentDir>/retired-sessions 不可用，或首发即被别的打开占着锁，请检查后重发（${engine.sessionPath}）`,
+        ),
+        "retirement_store_unavailable",
+        refused.errorData,
       )
     }
     const claimedPath = typeof state?.sessionFile === "string" ? state.sessionFile : undefined
     const claimedId = typeof state?.sessionId === "string" ? state.sessionId : undefined
     if (res?.success !== true || !claimedPath || !claimedId || resolve(claimedPath) !== resolve(engine.sessionPath)) {
-      throw new Error(
+      const err = new Error(
         `[session_bind_failed] 会话绑定 open 未认领绑定路径（${engine.sessionPath}）：${JSON.stringify(res)?.slice(0, 300)}`,
       )
+      throw refused ? withRefusal(err, String(refused.error), refused.errorData) : err
     }
     if (!mustPersist) return
     // 有界等待绑定文件落盘（时钟可注入 now，等待步进走 probe.sleep 可注入；真实时钟
