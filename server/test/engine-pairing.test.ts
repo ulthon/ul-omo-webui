@@ -60,6 +60,17 @@ function normVer(v: string): string {
   return v.replace(/(^|\.)0+(\d)/g, "$1$2");
 }
 
+/** 实装引擎运行时打包产物：dist/bundle 下全部 .js（递归）。chunk 文件名带内容哈希，
+ *  随版本变，不写死文件名。 */
+function collectEngineBundleJs(dir: string, acc: string[] = []): string[] {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) collectEngineBundleJs(p, acc);
+    else if (e.name.endsWith(".js")) acc.push(p);
+  }
+  return acc;
+}
+
 describe("引擎官配守护（engine-upgrade 2026-10-30 todo 7）", () => {
   test("双 package.json 声明版本 === 实装树版本（omo-ai 与 @code-yeongyu/senpi）", () => {
     expect(normVer(omoPkg.version)).toBe(normVer(rootPkg.dependencies["omo-ai"]));
@@ -84,16 +95,27 @@ describe("引擎官配守护（engine-upgrade 2026-10-30 todo 7）", () => {
   });
 
   test("实装引擎暴露 RPC 能力令牌：extension_events 与 question 字面量在位", () => {
-    const cap = readFileSync(
-      join(pkgsDir, "@code-yeongyu", "senpi", "dist", "modes", "rpc", "custom-capability.js"),
-      "utf8",
-    );
-    expect(cap).toContain("extension_events");
-    expect(cap).toContain("question");
+    // omo-ai 5.1.87 起 postinstall（bin/senpi-patch.mjs 的 prepareInstalledEngine）把引擎
+    // 裁成只留 bundle 与 .d.ts，dist/modes/rpc/custom-capability.js 这类单文件 JS 不再随
+    // 安装树存在，令牌常量住进打包 chunk：按 dist/bundle 下全部打包 JS 全文找。
+    const bundle = collectEngineBundleJs(join(pkgsDir, "@code-yeongyu", "senpi", "dist", "bundle"))
+      .map((p) => readFileSync(p, "utf8"))
+      .join("\n");
+    expect(bundle).toMatch(/EXTENSION_EVENTS_CAPABILITY=["']extension_events["']/);
+    expect(bundle).toMatch(/QUESTION_CAPABILITY=["']question["']/);
   });
 
   test("入口在位：包主入口与 dist/bundle/cli.js 可达（裸导入解析目标存在）", () => {
-    expect(existsSync(join(pkgsDir, "@code-yeongyu", "senpi", "dist", "index.js"))).toBe(true);
-    expect(existsSync(join(pkgsDir, "@code-yeongyu", "senpi", "dist", "bundle", "cli.js"))).toBe(true);
+    // 包主入口按 exports["."] 声明解析（senpi 2026.12.3 起是 dist/bundle/index.js，
+    // 旧版是 dist/index.js），引擎拉起入口按 bin 声明解析——两者都是 webui 运行时
+    // 实际走的路径（裸导入 @code-yeongyu/senpi、RpcClient 的 cliPath）。
+    const senpiRoot = join(pkgsDir, "@code-yeongyu", "senpi");
+    const senpiPkgJson = readJson(join(senpiRoot, "package.json"));
+    const dotExport = senpiPkgJson.exports?.["."] ?? {};
+    const mainTarget: unknown = dotExport.import ?? dotExport.default ?? senpiPkgJson.main;
+    expect(typeof mainTarget).toBe("string");
+    expect(existsSync(join(senpiRoot, String(mainTarget).replace(/^\.\//, "")))).toBe(true);
+    expect(typeof senpiPkgJson.bin?.senpi).toBe("string");
+    expect(existsSync(join(senpiRoot, senpiPkgJson.bin.senpi))).toBe(true);
   });
 });
