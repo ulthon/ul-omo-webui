@@ -58,13 +58,17 @@ export const notes = {
   edit: {
     titlePlaceholder: "标题",
     titleAria: "笔记标题",
-    tagsPlaceholder: "标签（逗号分隔，可留空）",
+    tagsPlaceholder: "标签（空格分隔，可留空）",
     tagsAria: "笔记标签",
+    tagRemove: "移除标签 {tag}",
+    tagSuggestions: "匹配的已有标签",
     contentPlaceholder: "正文",
     contentAria: "笔记正文",
-    // 附件（2026-11-26）：粘贴/按钮上传、chip 三态、复制路径
+    // 附件（2026-11-26）：粘贴/按钮上传、chip 三态、复制路径；预览/下载（2026-12-03：点文件名走聊天同款快速预览）
     attachTitle: "添加附件（也可直接粘贴文件）",
     attachAria: "添加附件",
+    attachmentPreview: "预览",
+    attachmentDownload: "下载附件",
     attachmentCopyPath: "复制附件路径",
     attachmentPathCopied: "已复制附件路径",
     attachmentRemove: "移除附件",

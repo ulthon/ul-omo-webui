@@ -50,6 +50,11 @@ function pasteEvent(files) {
   return ev;
 }
 
+/** 等一个确定事件，带上限（到点拒绝，不靠定时等待） */
+function withTimeout(promise, ms) {
+  return Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), ms))]);
+}
+
 async function mount(component, props) {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -179,6 +184,18 @@ describe("行内编辑器附件", () => {
       resolveUpload = r;
     });
     const { calls, props } = setupEditor({ upload: () => pending });
+    // 落定后的收起保存经 setTimeout(0) 兑现，不保证落在同一个 act 窗口内（Node 事件循环里 act 的
+    // 收尾检查与 timer 先后不定）：订阅 create 被调用这一确定事件再断言，不靠时序运气
+    let signalCreate;
+    const createCalled = new Promise((r) => {
+      signalCreate = r;
+    });
+    const createImpl = notesApiMod.notesApi.create;
+    notesApiMod.notesApi.create = async (body) => {
+      const res = await createImpl(body);
+      signalCreate();
+      return res;
+    };
     const { container } = await mount(NoteInlineEditor, props);
     const textarea = container.querySelector('[data-testid="note-content-input"]');
     await act(async () => {
@@ -199,6 +216,8 @@ describe("行内编辑器附件", () => {
       await pending;
     });
     expect(container.querySelector('[data-testid="note-editor-attachment-chip"]')).toBeNull();
+    await withTimeout(createCalled, 2000);
+    await act(async () => {});
     expect(calls.create).toHaveLength(1);
     expect(calls.create[0].attachments).toEqual([{ ...ENTRY, name: "slow.txt" }]);
   });
@@ -283,5 +302,42 @@ describe("平铺卡片附件条目", () => {
     document.body.innerHTML = "";
     const plain = await mount(NoteFlatCard, { note: { ...note, attachments: [] }, project: PROJECT, onClick: () => {} });
     expect(plain.container.querySelector('[data-testid="note-attachments"]')).toBeNull();
+  });
+
+  test("点文件名（2026-12-03）：有可预览档位走快速预览（absolute 目标、按扩展名分档、不冒泡），无扩展名不拦默认下载；下载图标恒在", async () => {
+    let cardClicks = 0;
+    const png = { path: "/data/note-attachments/ab12/note-2-0123456789-截图.png", name: "截图.png", bytes: 2048 };
+    const noext = { path: "/data/note-attachments/ab12/note-3-0123456789-file", name: "file", bytes: 5 };
+    const note = { id: "n1", title: "t", content: "c", preview: "c", tags: [], attachments: [png, ENTRY, noext], updatedAt: "2026-01-01T00:00:00.000Z", deletedAt: null };
+    useUiStore.setState({ quickPreview: null });
+    const { container } = await mount(NoteFlatCard, { note, project: PROJECT, onClick: () => (cardClicks += 1) });
+    const items = [...container.querySelectorAll('[data-testid="note-attachment-item"]')];
+    expect(items.map((el) => el.getAttribute("data-preview-kind"))).toEqual(["image", "text", null]);
+    // 图片：拦默认导航，开快速预览（附件 path 是服务器绝对路径 → absolute 目标，与聊天路径预览同层）
+    let prevented = false;
+    await act(async () => {
+      const ev = new MouseEvent("click", { bubbles: true, cancelable: true });
+      items[0].querySelector('[data-testid="note-attachment-item-link"]').dispatchEvent(ev);
+      prevented = ev.defaultPrevented;
+    });
+    expect(prevented).toBe(true);
+    expect(useUiStore.getState().quickPreview).toMatchObject({
+      index: 0,
+      // 同卡片的附件成组（2026-12-03 左右切换）：可预览的两项，无扩展名的不入组
+      items: [
+        { target: { kind: "absolute", path: png.path }, display: png.path, preview: "image" },
+        { target: { kind: "absolute", path: ENTRY.path }, display: ENTRY.path, preview: "text" },
+      ],
+    });
+    expect(cardClicks).toBe(0);
+    // 下载图标：按项目定位、带 download 属性
+    const dl = items[0].querySelector('[data-testid="note-attachment-item-download"]');
+    expect(dl).not.toBeNull();
+    expect(dl.getAttribute("href")).toBe(`/api/notes/attachments?project=%2Fp1&path=${encodeURIComponent(png.path)}`);
+    expect(dl.hasAttribute("download")).toBe(true);
+    // 无扩展名：不可预览 → 不拦默认（新标签页下载），不开预览；链接 title 为下载文案
+    useUiStore.setState({ quickPreview: null });
+    expect(items[2].querySelector('[data-testid="note-attachment-item-link"]').getAttribute("title")).toBe("下载附件");
+    expect(items[0].querySelector('[data-testid="note-attachment-item-link"]').getAttribute("title")).toBe("预览");
   });
 });

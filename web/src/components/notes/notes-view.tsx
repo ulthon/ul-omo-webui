@@ -20,7 +20,7 @@ import { NoteFlatCard } from "./note-flat-card";
 import { notesApi, type NoteData, type NoteListItem } from "./notes-api";
 import { TrashNoteCard } from "./notes-trash";
 import { CenteredHint, EmptyState } from "./notes-empty";
-import { collectTags, deriveDisplayTitle, filterNotesByTag } from "./notes-logic";
+import { collectTags, deriveDisplayTitle, filterNotesByTag, recentTags } from "./notes-logic";
 
 type LoadState =
   | { phase: "loading" }
@@ -266,6 +266,7 @@ function NotesViewInner({ project, dirtyRef }: { project: string; dirtyRef: { cu
                 noteId={null}
                 project={project}
                 dirtyRef={dirtyRef}
+                knownTags={recentTags(allNotes)}
                 onSaved={() => {
                   setExpandedId(null);
                   onChanged();
@@ -289,6 +290,7 @@ function NotesViewInner({ project, dirtyRef }: { project: string; dirtyRef: { cu
                     noteId={note.id}
                     project={project}
                     dirtyRef={dirtyRef}
+                    knownTags={recentTags(allNotes)}
                     initial={toInitialData(note, project)}
                     onSaved={() => {
                       setExpandedId(null);

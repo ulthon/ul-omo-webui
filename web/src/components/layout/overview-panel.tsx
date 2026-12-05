@@ -23,6 +23,7 @@ import { toUsageStats, type UsageStats } from "@/components/chat/status-bar-data
 import { notesApi, type NoteListItem } from "@/components/notes/notes-api";
 import { NoteInlineEditor } from "@/components/notes/note-inline-editor";
 import { NoteFlatCard } from "@/components/notes/note-flat-card";
+import { recentTags } from "@/components/notes/notes-logic";
 import { OverviewPlan } from "@/components/layout/overview-plan";
 import { OverviewEngine } from "@/components/layout/overview-engine";
 import { EngineDiagnosticsFold } from "@/components/engines/engine-diagnostics-fold";
@@ -162,6 +163,8 @@ function OverviewNotes() {
   const project = useActiveProject();
   const [notes, setNotes] = useState<NoteListItem[] | null>(null);
   const [failed, setFailed] = useState(false);
+  // 编辑器标签候选：全量列表派生，按最近使用序（与笔记页签同源 recentTags）
+  const knownTags = useMemo(() => (notes ? recentTags(notes) : []), [notes]);
   // 就地展开的条目 id；保存/取消后收起并重取列表。dirtyRef 仅满足编辑器契约
   //（总览块不参与右栏切页签确认，切走时编辑器卸载、点外部收起已先触发保存）
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -270,6 +273,7 @@ function OverviewNotes() {
                 noteId={null}
                 project={project}
                 dirtyRef={dirtyRef}
+                knownTags={knownTags}
                 onSaved={() => {
                   setEditingId(null);
                   onChanged();
@@ -289,6 +293,7 @@ function OverviewNotes() {
                       noteId={note.id}
                       project={project}
                       dirtyRef={dirtyRef}
+                      knownTags={knownTags}
                       initial={{
                         id: note.id,
                         project,

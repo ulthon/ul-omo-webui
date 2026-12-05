@@ -401,3 +401,25 @@ export function collisionCardText(err: unknown, fallbackText: string): string {
   const detail = err instanceof Error ? err.message.trim() : "";
   return detail.length > 0 ? detail : fallbackText;
 }
+
+// ---------- textarea 多行自增高（composer 与笔记正文框共用；2026-12-03 从 composer.tsx 挪入） ----------
+
+const lastLenByEl = new WeakMap<HTMLTextAreaElement, number>();
+
+/** 多行自增高：文本不变或增长时先量后写，scrollHeight 已增长则直接写目标值，未变则零写入
+ *  （消除旧实现每次击键写 auto 的塌缩中间态——历史流抖动根因）；文本变短时同帧量 auto 后
+ *  立即写回真实内容高，不产生中间视觉布局。变短判定优先于「target≠cur 直写」：超过宿主
+ *  给的 max-h 钳制后 scrollHeight 被 clientHeight 钉在钳制高，清空/删字时直写只会残留钳制高
+ *  （浏览器探针实证：发送后残留 max-h 高度不回单行），必须 auto 重量才能量到真实内容高。
+ *  超过 max-h 仍由 CSS 截断并内部滚动。min-h/max-h 由宿主的 className 决定。 */
+export function resizeComposerTextarea(el: HTMLTextAreaElement) {
+  const prevLen = lastLenByEl.get(el);
+  lastLenByEl.set(el, el.value.length);
+  if (prevLen !== undefined && el.value.length < prevLen) {
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+    return;
+  }
+  const target = `${el.scrollHeight}px`;
+  if (target !== el.style.height) el.style.height = target;
+}

@@ -6,7 +6,7 @@
 // 超过 max-h 钳制值后，清空时 scrollHeight 被 clientHeight 钳在 max 高，r9 分支②
 // 「target≠cur 直接写目标」抢跑写回钳制高并提前返回，永不量真实单行高。
 import { describe, expect, it } from "vitest";
-import { resizeComposerTextarea } from "../composer";
+import { resizeComposerTextarea } from "../composer-logic";
 
 const MIN_H = 36; // min-h-9
 const MAX_H = 192; // max-h-48

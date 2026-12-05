@@ -1,6 +1,7 @@
-// 笔记页签纯逻辑单测（todo 15）：列表过滤、标签解析（逗号分隔）、chips 聚合、相对时间。
+// 笔记页签纯逻辑单测（todo 15）：列表过滤、标签解析（空白/逗号分隔）、chips 聚合、相对时间、
+// 附件预览档位。
 import { describe, expect, test } from "vitest";
-import { collectTags, deriveDisplayTitle, filterNotesByTag, parseTagInput, relTime, tagsToInput } from "@/components/notes/notes-logic";
+import { attachmentPreviewKind, collectTags, deriveDisplayTitle, filterNotesByTag, parseTagInput, recentTags, relTime, resolveDraftTags } from "@/components/notes/notes-logic";
 
 describe("deriveDisplayTitle（列表行标题兜底：空标题一律未命名）", () => {
   test("标题非空原样返回", () => {
@@ -19,21 +20,31 @@ describe("deriveDisplayTitle（列表行标题兜底：空标题一律未命名�
   });
 });
 
-describe("parseTagInput（编辑态逗号分隔标签解析）", () => {
-  test("英文逗号分隔并去首尾空白", () => {
+describe("parseTagInput（编辑态标签解析：2026-12-03 空格分隔，兼容逗号）", () => {
+  test("空格分隔（含制表与多空格）", () => {
+    expect(parseTagInput("a b  c")).toEqual(["a", "b", "c"]);
+    expect(parseTagInput("工作\t待办")).toEqual(["工作", "待办"]);
+  });
+
+  test("英文逗号分隔并去首尾空白（旧写法兼容）", () => {
     expect(parseTagInput("a, b,c ")).toEqual(["a", "b", "c"]);
   });
 
-  test("中文逗号与英文逗号混用", () => {
-    expect(parseTagInput("工作，待办, 阅读")).toEqual(["工作", "待办", "阅读"]);
+  test("中文逗号与英文逗号、空格混用", () => {
+    expect(parseTagInput("工作，待办, 阅读 灵感")).toEqual(["工作", "待办", "阅读", "灵感"]);
   });
 
   test("空段与纯空白段丢弃", () => {
     expect(parseTagInput("a,, ,b,")).toEqual(["a", "b"]);
+    expect(parseTagInput("a  ,  b")).toEqual(["a", "b"]);
   });
 
   test("重复标签去重保首次出现序", () => {
-    expect(parseTagInput("b, a, b, a ,c")).toEqual(["b", "a", "c"]);
+    expect(parseTagInput("b a b a c")).toEqual(["b", "a", "c"]);
+  });
+
+  test("存量带空格的标签在编辑时被拆开（空格分隔口径，老数据不动）", () => {
+    expect(parseTagInput("old tag")).toEqual(["old", "tag"]);
   });
 
   test("空输入与空白输入返回空数组", () => {
@@ -42,13 +53,47 @@ describe("parseTagInput（编辑态逗号分隔标签解析）", () => {
   });
 });
 
-describe("tagsToInput（编辑态回显）", () => {
-  test("数组转逗号分隔文本", () => {
-    expect(tagsToInput(["a", "b"])).toBe("a, b");
+describe("resolveDraftTags（草稿最终标签 = 已确认 chips + 未确认输入）", () => {
+  test("合并去重保序；未确认输入为空只回 chips", () => {
+    expect(resolveDraftTags(["a", "b"], "b c")).toEqual(["a", "b", "c"]);
+    expect(resolveDraftTags(["a"], "")).toEqual(["a"]);
   });
 
-  test("空数组返回空串", () => {
-    expect(tagsToInput([])).toBe("");
+  test("只有未确认输入", () => {
+    expect(resolveDraftTags([], "x y")).toEqual(["x", "y"]);
+  });
+});
+
+describe("recentTags（按携带该标签的最新笔记更新时间倒序）", () => {
+  test("最新更新优先；同时间按代码单元序；null / 非法 updatedAt 沉底", () => {
+    const notes = [
+      { tags: ["a", "b"], updatedAt: "2026-01-01T00:00:00.000Z" },
+      { tags: ["b", "c"], updatedAt: "2026-03-01T00:00:00.000Z" },
+      { tags: ["c", "d"], updatedAt: "2026-02-01T00:00:00.000Z" },
+      { tags: ["e"], updatedAt: null },
+      { tags: ["f"], updatedAt: "不是时间" },
+    ];
+    expect(recentTags(notes)).toEqual(["b", "c", "d", "a", "e", "f"]);
+  });
+
+  test("多笔记同标签取最新；无标签返回空", () => {
+    expect(recentTags([{ tags: [], updatedAt: "2026-01-01" }])).toEqual([]);
+  });
+});
+
+describe("attachmentPreviewKind（附件快速预览档位，与聊天路径预览同源）", () => {
+  test("位图/音频/视频/PDF 按扩展名分档", () => {
+    expect(attachmentPreviewKind("/d/n-1-ab-截图.png")).toBe("image");
+    expect(attachmentPreviewKind("/d/n-1-ab-x.mp3")).toBe("audio");
+    expect(attachmentPreviewKind("/d/n-1-ab-x.mov")).toBe("video");
+    expect(attachmentPreviewKind("/d/n-1-ab-x.pdf")).toBe("pdf");
+  });
+
+  test("其余有扩展名按文本（预览层自判二进制）；无扩展名不可预览", () => {
+    expect(attachmentPreviewKind("/d/n-1-ab-x.txt")).toBe("text");
+    expect(attachmentPreviewKind("/d/n-1-ab-x.md")).toBe("text");
+    expect(attachmentPreviewKind("/d/n-1-ab-x.7z")).toBe("text");
+    expect(attachmentPreviewKind("/d/n-1-ab-file")).toBeNull();
   });
 });
 

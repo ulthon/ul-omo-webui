@@ -2,7 +2,7 @@
 // 修复击键历史流抖动——旧实现每次渲染无条件写 height=auto 再写目标值，
 // 产生 auto 塌缩中间态；新实现「同高度零写入、增长一次写入、收缩才量 auto」。
 import { describe, expect, test } from "vitest";
-import { resizeComposerTextarea } from "@/components/composer/composer";
+import { resizeComposerTextarea } from "@/components/composer/composer-logic";
 
 // 模拟真实 textarea：scrollHeight = max(内容高, clientHeight)，height:auto 时
 // clientHeight 塌缩为内容高；spy 记录 style.height 全部赋值（含 'auto' 中间态）

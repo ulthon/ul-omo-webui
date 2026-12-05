@@ -1,26 +1,41 @@
 // 笔记页签纯逻辑（todo 15）：标签解析、标签聚合、本地过滤、相对时间。
 import { formatRelativeTime } from "@/i18n/i18n";
 import { formatPasteKb } from "@/components/composer/composer-logic";
+import { mediaKindOf } from "@/components/file-tree/file-tree-logic";
+import type { QuickPreviewItem } from "@/lib/file-target";
 import type { NoteAttachment } from "./notes-api";
 // 全部无副作用，供 notes-view / note-inline-editor 与单测直接消费。
 // 约定：updatedAt/createdAt/deletedAt 服务端可为 null（库层可空），展示一律容错为 "—"。
 
 /**
- * 编辑态标签输入解析：中英文逗号分隔 → 去首尾空白 → 丢弃空段 → 去重（保首次出现序）。
- * 自由输入不做两级选择（计划钉死：笔记标签是内容分类向，轻量）。
+ * 编辑态标签解析（2026-12-03 改空格分隔）：按空白与中英文逗号切分（兼容旧的逗号写法）
+ * → 丢弃空段 → 去重（保首次出现序）。标签因此不能再含空格：存量带空格的标签编辑那条
+ * 笔记时会被拆开，老数据不动。自由输入不做两级选择（计划钉死：笔记标签是内容分类向，轻量），
+ * 已有标签只作为输入时的候选提示（编辑器下拉）。
  */
 export function parseTagInput(raw: string): string[] {
   const seen = new Set<string>();
-  for (const part of raw.split(/[,，]/)) {
-    const tag = part.trim();
-    if (tag.length > 0) seen.add(tag);
+  for (const part of raw.split(/[\s,，]+/)) {
+    if (part.length > 0) seen.add(part);
   }
   return [...seen];
 }
 
-/** 编辑态标签回显：数组 → 逗号分隔文本 */
-export function tagsToInput(tags: string[]): string {
-  return tags.join(", ");
+/** 草稿里的最终标签 = 已确认 chips + 输入框里尚未确认的文本（保存时一并解析，点外部收起
+ *  不丢正在打的那个标签）。标签不含空白，拼成一串再解析即去重。 */
+export function resolveDraftTags(tags: ReadonlyArray<string>, input: string): string[] {
+  return parseTagInput([...tags, input].join(" "));
+}
+
+/** 附件快速预览档位（2026-12-03）：按磁盘文件名扩展名分 image/audio/video/pdf（与聊天
+ *  路径预览同一事实源 mediaKindOf），其余有扩展名按文本（预览层自己判二进制），无扩展名
+ *  不可预览（null → 条目退回下载链接）。 */
+export function attachmentPreviewKind(path: string): QuickPreviewItem["preview"] | null {
+  const media = mediaKindOf(path);
+  if (media !== null) return media;
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && /[A-Za-z]/.test(name.slice(dot + 1)) ? "text" : null;
 }
 
 /**
@@ -51,6 +66,23 @@ export function collectTags(notes: ReadonlyArray<{ tags: string[] }>): string[] 
     for (const tag of note.tags) seen.add(tag);
   }
   return [...seen].sort();
+}
+
+/**
+ * 最近使用的标签（2026-12-03）：按携带该标签的最新笔记 updatedAt 倒序（同时间按代码单元序）。
+ * 编辑器空输入时候选下拉的数据源（宿主透传 knownTags 用它，不用 collectTags 的字母序）；
+ * 列表页筛选 chips 仍用 collectTags。updatedAt 为 null / 非法按 0 计（沉底）。
+ */
+export function recentTags(notes: ReadonlyArray<{ tags: string[]; updatedAt?: string | null }>): string[] {
+  const latest = new Map<string, number>();
+  for (const note of notes) {
+    const parsed = note.updatedAt ? Date.parse(note.updatedAt) : 0;
+    const at = Number.isNaN(parsed) ? 0 : parsed;
+    for (const tag of note.tags) latest.set(tag, Math.max(latest.get(tag) ?? 0, at));
+  }
+  return [...latest.keys()].sort(
+    (a, b) => (latest.get(b) ?? 0) - (latest.get(a) ?? 0) || (a < b ? -1 : a > b ? 1 : 0),
+  );
 }
 
 /**
