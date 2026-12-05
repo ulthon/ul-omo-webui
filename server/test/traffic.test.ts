@@ -10,7 +10,9 @@ import {
   createTrafficRoutes,
   parseVnstatJson,
   dayKeyOf,
+  formatTopFrames,
 } from "../src/api/traffic";
+import { log } from "../src/obs/logger";
 
 function buildApp(meter: TrafficMeter): Hono {
   const app = new Hono();
@@ -179,5 +181,102 @@ describe("vnstat 解析与路由降级", () => {
     const body = (await res.json()) as { system: { available: false; reason: string } };
     expect(body.system.available).toBe(false);
     expect(body.system.reason).toContain("ENOENT");
+  });
+});
+
+// 分钟流量账（2026-12-05 排查面）：[traffic] minute 日志行的数据源。只断言结构化
+// 字段与数值；定时器类用例用有界等待日志行出现，不靠固定睡眠。
+describe("分钟流量账", () => {
+  test("record/noteSseChunk/noteFrame/noteFull 累计到分钟账，takeMinute 取走后清零", () => {
+    const meter = new TrafficMeter();
+    meter.record("/api/ping", 10, 100);
+    meter.noteSseChunk(300, 2);
+    meter.noteSseChunk(50, 0);
+    meter.noteFrame("message_update", 300);
+    meter.noteFrame("message_update", 50);
+    meter.noteFrame("hb", 58);
+    meter.noteFull(1234);
+    meter.noteFull(100);
+    const m = meter.takeMinute();
+    expect(m.resBytes).toBe(100);
+    expect(m.sseBytes).toBe(350);
+    expect(m.sseEvents).toBe(2);
+    expect(m.frames.get("message_update")).toEqual({ bytes: 350, count: 2 });
+    expect(m.frames.get("hb")).toEqual({ bytes: 58, count: 1 });
+    expect(m.full).toEqual({ count: 2, bytes: 1334 });
+    const next = meter.takeMinute();
+    expect(next.resBytes).toBe(0);
+    expect(next.sseBytes).toBe(0);
+    expect(next.sseEvents).toBe(0);
+    expect(next.frames.size).toBe(0);
+    expect(next.full).toEqual({ count: 0, bytes: 0 });
+  });
+
+  test("formatTopFrames 按字节降序取前三，无帧为空串", () => {
+    const frames = new Map([
+      ["a", { bytes: 10, count: 1 }],
+      ["b", { bytes: 500, count: 2 }],
+      ["c", { bytes: 100, count: 1 }],
+      ["d", { bytes: 300, count: 3 }],
+    ]);
+    expect(formatTopFrames(frames)).toBe("b:500,d:300,c:100");
+    expect(formatTopFrames(new Map())).toBe("");
+  });
+
+  test("SSE 中间件按块实时计入分钟账：连接未收尾时字节已入账", async () => {
+    const meter = new TrafficMeter();
+    const app = new Hono();
+    app.use("/api/*", trafficMiddleware(meter));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    app.get("/api/stream", (c) =>
+      streamSSE(c, async (stream) => {
+        await stream.writeSSE({ event: "e1", data: "hello" });
+        await gate;
+      }),
+    );
+    const res = await app.request("/api/stream");
+    const reader = res.body!.getReader();
+    // 读到第一块（e1 帧）即说明计数包装已流过该块；有界等待防挂
+    const first = await Promise.race([reader.read(), new Promise<null>((r) => setTimeout(() => r(null), 2000))]);
+    expect(first).not.toBeNull();
+    let sseBytes = 0;
+    let sseEvents = 0;
+    for (let i = 0; i < 50 && sseBytes === 0; i++) {
+      const m = meter.takeMinute();
+      sseBytes += m.sseBytes;
+      sseEvents += m.sseEvents;
+      if (sseBytes === 0) await new Promise((r) => setTimeout(r, 10));
+    }
+    release();
+    await reader.cancel().catch(() => {});
+    expect(sseBytes).toBeGreaterThan(0);
+    expect(sseEvents).toBe(1);
+    // 日账（收尾入账）与分钟账互不混入：resBytes 仍为 0
+    expect(meter.snapshot().endpoints.find((e) => e.endpoint === "/api/stream")?.resBytes ?? 0).toBe(0);
+  });
+
+  test("startMinuteLog 每个间隔取走增量并记一行 [traffic] minute，stop 后不再记", async () => {
+    const minuteLines = () => log.entries().filter((e) => e.mod === "traffic" && e.ev === "minute");
+    const meter = new TrafficMeter();
+    const before = minuteLines().length;
+    const stop = meter.startMinuteLog(20);
+    meter.record("/api/ping", 0, 100);
+    meter.noteFrame("message_update", 300);
+    meter.noteFull(1234);
+    let hits = minuteLines().slice(before);
+    for (let i = 0; i < 50 && hits.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+      hits = minuteLines().slice(before);
+    }
+    stop();
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits[0].lvl).toBe("info");
+    expect(hits[0].f).toMatchObject({ res: 100, top: "message_update:300", fullCount: 1, fullBytes: 1234 });
+    const afterStop = minuteLines().length;
+    await new Promise((r) => setTimeout(r, 60));
+    expect(minuteLines().length).toBe(afterStop);
   });
 });

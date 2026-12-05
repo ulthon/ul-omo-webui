@@ -551,6 +551,7 @@ export function createSessionRoutes(deps: ApiDeps & { titleGen?: TitleGenService
     const cursor = c.req.query("cursor") || undefined;
     const before = c.req.query("before") || undefined;
     const full = c.req.query("full") === "1";
+    const startedAt = performance.now();
     const t0 = debugPerfOn() ? performance.now() : 0;
     try {
       let page: Awaited<ReturnType<typeof deps.engines.messages>>;
@@ -660,7 +661,7 @@ export function createSessionRoutes(deps: ApiDeps & { titleGen?: TitleGenService
       } catch {
         // 引用化是优化非正确性面：任何失败退回 base64 原样下发
       }
-      return c.json({
+      const body = JSON.stringify({
         sessionId: id,
         entries: deliveryEntries,
         leafId: page.leafId,
@@ -668,6 +669,20 @@ export function createSessionRoutes(deps: ApiDeps & { titleGen?: TitleGenService
         hasMore,
         oldestId,
       });
+      // 整份拉取留痕（2026-12-05）：full=1 单次可达数 MB 到数十 MB，此前服务端零痕迹
+      // （前端 refetch 路径多数不记日志，页面重载还会丢未上报的前端日志）。条数与字节数
+      // 按实际下发体计，ms 为服务端处理耗时；info 级常开，只在 full=1 时记。
+      if (full) {
+        const bytes = Buffer.byteLength(body);
+        log.info("messages", "full", {
+          session: id.slice(0, 8),
+          entries: deliveryEntries.length,
+          bytes,
+          ms: Math.round(performance.now() - startedAt),
+        });
+        deps.traffic?.noteFull(bytes);
+      }
+      return c.body(body, 200, { "Content-Type": "application/json; charset=UTF-8" });
     } catch (err) {
       if (debugPerfOn()) logPerfHttp(toErrorResponse(c, err).status, performance.now() - t0, undefined);
       throw err;

@@ -8,6 +8,7 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { log } from "../obs/logger";
 import { route } from "./http";
 
 const execFileAsync = promisify(execFile);
@@ -38,6 +39,8 @@ interface MutableStat extends EndpointStat {}
 export class TrafficMeter {
   private dayKey = dayKeyOf(new Date());
   private stats = new Map<string, MutableStat>();
+  /** 分钟增量账（排查日志行 [traffic] minute 的数据源，见 takeMinute/startMinuteLog） */
+  private minute: MinuteTraffic = emptyMinute();
 
   private roll(now = new Date()): void {
     const key = dayKeyOf(now);
@@ -72,6 +75,58 @@ export class TrafficMeter {
     s.requests += 1;
     s.reqBytes += reqBytes;
     s.resBytes += resBytes;
+    this.minute.resBytes += resBytes;
+  }
+
+  /** SSE 块级入账（分钟账专用）：流式连接的日账在收尾时一次性入账，分钟速率要按块
+   * 实时累计——否则长连接在断开前速率恒为 0。events = 本块 event: 帧头数（估算口径）。 */
+  noteSseChunk(bytes: number, events: number): void {
+    this.minute.sseBytes += bytes;
+    this.minute.sseEvents += events;
+  }
+
+  /** 桥帧按 wire 类型聚合字节（每个客户端每帧各计一次，即实际写出量） */
+  noteFrame(type: string, bytes: number): void {
+    const f = this.minute.frames.get(type) ?? { bytes: 0, count: 0 };
+    f.bytes += bytes;
+    f.count += 1;
+    this.minute.frames.set(type, f);
+  }
+
+  /** full=1 整份拉取入账（会话消息路由调用，与 [messages] full 单行日志并行） */
+  noteFull(bytes: number): void {
+    this.minute.full.count += 1;
+    this.minute.full.bytes += bytes;
+  }
+
+  /** 取走当前分钟增量并清零（定时汇总与测试共用） */
+  takeMinute(): MinuteTraffic {
+    const m = this.minute;
+    this.minute = emptyMinute();
+    return m;
+  }
+
+  /**
+   * 分钟流量摘要日志（2026-12-05 排查面）：每 intervalMs 取走增量并记一行 info 级
+   * `[traffic] minute`——普通响应字节、SSE 字节与事件数、按字节排前三的桥帧类型、
+   * 整份拉取次数与字节。日志即时间轴：出现流量异常时按时间段 grep 该行即得速率、
+   * 帧类型与整份拉取三件事，不依赖内存日账（零点/重启清零）也不依赖前端上报。
+   * 返回停止函数；定时器 unref，不阻止进程退出。
+   */
+  startMinuteLog(intervalMs = 60_000): () => void {
+    const timer = setInterval(() => {
+      const m = this.takeMinute();
+      log.info("traffic", "minute", {
+        res: m.resBytes,
+        sse: m.sseBytes,
+        events: m.sseEvents,
+        top: formatTopFrames(m.frames),
+        fullCount: m.full.count,
+        fullBytes: m.full.bytes,
+      });
+    }, intervalMs);
+    timer.unref?.();
+    return () => clearInterval(timer);
   }
 
   /** SSE 连接收尾入账（事件数 = event: 帧计数估算，字节 = 实际流过字节数） */
@@ -106,8 +161,13 @@ export function endpointKeyOf(c: Context): string {
 }
 
 /** 包装响应流只计数不缓冲：热路径零结构化加工；客户端断开走 cancel 回调入账
- * （tee 分支在写侧永不结束时会挂起，绝不作为入账时机）。 */
-function countWrap(body: ReadableStream, onDone: (bytes: number, events: number) => void): ReadableStream {
+ * （tee 分支在写侧永不结束时会挂起，绝不作为入账时机）。onChunk 每块回调一次
+ * （分钟账的 SSE 实时速率用，可省略）。 */
+function countWrap(
+  body: ReadableStream,
+  onDone: (bytes: number, events: number) => void,
+  onChunk?: (bytes: number, events: number) => void,
+): ReadableStream {
   const reader = body.getReader();
   let bytes = 0;
   let events = 0;
@@ -126,8 +186,10 @@ function countWrap(body: ReadableStream, onDone: (bytes: number, events: number)
           finish();
           controller.close();
         } else {
+          const chunkEvents = countSseEvents(value);
           bytes += value.byteLength;
-          events += countSseEvents(value);
+          events += chunkEvents;
+          onChunk?.(value.byteLength, chunkEvents);
           controller.enqueue(value);
         }
       } catch (err) {
@@ -185,8 +247,37 @@ export function trafficMiddleware(meter: TrafficMeter): MiddlewareHandler {
       } else {
         meter.record(endpoint, reqBytes, bytes);
       }
-    }), res);
+    }, isSse ? (bytes, events) => meter.noteSseChunk(bytes, events) : undefined), res);
   };
+}
+
+// ---------------------------------------------------------------- 分钟汇总（2026-12-05 排查面）
+
+/** 一分钟的流量增量（[traffic] minute 日志行的数据源） */
+export interface MinuteTraffic {
+  /** 普通响应字节（content-length 已知或流式收尾时入账） */
+  resBytes: number;
+  /** SSE 流写出字节（按块实时累计，含桥帧、心跳、gap 等全部 SSE 写出） */
+  sseBytes: number;
+  /** SSE event: 帧头计数（估算口径同日账） */
+  sseEvents: number;
+  /** 桥帧按 wire 类型聚合的字节与帧数（每个客户端每帧各计一次） */
+  frames: Map<string, { bytes: number; count: number }>;
+  /** full=1 整份拉取次数与字节 */
+  full: { count: number; bytes: number };
+}
+
+function emptyMinute(): MinuteTraffic {
+  return { resBytes: 0, sseBytes: 0, sseEvents: 0, frames: new Map(), full: { count: 0, bytes: 0 } };
+}
+
+/** 桥帧类型按字节降序取前 limit 个，格式 `type:bytes,type:bytes`；无帧时为空串 */
+export function formatTopFrames(frames: MinuteTraffic["frames"], limit = 3): string {
+  return [...frames.entries()]
+    .sort((a, b) => b[1].bytes - a[1].bytes)
+    .slice(0, limit)
+    .map(([type, f]) => `${type}:${f.bytes}`)
+    .join(",");
 }
 
 // ---------------------------------------------------------------- 系统记账（vnstat）

@@ -31,6 +31,9 @@
  * 引擎同槽别名曾致 A→B 输出串显，排查报告 notes/facts/
  * senpi-webui-ab-stream-crossdisplay-2026-11-05.md）。`?session=` 过滤与前端按
  * 会话分发吃的都是解析后的会话身份；管理器内部 holder UUID 别名不进路由。
+ *
+ * 唯一的改写例外（2026-12-05）：message_update 帧的整份快照字段在进桥前剥掉，
+ * 见 stripMessageUpdateSnapshot——其余 wire 事件仍原样透传。
  */
 
 import type { EngineProcessManager, RpcClientEvent } from "./process-manager"
@@ -46,7 +49,7 @@ export interface BridgeEvent {
    * 缺省 = 无绑定归属的桥级帧（心跳 / 权限失效墓碑 / 组合根直发的合成帧——后者
    * sessionId 本身是 durable id，由兼容查表直认）。 */
   sessionPath?: string
-  /** 引擎 wire 事件原样透传，事件桥不改写。 */
+  /** 引擎 wire 事件透传（唯一改写：message_update 剥整份快照字段，见 stripMessageUpdateSnapshot）。 */
   event: RpcClientEvent
 }
 
@@ -67,6 +70,38 @@ export interface ReplayResult {
 }
 
 type EventListener = (event: BridgeEvent) => void
+
+/**
+ * message_update 整份快照剥离（2026-12-05）：引擎的流式中间帧除 `assistantMessageEvent.delta`
+ * （几个字符的真增量）外，还携带两份「到目前为止的完整内容」——`assistantMessageEvent.partial`
+ * 与顶层 `message`，每帧重发（本机 /api/events 实测 25 秒 33MB、单帧 10~20KB，增量只占
+ * 0.04%），且事件流不按会话过滤，每个客户端陪跑所有会话的流式帧。前端只消费
+ * type/contentIndex/delta（web/src/stores/messages.ts 的 message_update 分支），服务端自身
+ * 对该帧零字段读取（engine-runtime onEngineEvent 只读 message_start/end 的 message），
+ * 故在进桥前剥掉这两个字段：线上流量与环形缓冲常驻内存一并解决（缓冲按引用存事件，
+ * 出口剥字段消不掉缓冲里的重量）。浅拷贝不改引擎原对象；黑名单式只剥已知快照字段，
+ * 其余字段原样保留。非 message_update 帧原样返回同一引用。
+ */
+export function stripMessageUpdateSnapshot<T>(event: T): T {
+  const wire = event as unknown as { type?: unknown; assistantMessageEvent?: unknown; message?: unknown }
+  if (wire.type !== "message_update") return event
+  const ame = wire.assistantMessageEvent
+  const hasAme = ame !== null && typeof ame === "object"
+  const hasPartial = hasAme && "partial" in (ame as Record<string, unknown>)
+  if (!("message" in wire) && !hasPartial) return event
+  const next: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(wire)) {
+    if (key !== "message") next[key] = value
+  }
+  if (hasPartial) {
+    const ameNext: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(ame as Record<string, unknown>)) {
+      if (key !== "partial") ameNext[key] = value
+    }
+    next.assistantMessageEvent = ameNext
+  }
+  return next as unknown as T
+}
 
 export class EventBus {
   private readonly capacity: number
@@ -97,12 +132,13 @@ export class EventBus {
    */
   publish(projectPath: string, event: RpcClientEvent, sessionPath?: string): BridgeEvent {
     this.cursor += 1
-    const bridge: BridgeEvent = { id: this.cursor, projectPath, sessionPath, event }
+    const wire0 = stripMessageUpdateSnapshot(event)
+    const bridge: BridgeEvent = { id: this.cursor, projectPath, sessionPath, event: wire0 }
     // 压缩生命周期帧留痕（2026-11-28）：compaction_start/end 是前端「压缩中」进行条的
     // 唯一驱动源，info 级常开——手动 /compact（reason=manual）与自动压缩的帧是否到达
     // 事件桥、带不带会话身份（wire=路由句柄、sp=绑定会话文件），此前日志零痕迹。只读
     // 帧体，不改写帧序（FIFO 契约不受影响）。
-    const wire = event as { type?: unknown; reason?: unknown; status?: unknown; sessionId?: unknown }
+    const wire = wire0 as { type?: unknown; reason?: unknown; status?: unknown; sessionId?: unknown }
     if (wire.type === "compaction_start" || wire.type === "compaction_progress" || wire.type === "compaction_end") {
       log.info("compact", "frame", {
         id: bridge.id,
@@ -115,8 +151,8 @@ export class EventBus {
     }
     // 采集增强批：帧级观测（debug 级，默认零输出）；debug 门控先行省字段构造
     if (log.isDebugEnabled()) {
-      const rawType = (event as { type?: unknown }).type
-      const rawSession = (event as { sessionId?: unknown }).sessionId
+      const rawType = (wire0 as { type?: unknown }).type
+      const rawSession = (wire0 as { sessionId?: unknown }).sessionId
       log.debug("bridge", "frame", {
         id: bridge.id,
         type: typeof rawType === "string" ? rawType : undefined,

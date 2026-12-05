@@ -118,6 +118,9 @@ interface SseOptions {
    * 重放过滤条件 (c) 用：不在运行的引擎的挂起权限请求永无法被应答。
    * 缺省视为恒运行（不过滤，保守不误杀）。 */
   isEngineRunning?: (projectPath: string) => boolean
+  /** 桥帧写出观测（组合根注入流量分钟账，2026-12-05 排查面）：每向一个客户端写出
+   * 一帧回调一次，bytes 为该帧的 SSE 线上字节数（event/id/data 行与分隔符）。缺省不观测。 */
+  onFrame?: (type: string, bytes: number) => void
 }
 
 interface SseRuntime {
@@ -125,6 +128,7 @@ interface SseRuntime {
   heartbeatMs: number
   durableLookup: SseOptions["durableLookup"]
   isEngineRunning: SseOptions["isEngineRunning"]
+  onFrame: SseOptions["onFrame"]
 }
 
 /** EventBus 装配口：集成收口时在进程启动期调用一次（构造参数注入实例）。
@@ -140,6 +144,7 @@ export function setEventBus(bus: EventBus, options?: SseOptions): void {
     heartbeatMs: options?.heartbeatMs ?? 15000,
     durableLookup: options?.durableLookup,
     isEngineRunning: options?.isEngineRunning,
+    onFrame: options?.onFrame,
   }
   heartbeatTimer = setInterval(() => {
     publishHeartbeat(bus)
@@ -440,11 +445,12 @@ async function writeBridgeEvent(
   e: BridgeEvent,
   durableLookup: SseRuntime["durableLookup"],
 ): Promise<void> {
-  await stream.writeSSE({
-    event: wireType(e),
-    data: dataPayload(e, durableLookup),
-    id: String(e.id),
-  })
+  const event = wireType(e)
+  const data = dataPayload(e, durableLookup)
+  const id = String(e.id)
+  // 线上字节 = `event: ` + 类型 + `\n` + `id: ` + id + `\n` + `data: ` + data + `\n\n`（定长 21）
+  runtime?.onFrame?.(event, Buffer.byteLength(data) + Buffer.byteLength(event) + id.length + 21)
+  await stream.writeSSE({ event, data, id })
 }
 
 sseRoutes.get("/events", (c) => {

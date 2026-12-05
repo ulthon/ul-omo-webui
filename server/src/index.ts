@@ -193,6 +193,12 @@ const engines = new EngineRuntimeRegistry(manager, {
 //   durable id（磁盘 header id）；data 帧注入 durableSessionId 供前端按 durable 键路由。
 const eventBus = new EventBus({ capacity: 1000 });
 const detachEventBus = attachEventBus(manager, eventBus);
+// 请求级流量计量（docs08 批次任务 28）：/api/* 全端点按路由模板聚合 req/res 字节，
+// 内存日账零点自动重置；GET /api/stats/traffic 只读查询（下方业务路由块挂载）。
+// 实例在事件桥装配前创建：桥帧写出观测与分钟摘要日志都挂在它上（2026-12-05 排查面，
+// 每分钟一行 [traffic] minute，日志即流量时间轴）。
+const trafficMeter = new TrafficMeter();
+const stopTrafficMinuteLog = trafficMeter.startMinuteLog();
 // 后台任务内存账本（orphan-ledger 2026-10-31，spike §3.2）：订阅 omo.task.updated
 // 实时扇出，abort 竞态下 spawn 回执不落 jsonl 时任务仍可见（零轮询，纯帧驱动）。
 const detachTaskLedger = attachBackgroundTaskLedger(eventBus);
@@ -207,6 +213,8 @@ setEventBus(eventBus, {
   // 不误清兄弟会话 replay
   isEngineRunning: (projectPath) =>
     manager.getAllStatus().some((s) => s.projectPath === projectPath && s.state === "ready"),
+  // 桥帧按 wire 类型计字节（每客户端每帧一次），汇入 [traffic] minute 的 top 列表
+  onFrame: (type, bytes) => trafficMeter.noteFrame(type, bytes),
 });
 
 // 任务 7 第四判据维护面 + 任务 1 队列深度：queue_update 帧更新会话排队深度
@@ -330,9 +338,8 @@ app.post("/api/auth/logout", auth.logout);
 app.use("/api/*", auth.middleware);
 app.get("/api/health", (c) => c.json({ ok: true }));
 
-// 请求级流量计量（docs08 批次任务 28）：/api/* 全端点按路由模板聚合 req/res 字节，
-// 内存日账零点自动重置；GET /api/stats/traffic 只读查询（下方业务路由块挂载）
-const trafficMeter = new TrafficMeter();
+// 请求级流量计量（docs08 批次任务 28）：实例已在事件桥装配前创建（见上方），
+// 此处挂中间件
 app.use("/api/*", trafficMiddleware(trafficMeter));
 
 // 业务路由（todo 9）。SSE 事件桥（todo 10）由后续任务统一收口挂载。
@@ -356,6 +363,8 @@ const deps = {
   },
   // 会话 rebind（r10 todo 18）：与 spawn 同源的 agent 目录（会话库定位依据）
   agentDir: agentDir(),
+  // full=1 整份拉取字节数汇入 [traffic] minute 日志行
+  traffic: trafficMeter,
 };
 app.route("/", createScheduleRoutes(scheduleDeps));
 app.route("/", createSessionRoutes(deps));
@@ -565,6 +574,7 @@ let shuttingDown = false;
 async function shutdown(): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
+  stopTrafficMinuteLog();
   detachEventBus();
   detachTaskLedger();
   detachTombstones();

@@ -31,6 +31,11 @@ export interface ApiDeps {
    */
   attachmentsRoot?: string;
   /**
+   * 流量分钟账（2026-12-05 排查面）：会话消息路由 full=1 整份拉取的字节数汇入
+   * `[traffic] minute` 日志行。缺省时不计（测试装配兼容）。
+   */
+  traffic?: { noteFull(bytes: number): void };
+  /**
    * 笔记附件区根：缺省 DATA_DIR/note-attachments（api/note-attachments.ts）。测试注入
    * 临时目录，端点写入/校验/删除全部以它为界。
    */
