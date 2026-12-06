@@ -85,7 +85,7 @@ describe("FileQuickPreview", () => {
       await open({ kind: "absolute", path: "/tmp/outside/clip.mp3" }, "/tmp/outside/clip.mp3", "audio");
       expect(q("[data-testid='file-quick-preview']")).not.toBeNull();
       expect(q("[data-testid='file-quick-preview-outside']")?.textContent).toContain("项目外");
-      expect(q("[data-testid='file-quick-preview-path']")?.textContent).toBe("/tmp/outside/clip.mp3");
+      expect(q("[data-testid='file-quick-preview-path']")?.getAttribute("data-display")).toBe("/tmp/outside/clip.mp3");
       expect(q("[data-testid='file-quick-preview-audio']")?.getAttribute("src")).toBe(`/api/fs/abs/raw?path=${encodeURIComponent("/tmp/outside/clip.mp3")}&inline=1`);
       expect((q("[data-testid='file-quick-preview-download']") as HTMLAnchorElement | null)?.getAttribute("href")).toBe(`/api/fs/abs/raw?path=${encodeURIComponent("/tmp/outside/clip.mp3")}`);
       for (const track of ["download", "open-in-panel", "copy-path", "close"]) {
@@ -324,12 +324,12 @@ describe("FileQuickPreview", () => {
       expect(q("[data-testid='file-quick-preview-counter']")?.textContent?.replace(/\s+/g, " ")).toBe("2 / 3");
       expect((q("[data-testid='file-quick-preview-prev']") as HTMLButtonElement).disabled).toBe(false);
       expect((q("[data-testid='file-quick-preview-next']") as HTMLButtonElement).disabled).toBe(false);
-      expect(q("[data-testid='file-quick-preview-path']")?.textContent).toBe("/x/b.png");
+      expect(q("[data-testid='file-quick-preview-path']")?.getAttribute("data-display")).toBe("/x/b.png");
       expect(document.querySelectorAll("[data-track='file-preview.nav']").length).toBe(2);
       await act(async () => {
         (q("[data-testid='file-quick-preview-next']") as HTMLElement).click();
       });
-      expect(q("[data-testid='file-quick-preview-path']")?.textContent).toBe("/x/c.png");
+      expect(q("[data-testid='file-quick-preview-path']")?.getAttribute("data-display")).toBe("/x/c.png");
       expect((q("[data-testid='file-quick-preview-next']") as HTMLButtonElement).disabled).toBe(true);
       // 到头再点不变
       await act(async () => {
@@ -447,13 +447,13 @@ describe("FileQuickPreview", () => {
       await act(async () => {
         (q("[data-testid='file-quick-preview-next']") as HTMLElement).click();
       });
-      expect(q("[data-testid='file-quick-preview-path']")?.textContent).toBe("/x/b.png");
+      expect(q("[data-testid='file-quick-preview-path']")?.getAttribute("data-display")).toBe("/x/b.png");
       await act(async () => {
         (scopeLabel()!.querySelector("input") as HTMLInputElement).click();
       });
       // b.png 不在本消息组里 → 夹到唯一一项
       expect(q("[data-testid='file-quick-preview-counter']")).toBeNull();
-      expect(q("[data-testid='file-quick-preview-path']")?.textContent).toBe("/x/a.png");
+      expect(q("[data-testid='file-quick-preview-path']")?.getAttribute("data-display")).toBe("/x/a.png");
 
       // 两组暂时一样（更早的消息还没翻进来）也渲染：会话范围随时可能变长
       await act(async () => {
@@ -467,6 +467,23 @@ describe("FileQuickPreview", () => {
       expect(scopeLabel()).toBeNull();
       expect(useUiStore.getState().quickPreview?.scope).toBe("message");
       expect(useUiStore.getState().quickPreview?.session).toBeNull();
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+    }
+  });
+
+  test("标题分行：文件名单独一行，所在目录降到第二行（点目录复制完整路径）；根目录文件没有目录行", async () => {
+    const root = await mount();
+    try {
+      await open({ kind: "absolute", path: "/root/media-samples/images/fantasy-portrait.png" }, "/root/media-samples/images/fantasy-portrait.png", "image");
+      expect(q("[data-testid='file-quick-preview-name']")?.textContent).toBe("fantasy-portrait.png");
+      expect(q("[data-testid='file-quick-preview-dir']")?.textContent).toBe("\u200E/root/media-samples/images");
+      expect(q("[data-testid='file-quick-preview-path']")?.getAttribute("data-display")).toBe("/root/media-samples/images/fantasy-portrait.png");
+      await open({ kind: "absolute", path: "/README.md" }, "/README.md", "text");
+      expect(q("[data-testid='file-quick-preview-name']")?.textContent).toBe("README.md");
+      expect(q("[data-testid='file-quick-preview-dir']")).toBeNull();
     } finally {
       await act(async () => {
         root.unmount();
@@ -507,7 +524,7 @@ describe("FileQuickPreview", () => {
         useUiStore.getState().refreshQuickPreviewSession();
       });
       expect(q("[data-testid='file-quick-preview-counter']")?.textContent?.replace(/\s+/g, " ")).toBe("3 / 3");
-      expect(q("[data-testid='file-quick-preview-path']")?.textContent).toBe("/x/b.mp4");
+      expect(q("[data-testid='file-quick-preview-path']")?.getAttribute("data-display")).toBe("/x/b.mp4");
       expect(q("[data-testid='file-quick-preview-video']")).toBe(videoBefore);
     } finally {
       await act(async () => {

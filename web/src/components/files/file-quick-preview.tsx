@@ -127,6 +127,11 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
   const urls = mediaUrls(item.target);
   const display = item.display;
   const multi = req.items.length > 1;
+  // 标题分行（2026-12-07）：文件名单独一行当标题，所在目录降到第二行（从左截断，保留最近几级）；
+  // 手机上整条路径从右截断最先吃掉的就是文件名
+  const slash = Math.max(display.lastIndexOf("/"), display.lastIndexOf("\\"));
+  const fileName = slash >= 0 ? display.slice(slash + 1) : display;
+  const dirPath = slash > 0 ? display.slice(0, slash) : "";
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -227,17 +232,38 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
               <span className="whitespace-nowrap">{t("filePath.preview.scopeMessage")}</span>
             </label>
           )}
-          {item.target.kind === "absolute" && (
-            <span
-              data-testid="file-quick-preview-outside"
-              className="order-1 shrink-0 rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-400 sm:order-5"
-            >
-              {t("filePath.preview.outsideProject")}
-            </span>
-          )}
-          <span className="order-2 min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground sm:order-6" title={display} data-testid="file-quick-preview-path">
-            {display}
-          </span>
+          <div className="order-2 min-w-0 flex-1 sm:order-6" title={display} data-display={display} data-testid="file-quick-preview-path">
+            <div className="truncate font-medium leading-5 text-foreground" data-testid="file-quick-preview-name">
+              {fileName}
+            </div>
+            {(dirPath !== "" || item.target.kind === "absolute") && (
+              <div className="flex min-w-0 items-center gap-1.5">
+                {/* “项目外”徽标跟目录走第二行：第一行整行留给文件名 */}
+                {item.target.kind === "absolute" && (
+                  <span
+                    data-testid="file-quick-preview-outside"
+                    className="shrink-0 rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-px text-[10px] font-semibold leading-4 text-amber-700 dark:text-amber-400"
+                  >
+                    {t("filePath.preview.outsideProject")}
+                  </span>
+                )}
+                {dirPath !== "" && (
+                  <button
+                    type="button"
+                    onClick={() => void copyPath()}
+                    title={`${t("filePath.preview.copyPath")}: ${display}`}
+                    data-testid="file-quick-preview-dir"
+                    data-track="file-preview.copy-path"
+                    className="block min-w-0 flex-1 truncate text-left font-mono text-xs leading-4 text-muted-foreground [direction:rtl] hover:text-foreground"
+                  >
+                    {/* 开头的左到右标记：rtl 容器里行首的中性字符（/）会被排到行尾，标记把它锁回左侧 */}
+                    {"\u200E"}
+                    {dirPath}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
           <button
             type="button"
             onClick={close}
