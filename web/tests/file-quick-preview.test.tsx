@@ -473,4 +473,47 @@ describe("FileQuickPreview", () => {
       });
     }
   });
+
+  test("会话范围翻页刷新：更早的条目提到前面、当前项位置变了，内容区不重挂（视频节点同一个）", async () => {
+    const { useMessagesStore } = await import("@/stores/messages");
+    const { collectSessionPreviewItems } = await import("@/lib/quick-preview-scope");
+    const SID = "s-preview-refresh";
+    const text = (names: string[]) => `看 ${names.join(" 和 ")}`;
+    localStorage.setItem("ul_omo_quick_preview_scope", "session");
+    useMessagesStore.getState().setEntries(
+      SID,
+      [{ id: "m1", type: "message", message: { role: "assistant", content: [{ type: "text", text: text(["/x/a.mp4", "/x/b.mp4"]) }] } }] as never,
+      null,
+      null,
+    );
+    const root = await mount();
+    try {
+      await act(async () => {
+        useUiStore.getState().openQuickPreviewGroups(
+          { items: [{ target: { kind: "absolute", path: "/x/b.mp4" }, display: "/x/b.mp4", preview: "video", entryId: "m1" }], index: 0 },
+          { items: collectSessionPreviewItems(SID, null)!, index: 1 },
+          { sessionId: SID, project: null },
+        );
+      });
+      expect(q("[data-testid='file-quick-preview-counter']")?.textContent?.replace(/\s+/g, " ")).toBe("2 / 2");
+      const videoBefore = q("[data-testid='file-quick-preview-video']");
+      expect(videoBefore).not.toBeNull();
+      await act(async () => {
+        useMessagesStore.getState().prependEntries(
+          SID,
+          [{ id: "m0", type: "message", message: { role: "assistant", content: [{ type: "text", text: text(["/x/o.mp4"]) }] } }] as never,
+          { hasMore: false, oldestId: "m0" },
+        );
+        useUiStore.getState().refreshQuickPreviewSession();
+      });
+      expect(q("[data-testid='file-quick-preview-counter']")?.textContent?.replace(/\s+/g, " ")).toBe("3 / 3");
+      expect(q("[data-testid='file-quick-preview-path']")?.textContent).toBe("/x/b.mp4");
+      expect(q("[data-testid='file-quick-preview-video']")).toBe(videoBefore);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      useMessagesStore.getState().clearSession(SID);
+    }
+  });
 });

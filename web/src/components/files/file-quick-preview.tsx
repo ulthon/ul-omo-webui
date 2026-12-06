@@ -15,7 +15,7 @@ import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Download, ExternalLink, Copy, X, LoaderCircle, FileWarning, ChevronLeft, ChevronRight } from "lucide-react";
 import { api, ApiError, type FsAbsFileResponse, type FsFileResponse } from "@/lib/api";
-import type { FileTarget, QuickPreviewItem, QuickPreviewRequest } from "@/lib/file-target";
+import { quickPreviewItemKey, type FileTarget, type QuickPreviewItem, type QuickPreviewRequest } from "@/lib/file-target";
 import { copyText } from "@/lib/clipboard";
 import { useT } from "@/i18n/i18n";
 import { useUiStore } from "@/stores/ui";
@@ -282,7 +282,7 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
           </button>
         </header>
         <div className="flex min-h-0 flex-1 flex-col overflow-auto p-2 sm:p-6" data-testid="file-quick-preview-content">
-          <PreviewBody key={`${req.seq}:${req.index}`} item={item} inlineSrc={urls.inline} onError={notifyAndClose} />
+          <PreviewBody key={`${req.seq}:${quickPreviewItemKey(req.items, req.index)}`} item={item} inlineSrc={urls.inline} onError={notifyAndClose} />
         </div>
       </div>
     </div>,

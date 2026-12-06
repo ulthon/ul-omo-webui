@@ -104,6 +104,22 @@ export function alignGroupIndex(group: QuickPreviewGroup, current: QuickPreviewI
   return same.reduce((best, i) => (Math.abs(i - fallback) < Math.abs(best - fallback) ? i : best), same[0]!);
 }
 
+/**
+ * 条目的稳定身份（预览内容区的 React key 用）：所属消息 id + 路径 + 同一消息里同路径第几次出现。
+ * 不能用组里的位置——会话范围自动翻页时更早的条目往前提，位置会变，但当前项并没有换，
+ * 位置当 key 会把正在播放的视频/音频整块重挂。
+ */
+export function quickPreviewItemKey(items: readonly QuickPreviewItem[], index: number): string {
+  const it = items[index];
+  if (it === undefined) return String(index);
+  let occurrence = 0;
+  for (let i = 0; i < index; i += 1) {
+    const other = items[i]!;
+    if (other.display === it.display && other.entryId === it.entryId) occurrence += 1;
+  }
+  return `${it.entryId ?? ""}|${it.display}|${occurrence}`;
+}
+
 /** 折叠相对路径里的 . 与 .. 段；返回以 "/" 连接的段数组，开头的 ".." 表示出项目 */
 export function collapseSegments(path: string): string[] {
   const out: string[] = [];
