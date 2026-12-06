@@ -12,6 +12,7 @@ import type { ObsLogger, LogEntry, LogVal } from "../obs/logger";
 import { levelValue, LOG_LEVELS, type LogLevel } from "../obs/level";
 import { ApiError, parseJsonBody, route } from "./http";
 import { getDiagnosticsFlags, setDiagnosticsFlags } from "../conf/diagnostics-flags";
+import { sessionIndexStats } from "../adapter/session-index";
 
 export interface DiagnosticsRouteDeps {
   logger: Pick<ObsLogger, "entries" | "readFileTail" | "stats" | "relay">;
@@ -213,6 +214,8 @@ export function createDiagnosticsRoutes(deps: DiagnosticsRouteDeps): Hono {
         boot: deps.bootInfo?.() ?? {},
         engines: deps.engines?.() ?? [],
         sseConnections: deps.sseConnections?.() ?? 0,
+        // 会话索引注册表现状（2026-12-06）：会话数/估算占用/构建/增量/重建/淘汰计数
+        sessionIndex: sessionIndexStats(),
         log: deps.logger.stats(),
       });
     }),

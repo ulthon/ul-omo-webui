@@ -47,6 +47,8 @@ import {
   readTailEntries,
   type CompactionSummaryRow,
 } from "../adapter/session-file";
+import { entryPreviewOf, entryRoleOf, TREE_PREVIEW_CHARS } from "../adapter/session-line";
+import { readTreeEntries } from "../adapter/session-index";
 import { debugPerfOn } from "../conf/diagnostics-flags";
 import { log } from "../obs/logger";
 import { logPerfHttp } from "./perf";
@@ -310,7 +312,7 @@ async function listProjectSessions(
 // GET /api/sessions/:id/tree 的节点载荷：全文绝不下发，preview 160 字定死。
 
 /** 树节点预览上限（字符）：下发轻量树的硬边界（计划拍死，不下发全文） */
-export const TREE_PREVIEW_CHARS = 160;
+export { TREE_PREVIEW_CHARS };
 
 /** 轻量树节点（磁盘/引擎两源归一形态） */
 interface SessionTreeNode {
@@ -324,34 +326,14 @@ interface SessionTreeNode {
 
 /** 条目角色口径：message 型取 message.role（user/assistant），其余型回退 entry.type */
 function entryRole(entry: EngineEntry): string {
-  if (entry.type === "message") {
-    const message = entry.message;
-    if (typeof message === "object" && message !== null) {
-      const role = (message as { role?: unknown }).role;
-      if (typeof role === "string" && role) return role;
-    }
-  }
-  return entry.type;
+  return entryRoleOf(entry);
 }
 
-/** 条目文本预览：message 型拼接 content 文本 part 后按上限截断；其余型空串 */
+/** 条目文本预览：message 型拼接 content 文本 part 后按上限截断；其余型空串（口径与索引
+ *  建表共用于 session-line.ts entryPreviewOf） */
 function entryPreview(entry: EngineEntry): string {
   if (entry.type !== "message") return "";
-  const message = entry.message;
-  if (typeof message !== "object" || message === null) return "";
-  const content = (message as { content?: unknown }).content;
-  if (!Array.isArray(content)) return "";
-  const text = content
-    .map((part) => {
-      if (typeof part === "object" && part !== null && (part as { type?: unknown }).type === "text") {
-        const t = (part as { text?: unknown }).text;
-        if (typeof t === "string" && t) return t;
-      }
-      return "";
-    })
-    .filter((s) => s.length > 0)
-    .join(" ");
-  return text.length > TREE_PREVIEW_CHARS ? text.slice(0, TREE_PREVIEW_CHARS) : text;
+  return entryPreviewOf(entry);
 }
 
 /** EngineEntry → 轻量节点（childCount 由调用方供：projectMessageTree
@@ -1095,9 +1077,11 @@ export function createSessionRoutes(deps: ApiDeps & { titleGen?: TitleGenService
       }
     }
     if (sessionPath && stat && stat.size > 0) {
-      const all = await readAllEntries(sessionPath);
+      // 2026-12-06 会话索引：树投影只要 id/parentId/角色/预览/时间戳，全部在索引里，不读文件
+      // （此前 readAllEntries 整文件解析，UA7 144MB 会话 9.5s）
+      const treeEntries = await readTreeEntries(sessionPath);
       // 现叶口径先定（磁盘末条，在途被引擎叶覆盖），再统一走 message 口径投影
-      let rawLeafId = all.leafId ?? all.entries.at(-1)?.id ?? null;
+      let rawLeafId = treeEntries.at(-1)?.id ?? null;
       let unreachableIds: string[] | undefined;
       const running = deps.engines.peekSessionRunning
         ? await deps.engines.peekSessionRunning(id).catch(() => false)
@@ -1109,7 +1093,7 @@ export function createSessionRoutes(deps: ApiDeps & { titleGen?: TitleGenService
           // 压缩剪除对账（GAP-6）：磁盘有而引擎树无 = 不可达节点；收窄到可见
           // （message）条目——被滤掉的内部条目本就不渲染，不可达态无从展示
           const engineIds = collectTreeNodeIds(engineTree.tree);
-          const unreachable = all.entries
+          const unreachable = treeEntries
             .filter((e) => e.type === "message" && !engineIds.has(e.id))
             .map((e) => e.id);
           if (unreachable.length > 0) unreachableIds = unreachable;
@@ -1118,7 +1102,7 @@ export function createSessionRoutes(deps: ApiDeps & { titleGen?: TitleGenService
           console.error(`[tree] 引擎叶对账失败，activeLeafId 退回文件末条：`, err);
         }
       }
-      const { nodes, activeLeafId } = projectMessageTree(all.entries, rawLeafId);
+      const { nodes, activeLeafId } = projectMessageTree(treeEntries, rawLeafId);
       return c.json({
         sessionId: id,
         source: "disk",
