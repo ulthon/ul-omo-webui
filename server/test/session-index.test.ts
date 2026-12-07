@@ -10,6 +10,7 @@ import {
   TREE_PREVIEW_CHARS,
   WINDOW_BYTE_CAP,
   contextTokensOf,
+  countsTowardWindow,
   parseEntryLine,
   reasoningTokensOf,
 } from "../src/adapter/session-line";
@@ -71,6 +72,16 @@ function modelChange(i: number, model: string): string {
 function compaction(i: number, tokensBefore: number): string {
   return JSON.stringify({ type: "compaction", id: `cp${i}`, parentId: null, timestamp: "2026-01-01T00:00:03.000Z", tokensBefore, usage: { reasoning: 7 } });
 }
+/** 失败的 assistant 回复（引擎 429 自动重试的落库形态：content 空、stopReason=error） */
+function failed(i: number): string {
+  return JSON.stringify({
+    type: "message",
+    id: `f${String(i).padStart(5, "0")}`,
+    parentId: `e${String(i).padStart(5, "0")}`,
+    timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, 0, i)).toISOString(),
+    message: { role: "assistant", content: [], stopReason: "error", errorMessage: "429: rate limited" },
+  });
+}
 
 // ---------------------------------------------------------------- 参考实现（逐行解析）
 
@@ -89,11 +100,14 @@ function readFileSyncUtf8(p: string): string {
 }
 function refWindow(ref: ReturnType<typeof referenceEntries>, endIdx: number): { ids: string[]; hasMore: boolean } {
   const idxs: number[] = [];
+  let conversation = 0;
   const hasMoreBefore = (): boolean => ref.parsed.slice(0, idxs[idxs.length - 1]!).some((e) => e !== null);
   for (let i = endIdx; i >= 0; i--) {
     if (ref.parsed[i] === null) continue;
     idxs.push(i);
-    if (idxs.length >= PAGE_LIMIT) return { ids: idxs.map((k) => ref.parsed[k]!.id).reverse(), hasMore: hasMoreBefore() };
+    // 名额只数对话条目：失败回复与 custom/model_change/compaction 不占（countsTowardWindow）
+    if (countsTowardWindow(ref.parsed[i]!)) conversation++;
+    if (conversation >= PAGE_LIMIT) return { ids: idxs.map((k) => ref.parsed[k]!.id).reverse(), hasMore: hasMoreBefore() };
     if (sumBytes(ref.lines, idxs) >= WINDOW_BYTE_CAP) return { ids: idxs.map((k) => ref.parsed[k]!.id).reverse(), hasMore: hasMoreBefore() };
   }
   return { ids: idxs.map((k) => ref.parsed[k]!.id).reverse(), hasMore: false };
@@ -228,6 +242,7 @@ describe("读取器：索引路径与参考实现一致", () => {
       lines.push(msg(i, i % 3 === 0 ? "user" : i % 3 === 1 ? "assistant" : "toolResult"));
       if (i % 7 === 3) lines.push(modelChange(i, `m${i}`));
       if (i % 11 === 5) lines.push(custom(i, `pay-${i}`));
+      if (i % 13 === 7) lines.push(failed(i));
       if (i % 23 === 9) lines.push(compaction(i, 5000 + i));
     }
     lines.push("{corrupt line", ""); // 损坏行 + 末尾空行

@@ -10,7 +10,8 @@
 // readAllEntries（full=1 整份）仍为正向流式顺序读：它本来就要交付全部条目。
 //
 // 分页契约：
-//   readTailEntries(path)      尾窗（最新 PAGE_LIMIT 条或累计 ≥8MB，文件序）
+//   readTailEntries(path)      尾窗（最新 PAGE_LIMIT 条对话条目或累计 ≥8MB，文件序；失败回复的
+//                              重试与 custom 簿记不占名额、随窗下发，见 countsTowardWindow）
 //   readEntriesBefore(path, beforeId)  上一窗：从 beforeId 起再向更早收一窗
 //                              （含 beforeId 本身作重叠锚——客户端按 id 去重后恰补
 //                              新条目，拼缝零重复零丢失；重叠覆盖 toolCall/Result 跨界）
@@ -70,7 +71,8 @@ export interface FullReadResult {
   leafId: string | null;
 }
 
-/** 尾窗直读：最新 PAGE_LIMIT 条或累计 8MiB（文件序）；空会话（仅 header）返回空窗 */
+/** 尾窗直读：最新 PAGE_LIMIT 条对话条目（失败回复的重试与 custom 簿记不占名额、随窗下发）
+ *  或累计 8MiB（文件序）；空会话（仅 header）返回空窗 */
 export async function readTailEntries(sessionPath: string): Promise<TailWindowPage> {
   return readTailWindow(sessionPath);
 }

@@ -70,6 +70,59 @@ function makeSessionFile(n: number, opts?: { trailingPartial?: boolean; id?: str
   return path;
 }
 
+/** 引擎 429 自动重试的落库形态（2026-12-07）：每次失败 1 条失败回复 + 3 条 custom 簿记
+ *  （senpi.hooks.stop-state ×1、session-lifecycle ×2）；padBytes 给簿记条目塞载荷（字节上限用例） */
+function stormLine(k: number, kind: "failed" | 0 | 1 | 2, parentId: string, padBytes = 0): string {
+  const seq = String(k).padStart(4, "0");
+  const id = kind === "failed" ? `f${seq}` : `c${seq}${kind}`;
+  if (kind === "failed") {
+    return JSON.stringify({
+      type: "message",
+      id,
+      parentId,
+      timestamp: "2026-01-02T00:00:00.000Z",
+      message: { role: "assistant", content: [], stopReason: "error", errorMessage: "429: usage limit" },
+    });
+  }
+  return JSON.stringify({
+    type: "custom",
+    customType: kind === 0 ? "senpi.hooks.stop-state" : "session-lifecycle",
+    data: { state: "running", seq: k * 3 + kind, pad: padBytes > 0 ? "x".repeat(padBytes) : undefined },
+    id,
+    parentId,
+    timestamp: "2026-01-02T00:00:00.000Z",
+  });
+}
+
+/** 对话 n 条（user/assistant 交替）之后接 k 次失败重试风暴的会话文件（父子链线性） */
+function makeStormSessionFile(
+  n: number,
+  attempts: number,
+  opts?: { padBytes?: number },
+): { path: string; conversationIds: string[]; stormIds: string[] } {
+  const dir = mkTemp("t16-storm-");
+  const path = join(dir, "s.jsonl");
+  const lines = [header("storm-1")];
+  const conversationIds: string[] = [];
+  for (let i = 0; i < n; i++) {
+    lines.push(line(i));
+    conversationIds.push(`e${String(i).padStart(5, "0")}`);
+  }
+  const stormIds: string[] = [];
+  let parentId = conversationIds.at(-1) ?? "";
+  for (let k = 1; k <= attempts; k++) {
+    for (const kind of ["failed", 0, 1, 2] as const) {
+      const text = stormLine(k, kind, parentId, opts?.padBytes ?? 0);
+      const id = (JSON.parse(text) as { id: string }).id;
+      lines.push(text);
+      stormIds.push(id);
+      parentId = id;
+    }
+  }
+  writeFileSync(path, lines.join("\n") + "\n");
+  return { path, conversationIds, stormIds };
+}
+
 // ---------------------------------------------------------------- session-file
 
 describe("readTailEntries 尾窗直读", () => {
@@ -147,6 +200,63 @@ describe("readTailEntries 尾窗直读", () => {
     expect(TAIL_WINDOW).toBe(200);
     expect(OVERLAP).toBe(16);
     expect(PAGE_LIMIT).toBe(216);
+  });
+});
+
+describe("窗口名额只数对话条目（失败回复重试与 custom 簿记不占名额）", () => {
+  test("风暴占满旧尾窗：尾窗仍带回最近 PAGE_LIMIT 条对话，风暴条目随窗全量下发", async () => {
+    // 320 条风暴 > PAGE_LIMIT：旧口径（数全部条目）下窗内 0 条对话
+    const { path, conversationIds, stormIds } = makeStormSessionFile(300, 80);
+    const page = await readTailEntries(path);
+    expect(page.entries.filter((e) => conversationIds.includes(e.id)).map((e) => e.id)).toEqual(
+      conversationIds.slice(-PAGE_LIMIT),
+    );
+    expect(page.entries.filter((e) => stormIds.includes(e.id)).map((e) => e.id)).toEqual(stormIds);
+    expect(page.entries).toHaveLength(PAGE_LIMIT + stormIds.length);
+    expect(page.oldestId).toBe("e00084");
+    expect(page.leafId).toBe(stormIds.at(-1)!);
+    expect(page.hasMore).toBe(true);
+  });
+
+  test("上一窗同口径：翻到文件头，拼缝零重复零丢失", async () => {
+    const { path, conversationIds, stormIds } = makeStormSessionFile(300, 80);
+    const w1 = await readTailEntries(path);
+    const w2 = await readEntriesBefore(path, w1.oldestId!);
+    expect(w2.entries.map((e) => e.id)).toEqual(conversationIds.slice(0, conversationIds.length - PAGE_LIMIT + 1));
+    expect(w2.hasMore).toBe(false);
+    const union = [...w2.entries.slice(0, -1), ...w1.entries].map((e) => e.id);
+    expect(new Set(union).size).toBe(union.length);
+    expect(union).toEqual([...conversationIds, ...stormIds]);
+  });
+
+  test("对话不足一窗：整份返回，hasMore=false（风暴条目不误报翻页）", async () => {
+    const { path, conversationIds, stormIds } = makeStormSessionFile(10, 200);
+    const page = await readTailEntries(path);
+    expect(page.entries).toHaveLength(10 + stormIds.length);
+    expect(page.entries[0]!.id).toBe(conversationIds[0]);
+    expect(page.entries.at(-1)!.id).toBe(stormIds.at(-1)!);
+    expect(page.hasMore).toBe(false);
+  });
+
+  test("字节上限仍然生效：风暴单页超 8MiB 时按字节截停，续翻到对话拼缝零重复零丢失", async () => {
+    // 45 次 × 3 条 × 64KB ≈ 8.6MB 簿记：对话只有 4 条且在文件头，首窗按字节停在风暴里
+    const { path, conversationIds, stormIds } = makeStormSessionFile(4, 45, { padBytes: 64 * 1024 });
+    const w1 = await readTailEntries(path);
+    expect(w1.entries.at(-1)!.id).toBe(stormIds.at(-1)!);
+    expect(w1.entries.length).toBeLessThan(4 + stormIds.length);
+    expect(w1.hasMore).toBe(true);
+    const bytes = w1.entries.reduce((n, e) => n + Buffer.byteLength(JSON.stringify(e)), 0);
+    expect(bytes).toBeLessThanOrEqual(WINDOW_BYTE_CAP + 2 * 64 * 1024);
+    const union: string[] = [];
+    let page = w1;
+    for (let guard = 0; guard < 20; guard++) {
+      // 窗内新条目前插（锚自身已在上一窗），保持文件序
+      union.unshift(...page.entries.filter((e) => !union.includes(e.id)).map((e) => e.id));
+      if (!page.hasMore) break;
+      page = await readEntriesBefore(path, page.oldestId!);
+    }
+    expect(page.hasMore).toBe(false);
+    expect(union).toEqual([...conversationIds, ...stormIds]);
   });
 });
 

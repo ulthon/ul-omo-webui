@@ -20,7 +20,8 @@
 // - 注册表 LRU：会话数与估算字节双上限，淘汰后下次访问重建（150MB 约 1–2 秒）。
 // - 构建分块让出事件循环（每 1MB setImmediate 一次），不阻塞其他请求。
 //
-// 语义对齐：尾窗/翻页/增量的条数上限、字节上限、hasMore/oldestId/leafId/cursor 口径与
+// 语义对齐：尾窗/翻页/增量的条数上限（按对话条目计，见 session-line.ts countsTowardWindow：
+// 失败回复的重试与 custom 簿记不占名额）、字节上限、hasMore/oldestId/leafId/cursor 口径与
 // reverseScan/readEntriesAfter 逐条一致（server/test/session-index.test.ts 以参考实现对拍）；
 // 字节截停时的 hasMore 按索引精确判定（旧实现跨块只能多报，多报只多一次空窗请求）。
 import { open, stat } from "node:fs/promises";
@@ -31,6 +32,7 @@ import {
   CursorInvalidError,
   PAGE_LIMIT,
   WINDOW_BYTE_CAP,
+  countsTowardWindow,
   contextTokensOf,
   entryPreviewOf,
   entryRoleOf,
@@ -50,6 +52,8 @@ export interface IndexedEntry {
   length: number;
   /** message 条目的角色；非 message 为 null */
   role: string | null;
+  /** 占窗口名额的对话条目（countsTowardWindow）：失败回复的重试与 custom 等非 message 条目为 false */
+  counts: boolean;
   timestamp: string;
   /** message 文本预览（≤ TREE_PREVIEW_CHARS）；非 message 为 "" */
   preview: string;
@@ -171,6 +175,7 @@ function indexLine(idx: SessionIndex, offset: number, lineBuf: Buffer): void {
     offset,
     length: lineBuf.length,
     role: isMessage ? entryRoleOf(entry) : null,
+    counts: countsTowardWindow(entry),
     timestamp: typeof entry.timestamp === "string" ? entry.timestamp : "",
     preview: isMessage ? entryPreviewOf(entry) : "",
     reasoningTokens: reasoningTokensOf(entry),
@@ -348,13 +353,17 @@ async function readRange(fh: FileHandle, idx: SessionIndex, from: number, to: nu
   return out;
 }
 
-/** 以 endIdx 为窗尾（含）向前收一窗：多收一条即停（窗恒 ≤ PAGE_LIMIT 条），累计
- *  ≥WINDOW_BYTE_CAP 截停（至少 1 条）；hasMore = 窗口之前还有条目。口径与 reverseScan 一致 */
+/** 以 endIdx 为窗尾（含）向前收一窗：收满 PAGE_LIMIT 条对话条目即停（失败回复的重试与
+ *  custom 簿记不占名额、随窗下发，所以窗内条目数可超过 PAGE_LIMIT），累计 ≥WINDOW_BYTE_CAP
+ *  截停（至少 1 条）；hasMore = 窗口之前还有条目。口径与 reverseScan 一致 */
 function windowRange(idx: SessionIndex, endIdx: number): { start: number; hasMore: boolean } {
   let bytes = 0;
+  let conversation = 0;
   for (let i = endIdx; i >= 0; i--) {
-    bytes += idx.entries[i]!.length;
-    if (endIdx - i + 1 >= PAGE_LIMIT) return { start: i, hasMore: i > 0 };
+    const entry = idx.entries[i]!;
+    bytes += entry.length;
+    if (entry.counts) conversation++;
+    if (conversation >= PAGE_LIMIT) return { start: i, hasMore: i > 0 };
     if (bytes >= WINDOW_BYTE_CAP) return { start: i, hasMore: i > 0 };
   }
   return { start: 0, hasMore: false };

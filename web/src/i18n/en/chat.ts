@@ -331,6 +331,7 @@ export const chat = {
     empty: "No messages yet; send the first message to start the conversation",
     syncing: "Syncing history…",
     jumpToBottom: "Back to bottom",
+    loadEarlier: "Load earlier messages",
   },
   // tip-card.tsx (docs08 2026-10-22 batch task 25: empty-state tip card)
   tipCard: {

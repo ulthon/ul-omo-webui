@@ -2,13 +2,15 @@
 // 长会话手机端只挂载可视区。自动跟随不经 React：直接订阅 store，在底部时 rAF 跟随滚动；
 // 用户上滚即暂停跟随并浮出"回到底部"。在底部判定与恢复定位均按消息锚点（#26）：锚点=
 // 流内最新条目 key（存 store），渲染窗覆盖锚点即"在底部"，恢复用 scrollToIndex(锚点)；
-// 不再用 scrollHeight/scrollTop 像素比较（虚拟列表测量异步下不可靠）。顶部触顶触发增量同步。
+// 不再用 scrollHeight/scrollTop 像素比较（虚拟列表测量异步下不可靠）。顶部触顶触发增量同步；
+// 列表矮于视口（没有可滚动高度）且还有更早历史时，滚动事件永远不会来，改为主动续拉并
+// 给出顶部「加载更早的消息」入口（2026-12-07 报错重试淹没首载尾窗）。
 // 记忆标记（docs08-r4 任务 13）：entries 中白名单 memory 条目经 mergeMemoryItems 并入 items，
 // 标记块随虚拟化正常测量渲染。
 import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { diag, logSlowMergeTiming, setDiagRenderSnapshotProvider } from "@/lib/diag";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Archive, ArrowDown, Bell, BookOpen, ChevronDown, CircleCheck, CirclePause, CircleAlert, Database, Lightbulb, BookCheck, Pin, X } from "lucide-react";
+import { Archive, ArrowDown, Bell, BookOpen, ChevronDown, CircleCheck, CirclePause, CircleAlert, Database, Lightbulb, BookCheck, Loader2, Pin, X } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useMessagesStore } from "@/stores/messages";
 import { useQuestionsStore, type QuestionRequest, type QuestionResolvedSummary } from "@/stores/questions";
@@ -23,6 +25,7 @@ import { CustomMessageBubble, EntryBubble, LoopGuardGroupBubble, RestoreDigestLi
 import { QuestionCard } from "./question-card";
 import { TipCard } from "./tip-card";
 import { NavRail } from "./nav-rail";
+import { isShortOfViewport, shouldAutoLoadEarlier } from "./reach-top";
 
 /** 记忆标记块（docs08-r4 任务 13）：图标 + 一句话摘要 + 点击展开原文；折叠时不渲染原文
  *  （惰性展开，不影响消息流渲染）。样式与 thinking 块同族更轻（无边框细行）；权重分级：
@@ -314,7 +317,8 @@ const Row = memo(function Row({
 /** 触顶增量同步阈值（scrollTop 小于该值触发向上翻页） */
 const BOTTOM_THRESHOLD = 80;
 
-/** 滚动容器 py-4 顶垫（粘性判定把测量缓存偏移换算到视口坐标用） */
+/** 滚动容器 py-4 上下内边距（各 16px）：粘性判定把测量缓存偏移换算到视口坐标、矮于
+ *  视口判定给内容总高补上内边距，都用它 */
 const STICKY_TOP_PAD = 16;
 
 /** 空队列引用稳定值（订阅 selector 兑底，避免 memo 重算） */
@@ -835,6 +839,60 @@ export function MessageList({
     contentResizeObserverRef.current = ro;
   }, [scheduleFollowScroll]);
 
+  // 矮于视口续拉（2026-12-07 报错重试淹没首载尾窗）：触顶翻页只有滚动事件一个触发器，
+  // 列表内容不超过可视高度时容器没有可滚动高度，滚动事件永远不会来——首载窗口被引擎
+  // 重试失败的报错与 custom 簿记占满时，页面只剩一张折叠卡，更早历史再也加载不出来。
+  // 判矮用「虚拟列表总高 + 容器上下内边距 ≤ 可视高度」：两个输入都不受顶部按钮自身
+  // 高度影响，按钮显隐不会抖动。矮且还有更早历史 → 每个最旧条目 id 自动续拉一页
+  // （连续页数封顶，决策见 reach-top.ts），并在顶部常驻手动入口。
+  const hasMore = useMessagesStore((s) => s.bySession[sessionId]?.hasMore ?? false);
+  const oldestId = useMessagesStore((s) => s.bySession[sessionId]?.oldestId ?? null);
+  const [viewportHeight, setViewportHeight] = useState(0);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const update = (): void => setViewportHeight(el.clientHeight);
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [sessionId]);
+  const contentHeight = virtualizer.getTotalSize() + STICKY_TOP_PAD * 2;
+  const shortOfViewport = isShortOfViewport(contentHeight, viewportHeight, hasMore);
+  const autoLoadTriedRef = useRef<string | null | undefined>(undefined);
+  const autoLoadsRef = useRef(0);
+  useEffect(() => {
+    autoLoadTriedRef.current = undefined;
+    autoLoadsRef.current = 0;
+  }, [sessionId]);
+  useEffect(() => {
+    if (!shortOfViewport) {
+      autoLoadsRef.current = 0;
+      return;
+    }
+    if (
+      !shouldAutoLoadEarlier({
+        short: true,
+        syncing,
+        oldestId,
+        triedOldestId: autoLoadTriedRef.current,
+        autoLoads: autoLoadsRef.current,
+      })
+    )
+      return;
+    autoLoadTriedRef.current = oldestId;
+    autoLoadsRef.current += 1;
+    diag.info("scroll", "auto_load_earlier", {
+      oldestId,
+      autoLoads: autoLoadsRef.current,
+      items: mergedItems.length,
+      contentHeight,
+      viewportHeight,
+    });
+    onReachTop();
+  }, [shortOfViewport, syncing, oldestId, onReachTop, mergedItems.length, contentHeight, viewportHeight]);
+
   // 切会话恢复跟随（#26）：跟随标志不跨会话携带——上一会话上滚解除的跟随态不得压住
   // 新会话的回底定位；回底钮随之复位。组件未按 sessionId 重挂，必须显式复位。
   useEffect(() => {
@@ -901,6 +959,24 @@ export function MessageList({
     return () => document.removeEventListener("visibilitychange", onVisible);
   }, [scrollToAnchor]);
 
+  /** 顶部「加载更早的消息」：矮于视口时常驻，在途时禁用并转圈 */
+  const loadEarlierButton = (
+    <Button
+      size="sm"
+      variant="outline"
+      data-testid="load-earlier"
+      disabled={syncing}
+      onClick={() => {
+        diag.info("scroll", "manual_load_earlier", { oldestId, items: mergedItems.length });
+        onReachTop();
+      }}
+      className="rounded-full shadow-sm"
+    >
+      {syncing && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
+      {t("chat.messageList.loadEarlier")}
+    </Button>
+  );
+
   return (
     <div className="relative min-h-0 flex-1">
       <div
@@ -909,11 +985,15 @@ export function MessageList({
         data-testid="chat-scroll"
         className="h-full overflow-y-auto overscroll-contain px-3 py-4 sm:px-4"
       >
+        {mergedItems.length > 0 && shortOfViewport && (
+          <div className="mx-auto mb-2 flex max-w-3xl justify-center">{loadEarlierButton}</div>
+        )}
         {mergedItems.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-4 px-6 text-sm text-muted-foreground">
             <p>{t("chat.messageList.empty")}</p>
             {/* 空态用法提示卡（docs08 2026-10-22 批次任务 25）：开关关/已关/无数据时自隐藏 */}
             <TipCard />
+            {shortOfViewport && loadEarlierButton}
           </div>
         ) : (
           <div
@@ -958,7 +1038,8 @@ export function MessageList({
         fetchPage={(opts) => api.listMessages(sessionId, opts)}
       />
 
-      {(syncing || compacting) && (
+      {/* 矮于视口时在途状态由顶部按钮承担（禁用 + 转圈），不再叠「同步历史…」浮条 */}
+      {((syncing && !shortOfViewport) || compacting) && (
         <div className={`pointer-events-none absolute left-1/2 flex -translate-x-1/2 flex-col items-center gap-1 ${stickyUser ? "top-10" : "top-2"}`}>
           {compacting && (
             <div

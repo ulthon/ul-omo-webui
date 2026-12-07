@@ -331,6 +331,7 @@ export const chat = {
     empty: "暂无消息，发送第一条消息开始对话",
     syncing: "同步历史…",
     jumpToBottom: "回到底部",
+    loadEarlier: "加载更早的消息",
   },
   // tip-card.tsx chat 空态用法提示卡（docs08 2026-10-22 批次任务 25）
   tipCard: {

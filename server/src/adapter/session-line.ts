@@ -3,17 +3,30 @@
 // （session-file.ts）都要用，拆成无依赖的底层模块避免两者互相引用。
 import type { EngineEntry } from "./engine-adapter";
 
-/** 尾窗条目数（计划钦定 200） */
+/** 尾窗对话条目数（计划钦定 200） */
 export const TAIL_WINDOW = 200;
-/** 拼缝重叠条目数（计划钦定 16，覆盖 toolCall/Result 跨界） */
+/** 拼缝重叠对话条目数（计划钦定 16，覆盖 toolCall/Result 跨界） */
 export const OVERLAP = 16;
-/** 单次读取上限 = 窗口 + 重叠（任务 5 起仅为条数上限；另有字节上限） */
+/** 单次读取上限 = 窗口 + 重叠（按对话条目计，见 countsTowardWindow；任务 5 起仅为条数
+ *  上限，另有字节上限） */
 export const PAGE_LIMIT = TAIL_WINDOW + OVERLAP;
 /** 单窗字节上限（任务 5 / plan engine-open-read-batch A-2）：窗口累计行字节数达
  *  8MiB 即停（与引擎侧分页 maxBytes 同源对齐），至少保 1 条——单条超限条目完整交付 */
 export const WINDOW_BYTE_CAP = 8 * 1024 * 1024;
 /** 反向/正向分块步长 */
 export const CHUNK_BYTES = 64 * 1024;
+
+/** 占窗口名额的「对话条目」（2026-12-07）：message 条目里除失败的 assistant 回复外都算
+ *  （user / assistant / toolResult …）；custom、model_change 等非 message 条目与失败回复的
+ *  自动重试不占名额——落在窗口范围内照样下发，只是不再把真实对话挤出首载窗口。
+ *  背景：引擎 429 自动重试每失败一次落 1 条失败回复 + 约 3 条 custom 簿记，连败 54 次
+ *  即把 216 条的尾窗占满，首载只剩一张折叠报错卡、列表矮于视口滚不动，触顶翻页永远
+ *  触发不了。只看条目自身的结构字段，不认识任何 customType。 */
+export function countsTowardWindow(entry: { type: string; message?: unknown }): boolean {
+  if (entry.type !== "message") return false;
+  const message = entry.message as { role?: unknown; stopReason?: unknown } | null | undefined;
+  return !(message?.role === "assistant" && message?.stopReason === "error");
+}
 
 /** 单行解析；header 行（type==="session"）与不可解析行返回 null（跳过不计条目） */
 export function parseEntryLine(line: string): EngineEntry | null {
