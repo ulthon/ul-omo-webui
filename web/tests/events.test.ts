@@ -374,7 +374,7 @@ describe("事件分发", () => {
 });
 
 describe("gap 与游标回退", () => {
-  test("gap 帧触发已加载会话全量 refetch（先取后换，不清空界面）", async () => {
+  test("gap 帧触发已加载会话重拉（增量优先：?cursor= 并集落地，不清空界面）", async () => {
     const oldEntry: WireEntry = { type: "message", id: "old" };
     useMessagesStore.setState({ bySession: { s1: loadedMessages([oldEntry]) } });
 
@@ -394,7 +394,8 @@ describe("gap 与游标回退", () => {
 
       expect(fetchLog.calls.some((c) => c.includes("/api/sessions/s1/messages"))).toBe(true);
       const session = useMessagesStore.getState().bySession["s1"];
-      expect(session.entries).toEqual([{ type: "message", id: "m1" }]);
+      // 本地有条目保留在前，增量页条目接在其后（2026-12-07 增量优先；此前为整替 [m1]）
+      expect(session.entries).toEqual([{ type: "message", id: "old" }, { type: "message", id: "m1" }]);
       expect(session.cursor).toBe("m1");
       expect(session.loaded).toBe(true);
       client.stop();
@@ -442,9 +443,10 @@ describe("gap 与游标回退", () => {
       dispatchSseEvent("gap", JSON.stringify({ from: 1, to: 5 }), 42);
       await tick();
       await tick();
-      // 活动会话被校准（docs08-r4 任务 11 起 gap 另发一次 GET /queue 排队对账，不计入本断言），
+      // 活动会话被校准（docs08-r4 任务 11 起 gap 另发一次 GET /queue 排队对账，不计入本断言；
+      // 2026-12-07 增量优先：先 ?cursor= 增量，服务端 500 时再退 full=1，故至少一次），
       // 失败不抛、不清空 store
-      expect(fetchLog.calls.filter((c) => c.includes("/api/sessions/s1/messages"))).toHaveLength(1);
+      expect(fetchLog.calls.filter((c) => c.includes("/api/sessions/s1/messages")).length).toBeGreaterThanOrEqual(1);
       expect(useMessagesStore.getState().bySession["s1"]).toBeDefined();
     } finally {
       fetchLog.restore();

@@ -24,7 +24,7 @@ import { diag, sendTrace } from "@/lib/diag";
 import { sseDebugEnabled } from "@/lib/events";
 import { t } from "@/i18n/i18n";
 import { broadcastUsageRefresh } from "@/components/chat/compact-run";
-import { useMessagesStore, type WireEvent } from "@/stores/messages";
+import { useMessagesStore, resolveRealEntryId, type WireEvent } from "@/stores/messages";
 import { useEnginesStore } from "@/stores/engines";
 import { usePermissionsStore, type PermissionMethod, type PermissionRequest } from "@/stores/permissions";
 import { useQuestionsStore, type QuestionRequest, type QuestionSpec } from "@/stores/questions";
@@ -102,10 +102,10 @@ export const SESSION_REPAIR_COOLDOWN_MS = 1500;
 /** 每会话最近一次悬空修复触发时刻（迟滞落地不记账，完全豁免） */
 const lastRepairTriggerAt = new Map<string, number>();
 
-/** 冷却期内被抑制的悬空观察（记账不吞）：最新悬空父 id + 期满复检定时器 */
+/** 冷却期内被抑制的悬空观察（记账不吞）：最新悬空父 id + 入列前活叶（增量锚）+ 期满复检定时器 */
 const pendingDanglingRepairs = new Map<
   string,
-  { parentId: string; timer: ReturnType<typeof setTimeout> | null }
+  { parentId: string; anchorLeaf: string | null; timer: ReturnType<typeof setTimeout> | null }
 >();
 
 /** 悬空触发门（原触发判据的状态条件抽出，期满复检复用同一判据——载荷形状校验
@@ -128,17 +128,23 @@ function danglingRepairGateOf(sessionId: string, danglingParentId: string): bool
   return !slot.entries.some((e) => e.id === danglingParentId);
 }
 
-/** 发起图谱修复（悬空触发点唯一出口；迟滞落地不经此——豁免冷却与记账） */
-function fireGraphRepair(sessionId: string, reason: string): void {
+/** 发起图谱修复（悬空触发点唯一出口；迟滞落地不经此——豁免冷却与记账）。
+ *  增量优先（2026-12-07）：携悬空父 id 先走 ?cursor= 增量（引擎每回合追加不通知的簿记链
+ *  就在增量页里），页内找不到才全量。anchorLeaf = 悬空条目入列前的活叶，作增量游标
+ *  （入列后叶/游标已越过悬空条目，其父链在它之前）。 */
+function fireGraphRepair(sessionId: string, reason: string, danglingParentId?: string, anchorLeaf?: string | null): void {
   lastRepairTriggerAt.set(sessionId, Date.now());
   diag.info("run", "graph_repair", { session: sessionId.slice(0, 8), reason });
   void useMessagesStore.getState().repairEntriesGraph(sessionId, {
     fetchFull: () => api.listMessages(sessionId, { full: true }),
+    fetchAfter: (cursor) => api.listMessages(sessionId, { cursor }),
+    missingParentId: danglingParentId,
+    anchorCursor: anchorLeaf ?? undefined,
   });
 }
 
 /** 悬空触发点入口（任务 5）：冷却窗内不重复发起，抑制观察入待修账本并布防期满复检 */
-function triggerDanglingRepair(sessionId: string, danglingParentId: string): void {
+function triggerDanglingRepair(sessionId: string, danglingParentId: string, anchorLeaf: string | null): void {
   const last = lastRepairTriggerAt.get(sessionId);
   if (last !== undefined && Date.now() - last < SESSION_REPAIR_COOLDOWN_MS) {
     diag.debug("run", "graph_repair", {
@@ -147,8 +153,9 @@ function triggerDanglingRepair(sessionId: string, danglingParentId: string): voi
     });
     const pending = pendingDanglingRepairs.get(sessionId);
     if (pending === undefined) {
-      const entry: { parentId: string; timer: ReturnType<typeof setTimeout> | null } = {
+      const entry: { parentId: string; anchorLeaf: string | null; timer: ReturnType<typeof setTimeout> | null } = {
         parentId: danglingParentId,
+        anchorLeaf,
         timer: null,
       };
       pendingDanglingRepairs.set(sessionId, entry);
@@ -157,19 +164,20 @@ function triggerDanglingRepair(sessionId: string, danglingParentId: string): voi
         if (pendingDanglingRepairs.get(sessionId) !== entry) return;
         pendingDanglingRepairs.delete(sessionId);
         if (danglingRepairGateOf(sessionId, entry.parentId)) {
-          fireGraphRepair(sessionId, "dangling-recheck");
+          fireGraphRepair(sessionId, "dangling-recheck", entry.parentId, entry.anchorLeaf);
         }
       }, SESSION_REPAIR_COOLDOWN_MS);
       // bun 单测环境不挂住进程退出（同 sweepTimer 惯例，可选调用自动跳过）
       (entry.timer as unknown as { unref?: () => void }).unref?.();
     } else {
       pending.parentId = danglingParentId; // 以最新悬空证据为准
+      pending.anchorLeaf = anchorLeaf;
     }
     return;
   }
   // 冷却已过（或从未触发）：正常发起；遗留待修账本一并清（本次触发即覆盖记账）
   pendingDanglingRepairs.delete(sessionId);
-  fireGraphRepair(sessionId, "dangling");
+  fireGraphRepair(sessionId, "dangling", danglingParentId, anchorLeaf);
 }
 
 /** wire handle → durable id 学习账本（r11 todo 12b 收尾帧归属）：任何同时携带 wire
@@ -392,9 +400,38 @@ export function resetDispatchState(): void {
  * 失败静默——下一次 gap / 游标回退 / 重连重放再兜底，不打断实时流。 */
 function refetchSession(sessionId: string): void {
   if (refetching.has(sessionId)) return;
-  if (!useMessagesStore.getState().bySession[sessionId]) return;
+  const slot = useMessagesStore.getState().bySession[sessionId];
+  if (!slot) return;
   refetching.add(sessionId);
-  api
+  // 增量优先（2026-12-07）：本地有游标先取 ?cursor= 之后的页并集落地（KB 级，含引擎未
+  // 逐条通知的簿记链），重连缺口/纪元回退时增量页就是客户端缺的那一段；取数失败（典型
+  // 409 游标失效：压缩改写了文件）或本地无游标再走全量整替（含回合内迟滞）。图谱修复
+  // 在途（busy）时由它落地，不叠一次全量。游标可能是消息通道孪生的合成 id，沿父链
+  // 回溯到真实条目 id 再当锚。
+  const anchor = resolveRealEntryId(slot.entries, slot.cursor) ?? resolveRealEntryId(slot.entries, slot.leafId);
+  const incremental =
+    anchor !== null
+      ? useMessagesStore
+          .getState()
+          .repairEntriesGraph(sessionId, {
+            anchorCursor: anchor,
+            fetchAfter: (cursor) => api.listMessages(sessionId, { cursor }),
+          })
+          .catch(() => null)
+      : Promise.resolve(null);
+  incremental
+    .then((mode) => {
+      if (mode === "incr" || mode === "busy") return;
+      return refetchFull(sessionId);
+    })
+    .finally(() => {
+      refetching.delete(sessionId);
+    });
+}
+
+/** 全量整替（增量的兜底）：先取后换，重取期间界面不清空；回合在途入迟滞账本。 */
+function refetchFull(sessionId: string): Promise<void> {
+  return api
     .listMessages(sessionId, { full: true })
     .then((page) => {
       // 重取完成时会话可能已被 clearSession（删除/切换清理），仅在仍存在时替换
@@ -411,9 +448,6 @@ function refetchSession(sessionId: string): void {
     })
     .catch(() => {
       // 网络瞬断等；401 已由 api 层跳登录。留待下次兜底。
-    })
-    .finally(() => {
-      refetching.delete(sessionId);
     });
 }
 
@@ -1095,7 +1129,15 @@ export function dispatchSseEvent(eventType: string, data: string, cursor: number
       .resolveRequest(sessionId, wire.id, typeof wire.outcome === "string" ? wire.outcome : "");
   }
 
-  // 消息主通道（未知类型在 store 内静默忽略）
+  // 消息主通道（未知类型在 store 内静默忽略）。入列前先记活叶：悬空条目会被重链即时
+  // 延伸当前路径（叶/游标越过它），而它缺的父链在文件里位于它之前——增量修复要以
+  // 入列前的活叶为锚，游标越过悬空条目后增量页就不再含它的父链（2026-12-07 实测）。
+  let leafBeforeAppend: string | null = null;
+  if (wire.type === "entry_appended") {
+    const slot = useMessagesStore.getState().bySession[sessionId];
+    // 入列前的活叶可能是它自己的消息通道孪生（message_start 先到）：沿父链回溯到真实条目 id
+    leafBeforeAppend = slot ? (resolveRealEntryId(slot.entries, slot.leafId) ?? resolveRealEntryId(slot.entries, slot.cursor)) : null;
+  }
   useMessagesStore.getState().applyWireEvent(sessionId, wire);
 
   // 缺陷 I 图谱修复触发（task-10 fix7）：活回合的消息增量携悬空 parentId（父链不在
@@ -1130,7 +1172,7 @@ export function dispatchSseEvent(eventType: string, data: string, cursor: number
       appended.parentId !== "" &&
       danglingRepairGateOf(sessionId, appended.parentId)
     ) {
-      triggerDanglingRepair(sessionId, appended.parentId);
+      triggerDanglingRepair(sessionId, appended.parentId, leafBeforeAppend);
     }
   }
 }

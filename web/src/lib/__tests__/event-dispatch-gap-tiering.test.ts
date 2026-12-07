@@ -120,7 +120,7 @@ describe("任务 9：(a) 小缺口 → 单次 ?before= 增量补齐（联合验�
     expect(useMessagesStore.getState().bySession.s1.entries.map((e) => e.id)).toEqual(["x1", "t1"]);
   });
 
-  test("cursor_invalid（锚点被压缩/截断，t8 契约 5）升级 full=1", async () => {
+  test("cursor_invalid（锚点被压缩/截断，t8 契约 5）升级重拉：增量优先（2026-12-07），页含新条目即落地", async () => {
     useMessagesStore.setState({ bySession: { s1: tailLoaded([entry("t1")]) } });
     api.listMessages = (sessionId, opts) => {
       calls.push({ sessionId, opts });
@@ -137,11 +137,12 @@ describe("任务 9：(a) 小缺口 → 单次 ?before= 增量补齐（联合验�
     emitGap(10, 19);
     await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
+    // ?before= 撞 409 → refetchSession 从本地游标起 ?cursor= 增量（游标之后的条目并入，尾窗保留）
     expect(calls).toEqual([
       { sessionId: "s1", opts: { before: "t1" } },
-      { sessionId: "s1", opts: { full: true } },
+      { sessionId: "s1", opts: { cursor: "t1" } },
     ]);
-    expect(useMessagesStore.getState().bySession.s1.entries.map((e) => e.id)).toEqual(["f1", "f2"]);
+    expect(useMessagesStore.getState().bySession.s1.entries.map((e) => e.id)).toEqual(["t1", "f1", "f2"]);
   });
 
   test("其余失败静默：不升级不抛错，待下次 gap 兜底", async () => {
@@ -158,7 +159,7 @@ describe("任务 9：(a) 小缺口 → 单次 ?before= 增量补齐（联合验�
   });
 });
 
-describe("任务 9：(b) 大缺口 / 畸形 gap → full=1 全量（回归保持，联合验收 t8）", () => {
+describe("任务 9：(b) 大缺口 / 畸形 gap → 重拉（2026-12-07 增量优先：本地有游标先 ?cursor=，全量只在游标失效时）", () => {
   function fullPage(sessionId) {
     return {
       sessionId,
@@ -170,7 +171,7 @@ describe("任务 9：(b) 大缺口 / 畸形 gap → full=1 全量（回归保持
     };
   }
 
-  test("宽度 > 窗口（如 t8 手动 QA 场景 gap {from:1,to:961}）走全量", async () => {
+  test("宽度 > 窗口（如 t8 手动 QA 场景 gap {from:1,to:961}）→ 从本地游标起增量并集落地", async () => {
     useMessagesStore.setState({ bySession: { s1: tailLoaded([entry("e1000")]) } });
     api.listMessages = (sessionId, opts) => {
       calls.push({ sessionId, opts });
@@ -179,8 +180,8 @@ describe("任务 9：(b) 大缺口 / 畸形 gap → full=1 全量（回归保持
     emitGap(1, 961); // 宽度 961 > 200
     await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
-    expect(calls).toEqual([{ sessionId: "s1", opts: { full: true } }]);
-    expect(useMessagesStore.getState().bySession.s1.entries.map((e) => e.id)).toEqual(["full-1", "full-2"]);
+    expect(calls).toEqual([{ sessionId: "s1", opts: { cursor: "e1000" } }]);
+    expect(useMessagesStore.getState().bySession.s1.entries.map((e) => e.id)).toEqual(["e1000", "full-1", "full-2"]);
   });
 
   test.each([
@@ -189,7 +190,7 @@ describe("任务 9：(b) 大缺口 / 畸形 gap → full=1 全量（回归保持
     ["无下界（from 缺席）", { to: 9 }],
     ["非数字 id", { from: "1", to: 9 }],
     ["from<1", { from: 0, to: 9 }],
-  ])("畸形 gap（%s）降级全量不崩", async (_name, payload) => {
+  ])("畸形 gap（%s）降级重拉不崩（增量优先）", async (_name, payload) => {
     useMessagesStore.setState({ bySession: { s1: tailLoaded([entry("t1")]) } });
     api.listMessages = (sessionId, opts) => {
       calls.push({ sessionId, opts });
@@ -198,7 +199,7 @@ describe("任务 9：(b) 大缺口 / 畸形 gap → full=1 全量（回归保持
     expect(() => dispatchSseEvent("gap", JSON.stringify(payload), 900)).not.toThrow();
     await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
-    expect(calls).toEqual([{ sessionId: "s1", opts: { full: true } }]);
+    expect(calls).toEqual([{ sessionId: "s1", opts: { cursor: "t1" } }]);
   });
 
   test("非 JSON gap 帧被信封层容错忽略（不崩、零请求，既有守卫行为）", async () => {
@@ -271,7 +272,7 @@ describe("任务 9：(d) 合并语义——去重 / 保序 / 不碰活跃流式�
     expect(st.oldestId).toBe("e179");
   });
 
-  test("游标回退（纪元变化）仍走全量三路（resync 面不变，messages 全量）", async () => {
+  test("游标回退（纪元变化）仍走三路 resync（messages 增量优先，2026-12-07）", async () => {
     useMessagesStore.setState({ bySession: { s1: tailLoaded([entry("t1")]) } });
     api.listMessages = (sessionId, opts) => {
       calls.push({ sessionId, opts });
@@ -279,10 +280,10 @@ describe("任务 9：(d) 合并语义——去重 / 保序 / 不碰活跃流式�
     };
     // 旧纪元游标记账
     dispatchSseEvent("agent_start", JSON.stringify({ projectPath: "/p", event: { type: "agent_start", sessionId: "s1" } }), 100);
-    // 新纪元：id 回退 → 全量（不经 gap 分级）
+    // 新纪元：id 回退 → 重拉（不经 gap 分级）
     dispatchSseEvent("agent_start", JSON.stringify({ projectPath: "/p", event: { type: "agent_start", sessionId: "s1" } }), 3);
     await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
-    expect(calls).toEqual([{ sessionId: "s1", opts: { full: true } }]);
+    expect(calls).toEqual([{ sessionId: "s1", opts: { cursor: "t1" } }]);
   });
 });

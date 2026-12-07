@@ -299,8 +299,8 @@ describe("任务 4 happy：重载带有效游标 → 小缺口增量对账，零
   });
 });
 
-describe("任务 4 failure①：游标越窗 / 失效 → full=1 兜底仍触发", () => {
-  test("gap 宽度 > GAP_INCREMENTAL_WINDOW → refetchLoadedSessions 全量（full: true）", async () => {
+describe("任务 4 failure①：游标越窗 / 失效 → 重拉（2026-12-07 增量优先：先 ?cursor= 增量，取不到才 full=1）", () => {
+  test("gap 宽度 > GAP_INCREMENTAL_WINDOW → refetchLoadedSessions 从本地游标起增量（零 full）", async () => {
     sessionStorage.setItem(EVENT_CURSOR_STORAGE_KEY, "100");
     useMessagesStore.setState({ bySession: { s1: tailLoaded([entry("e180")]) } });
     api.listMessages = (sessionId: string, opts: Record<string, unknown>) => {
@@ -324,7 +324,7 @@ describe("任务 4 failure①：游标越窗 / 失效 → full=1 兜底仍触发
     await untilPumpDone(client);
     await until(() => apiCalls.length === 1);
 
-    expect(apiCalls).toEqual([{ sessionId: "s1", opts: { full: true } }]); // 大缺口 full 兜底未被削弱
+    expect(apiCalls).toEqual([{ sessionId: "s1", opts: { cursor: "e180" } }]); // 大缺口：本地游标之后的增量页即客户端缺的那段
   });
 
   test("服务重启游标归零形态：gap from > to（畸形区间）→ 同样落全量兜底", async () => {
@@ -347,7 +347,7 @@ describe("任务 4 failure①：游标越窗 / 失效 → full=1 兜底仍触发
     client.start();
     await untilPumpDone(client);
     await until(() => apiCalls.length === 1);
-    expect(apiCalls).toEqual([{ sessionId: "s1", opts: { full: true } }]);
+    expect(apiCalls).toEqual([{ sessionId: "s1", opts: { cursor: "e1" } }]);
   });
 
   test("存储畸形值 → 按无游标首连：fetch 请求不带 Last-Event-ID 头", async () => {
