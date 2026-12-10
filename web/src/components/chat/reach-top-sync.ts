@@ -1,7 +1,7 @@
 // 触顶同步执行器（#27a：从 chat-view onReachTop 抽出可注入逻辑，纯 node 可测）。
 // 行为契约：
 // - before 翻页不进冷却、不受冷却门住（R1：冷却只护 cursor 增量防抖）；
-// - 锚失效（409 cursor_invalid）一律升级 full=1 全量整替并重置翻页锚
+// - 锚失效（409 cursor_invalid）升级最近一段整替并重置翻页锚
 //   （R2：对齐 event-dispatch gap 路径 409→refetch，否则同锚重发死锁）。
 import { ApiError } from "@/lib/api";
 import { useMessagesStore } from "@/stores/messages";
@@ -41,13 +41,9 @@ export async function runReachTopSync(sessionId: string, deps: ReachTopSyncDeps)
     }
   } catch (err) {
     if (err instanceof ApiError && err.code === "cursor_invalid") {
-      const page = await deps.listMessages(sessionId, { full: true });
-      useMessagesStore
-        .getState()
-        .setEntries(sessionId, page.entries, page.cursor, page.leafId, {
-          hasMore: page.hasMore ?? false,
-          oldestId: page.oldestId ?? null,
-        });
+      await useMessagesStore.getState().replaceWithRecentWindow(sessionId, {
+        fetchWindow: (o) => deps.listMessages(sessionId, o),
+      });
     }
   } finally {
     deps.finish(action.kind);

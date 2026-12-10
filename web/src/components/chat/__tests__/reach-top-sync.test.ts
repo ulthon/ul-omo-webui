@@ -1,6 +1,6 @@
 // #27a 触顶翻页两缺陷修复回归：
 // - R1：before 翻页成功不进冷却（冷却窗内 before 仍可发起；finish 不写冷却窗）；
-// - R2：before/cursor 遇 409 cursor_invalid 升级 full=1 全量整替并重置翻页锚。
+// - R2：before/cursor 遇 409 cursor_invalid 升级最近一段整替并重置翻页锚。
 // @ts-nocheck
 import { describe, expect, test, beforeEach } from "vitest";
 
@@ -78,8 +78,12 @@ describe("R1：before 翻页不受冷却门住、成功不写冷却窗", () => {
   });
 });
 
-describe("R2：409 cursor_invalid 升级 full=1 全量整替", () => {
-  test("before 撞 409 → full=1 整替，翻页锚重置为整替页锚", async () => {
+describe("R2：409 cursor_invalid 升级最近一段整替", () => {
+  test("before 撞 409 → 最近一段整替（listMessages 恰一次且参数为空对象），翻页锚重置为尾窗锚", async () => {
+    useMessagesStore.getState().setEntries(SID, entries(ids(100, 200)), "e00299", "e00299", {
+      hasMore: true,
+      oldestId: "e00200", // 压缩重写后失效的旧锚
+    });
     useMessagesStore.getState().setEntries(SID, entries(ids(100, 200)), "e00299", "e00299", {
       hasMore: true,
       oldestId: "e00200", // 压缩重写后失效的旧锚
@@ -99,16 +103,16 @@ describe("R2：409 cursor_invalid 升级 full=1 全量整替", () => {
         st,
       ),
     );
-    expect(calls).toEqual([{ before: "e00200" }, { full: true }]);
+    expect(calls).toEqual([{ before: "e00200" }, {}]); // 恰一次且无参尾窗
     const s = useMessagesStore.getState().bySession[SID];
     expect(s.entries.map((e) => e.id)).toEqual(ids(50, 10)); // 整替而非头插叠加
     expect(s.hasMore).toBe(true);
-    expect(s.oldestId).toBe("e00010"); // 锚重置
+    expect(s.oldestId).toBe("e00010"); // 锚重置为尾窗锚
     expect(s.cursor).toBe("e00059");
     expect(st.finished).toEqual(["before"]);
   });
 
-  test("cursor 撞 409 保持既有升级 full=1 行为（t12 同法不回退）", async () => {
+  test("cursor 撞 409 同样最近一段整替", async () => {
     useMessagesStore.getState().setEntries(SID, entries(ids(100, 200)), "e00299", "e00299", {
       hasMore: false,
       oldestId: null,
@@ -128,8 +132,12 @@ describe("R2：409 cursor_invalid 升级 full=1 全量整替", () => {
         st,
       ),
     );
-    expect(calls).toEqual([{ cursor: "e00299" }, { full: true }]);
-    expect(useMessagesStore.getState().bySession[SID].entries.map((e) => e.id)).toEqual(ids(30, 0));
+    expect(calls).toEqual([{ cursor: "e00299" }, {}]);
+    const s = useMessagesStore.getState().bySession[SID];
+    expect(s.entries.map((e) => e.id)).toEqual(ids(30, 0));
+    expect(s.hasMore).toBe(false);
+    expect(s.oldestId).toBe(null);
+    expect(s.cursor).toBe("e00029");
   });
 
   test("非 cursor_invalid 错误保持静默，不发全量", async () => {
@@ -146,5 +154,32 @@ describe("R2：409 cursor_invalid 升级 full=1 全量整替", () => {
     expect(calls).toEqual([{ before: "e00010" }]);
     // 窗口未被破坏
     expect(useMessagesStore.getState().bySession[SID].entries).toHaveLength(10);
+  });
+
+  test("最近一段整替再抛普通 Error → ok:false，槽内条目不变且不外抛", async () => {
+    useMessagesStore.getState().setEntries(SID, entries(ids(10, 10)), "e00019", "e00019", {
+      hasMore: true,
+      oldestId: "e00010",
+    });
+    const calls: Array<Record<string, unknown>> = [];
+    const st = { cooling: false, finished: [] as string[] };
+    await runReachTopSync(
+      SID,
+      deps(
+        fakeApi(
+          [
+            new ApiError(409, "cursor_invalid", "oldest anchor no longer exists"),
+            new Error("window fetch failed"),
+          ],
+          calls,
+        ),
+        st,
+      ),
+    );
+    expect(calls).toEqual([{ before: "e00010" }, {}]);
+    const s = useMessagesStore.getState().bySession[SID];
+    expect(s.entries.map((e) => e.id)).toEqual(ids(10, 10)); // 槽内条目不变
+    expect(s.oldestId).toBe("e00010");
+    expect(st.finished).toEqual(["before"]); // finally 照旧收尾
   });
 });
