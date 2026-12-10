@@ -522,6 +522,9 @@ export function createSessionRoutes(deps: ApiDeps & { titleGen?: TitleGenService
   // sessionPath，SDK 直读不 spawn 引擎；multi-session-parallel T3 后运行时亦无
   // 互斥链/切换链可占——直读与引擎全量两路径零耦合）；读不到会话
   // 文件的新会话/别名回退引擎全量）；?before= 上一窗（无效 409 cursor_invalid）；
+  // 自计划 webui-no-full-fetch 起页面不再调用 full=1，本参数保留仅为兼容旧缓存
+  // 页面与现有测试，不得作为新退路使用；`[messages] full` 留痕（约 654-662 行）
+  // 是"零整份"的验收依据，不得删除。
   // 任务 5（A-2 磁盘主读）：?full=1 磁盘优先——文件在则磁盘正向流式全量（引擎完全不
   // 参与不拉起），不在（未落盘/别名）回退引擎分页循环；?cursor= 前向增量磁盘优先
   // （任务 13 / F4 IS-2：文件在直读 after-cursor 增量，不在才引擎）；游标失效
@@ -552,6 +555,9 @@ export function createSessionRoutes(deps: ApiDeps & { titleGen?: TitleGenService
         }
       };
       if (full) {
+        // 自计划 webui-no-full-fetch 起页面不再调用 full=1，此分支保留仅为兼容旧
+        // 缓存页面与现有测试；`[messages] full` 留痕（约 654-662 行）是"零整份"
+        // 的验收依据，不得删除。
         // full=1（SSE gap 重连对账/游标失效升级的兑底全量）：磁盘优先——引擎完全不
         // 参与（纯看不拉引擎、无 16MB 隔离面）；文件不在（新会话未落盘/别名）回退
         // 引擎分页循环（任务 4 能力）
