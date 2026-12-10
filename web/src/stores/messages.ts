@@ -154,7 +154,9 @@ export interface LeafNavigateReceipt {
  * mock api 模块；调用侧 chat-view 传 api.navigate / api.listMessages 包装） */
 export interface SwitchLeafDeps {
   navigate: (body: LeafNavigateCall) => Promise<LeafNavigateReceipt>;
-  fetchFull: () => Promise<MessagesPage>;
+  /** 到目标叶为止的最近一段取数（计划 webui-no-full-fetch todo 5：无参=尾窗、
+   *  {before}=到该条为止的窗口；调用侧传 api.listMessages 包装） */
+  fetchWindow: (opts: { before?: string }) => Promise<MessagesPage>;
 }
 
 /** 409 stale_leaf 拒绝识别（session-branching task-10 缺陷 C）：web ApiError 鸭子
@@ -333,8 +335,8 @@ interface MessagesState {
   clearStreamingForNavigation(sessionId: string): void;
   /** 叶切换编排（session-branching todo 6，F19 顺序契约定死）：①前置门（Composer
    * queueAvailable 同口径并集禁入口）→ ②POST navigate（expectedLeafId 透传）→
-   * ③清流式态 → ④full=1 全量整替（refetchSession 通道，replay 窗口内推迟到窗口
-   * 关闭后落地）→ ⑤回传 leafId 更新 viewLeafId → ⑥leafNavSeq 自增（usage 触发）→
+   * ③清流式态 → ④最近一段整替（到目标叶为止的 ?before= 窗口，replay 窗口内推迟到
+   * 窗口关闭后落地）→ ⑤回传 leafId 更新 viewLeafId → ⑥leafNavSeq 自增（usage 触发）→
    * ⑦navigating 互斥拒并发切换与发送。拒绝路径（前置门/409）状态保持：不整替、
    * 不清流式态、viewLeafId 不动。 */
   /** 叶切换编排（session-branching todo 6，F19 顺序契约定死）：①前置门（真忙碌
@@ -342,8 +344,8 @@ interface MessagesState {
    * 不再入锁；拒绝出轻提示 toast 不再静默）→ ②POST navigate（expectedLeafId 透传；
    * 409 stale_leaf 先全量整替校准再带新叶自动重试恰一次——task-10 缺陷 C，二次
    * stale 交常驻错误卡；校准+重试链有界兜底 STALE_RETRY_FLOOR_MS，悬挂超时同
-   * errors.staleLeaf 卡收口——task-10 缺陷 F）→ ③清流式态 → ④full=1 全量整替
-   * （refetchSession 通道，replay 窗口内推迟到窗口关闭后落地，推迟上限
+   * errors.staleLeaf 卡收口——task-10 缺陷 F）→ ③清流式态 → ④最近一段整替
+   * （到目标叶为止的 ?before= 窗口，replay 窗口内推迟到窗口关闭后落地，推迟上限
    * REPLAY_DEFER_MAX_MS 残窗强制收口——缺陷 F）→ ⑤回传 leafId 更新 viewLeafId →
    * ⑥leafNavSeq 自增（usage 触发）→ ⑦navigating 互斥拒并发切换与发送。其余拒绝
    * 路径（前置门外的 409/网络）状态保持：不整替、不清流式态、viewLeafId 不动。 */
@@ -365,15 +367,15 @@ interface MessagesState {
    *  引擎侧推进不拽视图（todo 4「离径不拽视图」契约不变）。直发与排队两态同解
    *  （排队投递落在引擎活跃叶下，钉住同样不可见）。 */
   followLiveTurn(sessionId: string): void;
-  /** 409 stale_leaf 校准（session-branching task-10 缺陷 C，F19「全量整替校准」落位）：
-   *  full=1 全量整替把本地叶指针重置到文件/引擎当前真值（冷引擎挂接簿记漂移叶后
+  /** 409 stale_leaf 校准（session-branching task-10 缺陷 C，F19「整替校准」落位）：
+   *  无参尾窗整替把本地叶指针重置到文件/引擎当前真值（冷引擎挂接簿记漂移叶后
    *  的一切 CAS 后续以新叶续）。视图叶不动（setEntries keepView 语义天然成立：漂移
    *  只追加簿记条目，用户所在分支仍在树中）。返回新叶 id；取数失败/槽拆/空叶返回
    *  null（调用方按拒绝路径收口）。switchLeaf 的 stale 重试与 editAssistantMessage
    *  CAS 跳（message-actions-data runEditReply）共用本编排。 */
   recalibrateAfterStale(
     sessionId: string,
-    deps: Pick<SwitchLeafDeps, "fetchFull">,
+    deps: Pick<SwitchLeafDeps, "fetchWindow">,
   ): Promise<string | null>;
   /** entries 图谱修复（task-10 缺陷 I，fix7）：活回合增量携带悬空 parentId（父链条目
    *  不在本地图谱——引擎在嫁接位与 user 消息之间插入的回合簿记链 oauth/env/custom
@@ -406,13 +408,14 @@ interface MessagesState {
   /** assistant 编辑续跑后的刷新编排（session-branching todo 9）：edit 已把引擎叶换到
    *  副本、continue 已开启真实回合（F12 两段链），故不设前置门/不出 navigate/不清
    *  流式态（迟到流式帧是合法的活回合，非旧叶残像）——只做 F19 链的④⑤⑥子集：
-   *  full=1 全量整替（fetch 快照与落地间到达的 entry_appended 帧按 id upsert 回
-   *  新页不丢列，与 SSE 同口径）→ viewLeafId=null 回跟活叶（活叶沿 SSE advanceLeaf
+   *  到当前叶为止的最近一段整替（fetch 快照与落地间到达的 entry_appended 帧按
+   *  id upsert 回新页不丢列，与 SSE 同口径；?before= 撞 409 时回退一次无参尾窗）
+   *  → viewLeafId=null 回跟活叶（活叶沿 SSE advanceLeaf
    *  续推，流式回合自然可见）→ leafNavSeq 自增（usage 触发沿）。fetch 失败状态
    *  保持不动，仅返回 ok:false 由调用方处置。 */
   refreshAfterContinue(
     sessionId: string,
-    deps: Pick<SwitchLeafDeps, "fetchFull">,
+    deps: Pick<SwitchLeafDeps, "fetchWindow">,
   ): Promise<{ ok: boolean }>;
 }
 
@@ -1686,13 +1689,13 @@ export const useMessagesStore = create<MessagesState>()((set, get) => {
         } catch (err) {
           const stale = staleLeafOf(err);
           if (!stale.stale) throw err;
-          // 校准（F19 全量整替）：重置本地叶指针（viewLeafId 不动——漂移只追加簿记
+          // 校准（F19 尾窗整替）：重置本地叶指针（viewLeafId 不动——漂移只追加簿记
           // 条目，用户所在分支仍在树中）；缺陷 D 修复后 waiting 不再锁切换面，
           // 挂接稳态的 runState 无需在此对冲。缺陷 F 兜底：校准取数有界
           // （STALE_RETRY_FLOOR_MS）——悬挂（磁盘读悬挂等）超时即 errors.staleLeaf
           // 常驻错误卡 + 拒绝收口，静默悬挂不可达；迟到结果由 Promise 已定语义丢弃。
           const pageLeaf = await withStaleFloor(
-            get().recalibrateAfterStale(sessionId, { fetchFull: deps.fetchFull }),
+            get().recalibrateAfterStale(sessionId, { fetchWindow: deps.fetchWindow }),
             STALE_RETRY_FLOOR_MS,
           ).catch((floorErr: unknown) => {
             if (floorErr !== STALE_FLOOR_EXPIRED) throw floorErr; // 校准自身异常：原拒绝路径
@@ -1728,9 +1731,19 @@ export const useMessagesStore = create<MessagesState>()((set, get) => {
         }
         // ③ 清本会话流式态（防迟到 message_end 把半截内容定格进旧视图）
         get().clearStreamingForNavigation(sessionId);
-        // ④ full=1 全量整替（refetchSession 通道同款：full 拉取 + setEntries + 槽在位
-        // 检查；勿 cursor 增量——引擎叶已换，本地游标增量窗语义失效）
-        const page = await deps.fetchFull();
+        // ④ 到目标叶为止的最近一段整替（计划 webui-no-full-fetch todo 5：
+        // ?before= 目标叶的窗口 + setEntries + 槽在位检查；勿 cursor 增量——引擎叶
+        // 已换，本地游标增量窗语义失效；合成/乐观 entryId 先经 resolveRealEntryId
+        // 沿父链回溯到真实条目 id，未知叶撞 409 cursor_invalid 时改取一次无参尾窗）
+        const leaf =
+          resolveRealEntryId(get().bySession[sessionId]?.entries ?? [], entryId) ?? entryId;
+        let page: MessagesPage;
+        try {
+          page = await deps.fetchWindow({ before: leaf });
+        } catch (err) {
+          if (!isCursorInvalidError(err)) throw err;
+          page = await deps.fetchWindow({}); // 锚失效（压缩/改写）：回退无参尾窗恰一次
+        }
         const apply = () => {
           const st = get().bySession[sessionId];
           if (!st) return; // 中途清理（clearSession）：槽已拆即放弃，不复活槽（迟到页丢弃）
@@ -1841,11 +1854,11 @@ export const useMessagesStore = create<MessagesState>()((set, get) => {
     },
 
     recalibrateAfterStale: async (sessionId, deps) => {
-      // 409 stale_leaf 校准（task-10 缺陷 C，F19 全量整替）：取数失败/槽拆/空叶
+      // 409 stale_leaf 校准（task-10 缺陷 C，F19 尾窗整替）：取数失败/槽拆/空叶
       // 一律 null（调用方按拒绝路径收口，不在此推错误面——反馈由上层编排统一）
       let page: MessagesPage;
       try {
-        page = await deps.fetchFull();
+        page = await deps.fetchWindow({});
       } catch {
         return null;
       }
@@ -2004,16 +2017,30 @@ export const useMessagesStore = create<MessagesState>()((set, get) => {
       const beforeIds = new Set(
         (before?.entries ?? []).filter((e) => typeof e.id === "string" && e.id !== "").map((e) => e.id),
       );
-      let page: Awaited<ReturnType<SwitchLeafDeps["fetchFull"]>>;
+      let page: Awaited<ReturnType<SwitchLeafDeps["fetchWindow"]>>;
+      // 叶锚经 resolveRealEntryId：合成孪生沿父链回溯到真实条目 id；未知叶撞
+      // 409 cursor_invalid（压缩/改写）时回退一次无参尾窗
+      const leaf = resolveRealEntryId(before?.entries ?? [], before?.leafId) ?? (before?.leafId ?? "");
       try {
-        page = await deps.fetchFull();
+        page = await deps.fetchWindow({ before: leaf });
       } catch (err) {
-        // fetch 失败状态保持不动（不整替不推叶），仅返回 ok:false 由调用方错误卡处置
-        diag.warn("messages", "refresh-after-continue-failed", {
-          sessionId,
-          err: err instanceof Error ? err.message : String(err),
-        });
-        return { ok: false };
+        if (!isCursorInvalidError(err)) {
+          // fetch 失败状态保持不动（不整替不推叶），仅返回 ok:false 由调用方错误卡处置
+          diag.warn("messages", "refresh-after-continue-failed", {
+            sessionId,
+            err: err instanceof Error ? err.message : String(err),
+          });
+          return { ok: false };
+        }
+        try {
+          page = await deps.fetchWindow({});
+        } catch {
+          diag.warn("messages", "refresh-after-continue-failed", {
+            sessionId,
+            err: "cursor_invalid fallback failed",
+          });
+          return { ok: false };
+        }
       }
       const cur = get().bySession[sessionId];
       if (!cur) return { ok: false }; // 中途拆会话（clearSession）：槽已拆即放弃，不复活槽

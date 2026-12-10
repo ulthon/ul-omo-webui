@@ -1,5 +1,5 @@
 // 叶切换编排单测（session-branching todo 6，F19 顺序契约定死）：
-// 编排全序断言（navigate→清流式→full 整替→viewLeafId→usage 序号）以调用序数组取证
+// 编排全序断言（navigate→清流式→到叶为止最近一段整替→viewLeafId→usage 序号）以调用序数组取证
 // （非日志，误导性成功输出防线）；navigating 互斥拒二次切换与发送；409/前置门拒绝
 // 状态保持；expectedLeafId CAS 透传；replay 窗口整替推迟；迟到帧幂等；中途拆会话
 // 不复活槽。纯 store + 注入 fetcher（fetchEarlierPage 同款先例），无真定时器——
@@ -78,10 +78,11 @@ function happyDeps(calls) {
       }));
       return { sessionId: SID, leafId: "bk-leaf", editorText: "第二条" };
     },
-    fetchFull: async () => {
+    fetchWindow: async (o) => {
       const cur = st();
-      calls.push(["fetchFull", cur.streaming === false && cur.streamingMessage === null]);
-      return pageOf(NEW_PAGE, "a2b");
+      calls.push(["fetchWindow", o, cur.streaming === false && cur.streamingMessage === null]);
+      // ?before= 页的 leafId 即锚条目（服务端同口径）：目标叶=回传页叶
+      return pageOf(NEW_PAGE, o.before);
     },
   };
 }
@@ -97,20 +98,21 @@ afterEach(() => {
 });
 
 describe("switchLeaf 编排（F19 全序）", () => {
-  test("(1) happy 全序：navigate→清流式→full 整替→viewLeafId=回传叶→usage 序号自增→拆防", async () => {
+  test("(1) happy 全序：navigate→清流式→到叶为止窗口整替→viewLeafId=回传叶→usage 序号自增→拆防", async () => {
     seedSlot();
     const calls = [];
     const r = await useMessagesStore.getState().switchLeaf(SID, "u2", happyDeps(calls));
     // todo 8：SwitchLeafResult 透传回执 editorText（编辑重发/从此此处分支回填源）
     expect(r).toEqual({ ok: true, leafId: "bk-leaf", editorText: "第二条" });
-    // 顺序断言（非日志）：navigate 先行；fetchFull 调用时点流式态已清（③ 先于 ④）
+    // 顺序断言（非日志）：navigate 先行；fetchWindow 调用时点流式态已清（③ 先于 ④）
+    // 且参数恰为 {before: 目标叶}（计划 webui-no-full-fetch todo 5：恰一次、无 full）
     expect(calls).toEqual([
       ["navigate", "u2", "select", "a2"],
-      ["fetchFull", true],
+      ["fetchWindow", { before: "u2" }, true],
     ]);
     const s = st();
     expect(s.entries).toBe(NEW_PAGE); // 整替=引用整换（非 cursor 增量合并）
-    expect(s.leafId).toBe("a2b"); // 文件叶取自整替页
+    expect(s.leafId).toBe("u2"); // 页的 leafId=目标叶（?before= 锚即叶，服务端同口径）
     // 回传 leafId 为唯一真相（F15）：簿记条目 id（非消息形、不在新文件）也直写，不回退
     expect(s.viewLeafId).toBe("bk-leaf");
     expect(s.leafNavSeq).toBe(1); // ⑥ usage 触发沿
@@ -127,7 +129,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
         seen.push(body.expectedLeafId);
         return { sessionId: SID, leafId: "bk-leaf" };
       },
-      fetchFull: async () => pageOf(NEW_PAGE, "a2b"),
+      fetchWindow: async () => pageOf(NEW_PAGE, "a2b"),
     });
     expect(seen).toEqual(["a2"]);
     // 空会话（叶 null）：缺省不带（服务端按无锁处理）
@@ -138,7 +140,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
         seen.push(body.expectedLeafId);
         return { sessionId: SID, leafId: "x" };
       },
-      fetchFull: async () => pageOf([], null),
+      fetchWindow: async () => pageOf([], null),
     });
     expect(seen).toEqual(["a2", undefined]);
   });
@@ -153,8 +155,8 @@ describe("switchLeaf 编排（F19 全序）", () => {
           calls.push("navigate-1");
           release = () => res({ sessionId: SID, leafId: "bk-leaf" });
         }),
-      fetchFull: async () => {
-        calls.push("fetchFull-1");
+      fetchWindow: async () => {
+        calls.push("fetchWindow-1");
         return pageOf(NEW_PAGE, "a2b");
       },
     });
@@ -163,7 +165,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
     const navigate2 = vi.fn(async () => ({ sessionId: SID, leafId: "nope" }));
     const r2 = await useMessagesStore.getState().switchLeaf(SID, "u1", {
       navigate: navigate2,
-      fetchFull: async () => pageOf([], null),
+      fetchWindow: async () => pageOf([], null),
     });
     expect(r2).toEqual({ ok: false, reason: "busy" });
     expect(navigate2).not.toHaveBeenCalled(); // 二次切换零网络
@@ -189,7 +191,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
         new Promise((res) => {
           release = () => res({ sessionId: SID, leafId: "bk-leaf" });
         }),
-      fetchFull: async () => pageOf(NEW_PAGE, "a2b"),
+      fetchWindow: async () => pageOf(NEW_PAGE, "a2b"),
     });
     await flush();
     await expect(api.prompt(SID, { text: "hi" })).rejects.toMatchObject({
@@ -222,7 +224,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
         }));
         throw new ApiError(409, "already_processing", "回合进行中");
       },
-      fetchFull: async () => {
+      fetchWindow: async () => {
         fetchCalled = true;
         return pageOf(NEW_PAGE, "a2b");
       },
@@ -248,8 +250,8 @@ describe("switchLeaf 编排（F19 全序）", () => {
         calls.push("navigate");
         return { sessionId: SID, leafId: "bk-leaf" };
       },
-      fetchFull: async () => {
-        calls.push("fetchFull");
+      fetchWindow: async () => {
+        calls.push("fetchWindow");
         return pageOf(NEW_PAGE, "a2b");
       },
     });
@@ -257,7 +259,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
     const r = await p;
     expect(r.ok).toBe(true);
     // 整替未落地（窗口未关）：entries/viewLeafId/navigating 全保持
-    expect(calls).toEqual(["navigate", "fetchFull"]);
+    expect(calls).toEqual(["navigate", "fetchWindow"]);
     expect(st().entries.some((e) => e.id === "a2")).toBe(true); // 旧页仍在
     expect(st().viewLeafId).toBe("u1");
     expect(st().navigating).toBe(true); // 布防保持至落地
@@ -276,7 +278,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
     useMessagesStore.getState().beginReplayRecovery();
     const p = useMessagesStore.getState().switchLeaf(SID, "u2", {
       navigate: async () => ({ sessionId: SID, leafId: "bk-leaf" }),
-      fetchFull: async () => pageOf(NEW_PAGE, "a2b"),
+      fetchWindow: async () => pageOf(NEW_PAGE, "a2b"),
     });
     await flush();
     await p;
@@ -309,7 +311,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
   test("(8) 前置门真忙碌禁用（task-10 缺陷 D 收窄）：streaming/running/探询 active 三态拒且零网络零布防+轻提示；waiting 不再拒（挂接待输入稳态放行）", async () => {
     seedSlot();
     const navigate = vi.fn(async () => ({ sessionId: SID, leafId: "bk-leaf" }));
-    const deps = { navigate, fetchFull: async () => pageOf(NEW_PAGE, "a2b") };
+    const deps = { navigate, fetchWindow: async () => pageOf(NEW_PAGE, "a2b") };
 
     // streaming
     useMessagesStore.setState((s) => ({
@@ -375,12 +377,12 @@ describe("switchLeaf 编排（F19 全序）", () => {
     let release;
     const p1 = useMessagesStore.getState().switchLeaf(SID, "u2", {
       navigate: () => new Promise((res) => { release = () => res({ sessionId: SID, leafId: "bk-leaf" }); }),
-      fetchFull: async () => pageOf(NEW_PAGE, "a2b"),
+      fetchWindow: async () => pageOf(NEW_PAGE, "a2b"),
     });
     await flush();
     await useMessagesStore.getState().switchLeaf(SID, "u1", {
       navigate: async () => ({ sessionId: SID, leafId: "nope" }),
-      fetchFull: async () => pageOf([], null),
+      fetchWindow: async () => pageOf([], null),
     });
     const toasts = useUiStore.getState().toasts;
     expect(toasts).toHaveLength(1);
@@ -409,7 +411,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
     expect(s.entries.some((e) => e.id === "u2b")).toBe(true);
     expect(s.streaming).toBe(false); // 不复活流式
     expect(s.streamingMessage).toBe(null);
-    expect(s.leafId).toBe("a2b"); // 叶不因伪影回退
+    expect(s.leafId).toBe("u2"); // 叶不因伪影回退（?before= 页叶=目标叶）
     expect(s.viewLeafId).toBe("bk-leaf"); // 视图叶不动
   });
 
@@ -422,7 +424,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
         new Promise((res) => {
           release = () => res({ sessionId: SID, leafId: "bk-leaf" });
         }),
-      fetchFull: async () => pageOf(NEW_PAGE, "a2b"),
+      fetchWindow: async () => pageOf(NEW_PAGE, "a2b"),
     });
     await flush();
     useMessagesStore.getState().clearSession(SID);
@@ -434,7 +436,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
     useMessagesStore.getState().beginReplayRecovery();
     const p2 = await useMessagesStore.getState().switchLeaf(SID, "u2", {
       navigate: async () => ({ sessionId: SID, leafId: "bk-leaf" }),
-      fetchFull: async () => pageOf(NEW_PAGE, "a2b"),
+      fetchWindow: async () => pageOf(NEW_PAGE, "a2b"),
     });
     expect(p2.ok).toBe(true);
     useMessagesStore.getState().clearSession(SID);
@@ -444,18 +446,18 @@ describe("switchLeaf 编排（F19 全序）", () => {
     const navigate = vi.fn(async () => ({ sessionId: SID, leafId: "x" }));
     const r = await useMessagesStore.getState().switchLeaf(SID, "u1", {
       navigate,
-      fetchFull: async () => pageOf([], null),
+      fetchWindow: async () => pageOf([], null),
     });
     expect(r).toEqual({ ok: false, reason: "blocked" });
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  test("(11) fetchFull 失败：navigating 拆防、不整替、viewLeafId 不动（流式已按③清）", async () => {
+  test("(11) fetchWindow 失败：navigating 拆防、不整替、viewLeafId 不动（流式已按③清）", async () => {
     seedSlot();
     const before = st();
     const r = await useMessagesStore.getState().switchLeaf(SID, "u2", {
       navigate: async () => ({ sessionId: SID, leafId: "bk-leaf" }),
-      fetchFull: async () => {
+      fetchWindow: async () => {
         throw new ApiError(500, "internal", "网络瞬断");
       },
     });
@@ -467,6 +469,46 @@ describe("switchLeaf 编排（F19 全序）", () => {
     expect(after.leafNavSeq).toBe(0);
     expect(after.streaming).toBe(false); // ③ 已清（navigate 成功即清，F19 顺序）
     expect(after.streamingMessage).toBe(null);
+  });
+
+  test("(11b) before 撞 409 cursor_invalid：恰一次无参回退尾窗后照常落地（计划 webui-no-full-fetch todo 5）", async () => {
+    seedSlot();
+    const calls = [];
+    const r = await useMessagesStore.getState().switchLeaf(SID, "u2", {
+      navigate: async () => ({ sessionId: SID, leafId: "bk-leaf" }),
+      fetchWindow: async (o) => {
+        calls.push(o);
+        if (o && o.before) throw new ApiError(409, "cursor_invalid", "锚已被压缩改写");
+        return pageOf(NEW_PAGE, "a2b");
+      },
+    });
+    expect(r).toEqual({ ok: true, leafId: "bk-leaf" });
+    expect(calls).toEqual([{ before: "u2" }, {}]); // 回退恰一次且无参
+    const s = st();
+    expect(s.entries).toBe(NEW_PAGE); // 回退页照常整替
+    expect(s.viewLeafId).toBe("bk-leaf");
+    expect(s.navigating).toBe(false);
+    expect(s.leafNavSeq).toBe(1);
+  });
+
+  test("(11c) 窗口整替后 deriveSiblingPositions 照常给出窗口内兄弟序位（计划 todo 5，IS-8：m=窗口内兄弟数）", async () => {
+    seedSlot();
+    // 窗口页：a1 下两兄弟 u2b/u2c（都在已加载窗口内），目标叶 u2b
+    const W_PAGE = [
+      msgEntry("u1", null),
+      msgEntry("a1", "u1", "assistant"),
+      msgEntry("u2b", "a1"),
+      msgEntry("a2b", "u2b", "assistant"),
+      msgEntry("u2c", "a1"),
+    ];
+    const r = await useMessagesStore.getState().switchLeaf(SID, "u2b", {
+      navigate: async () => ({ sessionId: SID, leafId: "bk-leaf" }),
+      fetchWindow: async (o) => pageOf(W_PAGE, o.before),
+    });
+    expect(r.ok).toBe(true);
+    const pos = deriveSiblingPositions(st().entries);
+    expect(pos.get("u2b")).toEqual({ index: 0, count: 2, prevId: null, nextId: "u2c" });
+    expect(pos.get("u2c")).toEqual({ index: 1, count: 2, prevId: "u2b", nextId: null });
   });
 
   // ── task-10 缺陷 C：409 stale_leaf 校准重试（冷引擎挂接簿记漂移叶）──
@@ -495,9 +537,9 @@ describe("switchLeaf 编排（F19 全序）", () => {
         if (calls.length === 1) throw staleRejection("a2", "bk-graft");
         return { sessionId: SID, leafId: "bk-leaf", editorText: "第二条" };
       },
-      fetchFull: async () => {
+      fetchWindow: async () => {
         fetchCount += 1;
-        calls.push(["fetchFull", fetchCount]);
+        calls.push(["fetchWindow", fetchCount]);
         return fetchCount === 1 ? pageOf(CALIB_PAGE, "bk-graft") : pageOf(NEW_PAGE, "a2b");
       },
     });
@@ -505,9 +547,9 @@ describe("switchLeaf 编排（F19 全序）", () => {
     // 顺序：navigate(陈旧叶 a2)→校准 fetch→navigate(引擎新叶)→终页 fetch（F19 链照常）
     expect(calls).toEqual([
       ["navigate", "a2"],
-      ["fetchFull", 1],
+      ["fetchWindow", 1],
       ["navigate", "bk-graft"],
-      ["fetchFull", 2],
+      ["fetchWindow", 2],
     ]);
     const s = st();
     expect(s.entries).toBe(NEW_PAGE); // 终页整替
@@ -526,7 +568,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
         if (seen.length === 1) throw staleRejection("a2", "calib-9", false);
         return { sessionId: SID, leafId: "bk-leaf" };
       },
-      fetchFull: async () => pageOf(NEW_PAGE, "calib-9"),
+      fetchWindow: async () => pageOf(NEW_PAGE, "calib-9"),
     });
     expect(seen).toEqual(["a2", "calib-9"]); // 重试 CAS 用校准页叶（data.leafId 缺席回退）
   });
@@ -539,7 +581,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
         calls.push(body.expectedLeafId);
         throw staleRejection(body.expectedLeafId ?? "a2", calls.length === 1 ? "calib-9" : "calib-10");
       },
-      fetchFull: async () => pageOf(NEW_PAGE, "calib-9"),
+      fetchWindow: async () => pageOf(NEW_PAGE, "calib-9"),
     });
     expect(r).toEqual({ ok: false, reason: "rejected", errorCarded: true });
     expect(calls).toEqual(["a2", "calib-9"]); // 重试恰一次
@@ -551,7 +593,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
     expect(s.viewLeafId).toBe("u1"); // 视图叶保留（校准页仍在树中，漂移不动用户所在分支）
   });
 
-  test("(15) 校准取数失败（fetchFull 抛错）：按原拒绝收口（rejected 无卡）不重试", async () => {
+  test("(15) 校准取数失败（fetchWindow 抛错）：按原拒绝收口（rejected 无卡）不重试", async () => {
     seedSlot();
     let retries = 0;
     const r = await useMessagesStore.getState().switchLeaf(SID, "u2", {
@@ -559,7 +601,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
         retries += 1;
         throw staleRejection("a2", "calib-9");
       },
-      fetchFull: async () => {
+      fetchWindow: async () => {
         throw new ApiError(500, "internal", "网络瞬断");
       },
     });
@@ -582,7 +624,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
           calls.push(["navigate", body.entryId, body.intent]);
           return { sessionId: SID, leafId: "a2b-leaf" };
         },
-        fetchFull: async () => pageOf(NEW_PAGE, "a2b"),
+        fetchWindow: async () => pageOf(NEW_PAGE, "a2b"),
       },
       "resume",
     );
@@ -595,7 +637,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
         intents.push(body.intent);
         return { sessionId: SID, leafId: "bk-leaf" };
       },
-      fetchFull: async () => pageOf(NEW_PAGE, "a2b"),
+      fetchWindow: async () => pageOf(NEW_PAGE, "a2b"),
     });
     expect(intents).toEqual(["select"]);
   });
@@ -612,7 +654,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
           if (seen.length === 1) throw staleRejection("a2", "calib-9");
           return { sessionId: SID, leafId: "a2b-leaf" };
         },
-        fetchFull: async () => pageOf(NEW_PAGE, "calib-9"),
+        fetchWindow: async () => pageOf(NEW_PAGE, "calib-9"),
       },
       "resume",
     );
@@ -645,15 +687,15 @@ describe("switchLeaf 编排（F19 全序）", () => {
           releaseRetry = () => res({ sessionId: SID, leafId: "bk-leaf" });
         });
       },
-      fetchFull: async () => {
+      fetchWindow: async () => {
         fetchCount += 1;
-        calls.push(`fetchFull:${fetchCount}`);
+        calls.push(`fetchWindow:${fetchCount}`);
         return fetchCount === 1 ? pageOf(CALIB_PAGE, "eng-leaf") : pageOf(NEW_PAGE, "a2b");
       },
     });
     await flush();
-    // 校准链已完整执行：fetchFull 即时调用（无 replay 门控）→ 校准整替已落地 → 重试已带引擎新叶出网
-    expect(calls).toEqual(["navigate:a2", "fetchFull:1", "navigate:eng-leaf"]);
+    // 校准链已完整执行：fetchWindow 即时调用（无 replay 门控）→ 校准整替已落地 → 重试已带引擎新叶出网
+    expect(calls).toEqual(["navigate:a2", "fetchWindow:1", "navigate:eng-leaf"]);
     expect(st().entries).toBe(CALIB_PAGE); // 校准整替即时落地（窗口未收口也不推迟）
     expect(st().leafId).toBe("eng-leaf"); // CAS 指针重置到引擎真叶
     expect(st().viewLeafId).toBe("u1"); // 视图叶保持（用户分支不动）
@@ -680,7 +722,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
       useMessagesStore.getState().beginReplayRecovery();
       const p = useMessagesStore.getState().switchLeaf(SID, "u2", {
         navigate: async () => ({ sessionId: SID, leafId: "bk-leaf" }),
-        fetchFull: async () => pageOf(NEW_PAGE, "a2b"),
+        fetchWindow: async () => pageOf(NEW_PAGE, "a2b"),
       });
       await flush();
       await p;
@@ -701,7 +743,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
     }
   });
 
-  test("(20) 校准取数悬挂兑底（缺陷 F）：fetchFull 永不落定 → STALE_RETRY_FLOOR_MS 超时 → errors.staleLeaf 卡 + 拆防收口", async () => {
+  test("(20) 校准取数悬挂兑底（缺陷 F）：fetchWindow 永不落定 → STALE_RETRY_FLOOR_MS 超时 → errors.staleLeaf 卡 + 拆防收口", async () => {
     vi.useFakeTimers();
     try {
       seedSlot();
@@ -711,7 +753,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
           if (body.expectedLeafId === "a2") return Promise.reject(staleRejection("a2", "eng-leaf"));
           return Promise.reject(new Error("不应重试出网（校准悬挂时重试绝不该发出）"));
         },
-        fetchFull: () => new Promise(() => {}), // 悬挂：永不落定
+        fetchWindow: () => new Promise(() => {}), // 悬挂：永不落定
       });
       let settled;
       p.then((res) => {
@@ -750,7 +792,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
             releaseRetry = res;
           });
         },
-        fetchFull: async () => pageOf(CALIB_PAGE, "eng-leaf"),
+        fetchWindow: async () => pageOf(CALIB_PAGE, "eng-leaf"),
       });
       let settled;
       p.then((res) => {
@@ -776,9 +818,10 @@ describe("switchLeaf 编排（F19 全序）", () => {
 });
 
 describe("refreshAfterContinue 编排（session-branching todo 9，edit→continue 后的刷新链）", () => {
-  test("(1) happy：full 整替+回跟活叶（viewLeafId=null）+leafNavSeq 自增，流式态不清（活回合合法）", async () => {
+  test("(1) happy：到当前叶为止的窗口整替+回跟活叶（viewLeafId=null）+leafNavSeq 自增，流式态不清（活回合合法）", async () => {
     seedSlot();
     // 编辑副本后的新分支页（a2c 副本 + 簿记嫁接叶），引擎叶指到嫁接条目
+    const calls = [];
     const EDITED_PAGE = [
       msgEntry("u1", null),
       msgEntry("a1", "u1", "assistant"),
@@ -797,8 +840,12 @@ describe("refreshAfterContinue 编排（session-branching todo 9，edit→contin
       },
     }));
     const r = await useMessagesStore.getState().refreshAfterContinue(SID, {
-      fetchFull: async () => pageOf(EDITED_PAGE, "copy-graft"),
+      fetchWindow: async (o) => {
+        calls.push(o);
+        return pageOf(EDITED_PAGE, "copy-graft");
+      },
     });
+    expect(calls).toEqual([{ before: "a2" }]); // 参数恰为当前叶（计划 todo 5：恰一次、无 full）
     expect(r).toEqual({ ok: true });
     const s = st();
     expect(s.entries).toBe(EDITED_PAGE); // 整替=引用整换
@@ -811,10 +858,10 @@ describe("refreshAfterContinue 编排（session-branching todo 9，edit→contin
 
   test("(2) 竞态防线：fetch 快照后 SSE 追到的 entry_appended 条目不随整替丢列，按 id 回填并推叶", async () => {
     seedSlot();
-    // fetchFull 模拟：返回快照页（叶 a2）同时，store 已被 SSE 抢先推进（cont-1 链在 a2 下）
+    // fetchWindow 模拟：返回快照页（叶 a2）同时，store 已被 SSE 抢先推进（cont-1 链在 a2 下）
     const SNAPSHOT = [msgEntry("u1", null), msgEntry("a1", "u1", "assistant"), msgEntry("u2", "a1"), msgEntry("a2", "u2", "assistant")];
     const r = await useMessagesStore.getState().refreshAfterContinue(SID, {
-      fetchFull: async () => {
+      fetchWindow: async () => {
         useMessagesStore.setState((s) => ({
           bySession: {
             ...s.bySession,
@@ -839,7 +886,7 @@ describe("refreshAfterContinue 编排（session-branching todo 9，edit→contin
     seedSlot();
     const before = st();
     const fail = await useMessagesStore.getState().refreshAfterContinue(SID, {
-      fetchFull: async () => {
+      fetchWindow: async () => {
         throw new ApiError(500, "internal", "网络瞬断");
       },
     });
@@ -850,10 +897,28 @@ describe("refreshAfterContinue 编排（session-branching todo 9，edit→contin
     expect(after.leafNavSeq).toBe(0);
 
     const gone = await useMessagesStore.getState().refreshAfterContinue("no-such-session", {
-      fetchFull: async () => pageOf(NEW_PAGE, "a2b"),
+      fetchWindow: async () => pageOf(NEW_PAGE, "a2b"),
     });
     expect(gone).toEqual({ ok: false }); // 无槽即放弃（fetch 结果丢弃，不建槽不复活）
     expect(useMessagesStore.getState().bySession["no-such-session"]).toBeUndefined();
+  });
+
+  test("(5) before 撞 409 cursor_invalid：恰一次无参回退尾窗后照常落地（计划 webui-no-full-fetch todo 5）", async () => {
+    seedSlot();
+    const calls = [];
+    const r = await useMessagesStore.getState().refreshAfterContinue(SID, {
+      fetchWindow: async (o) => {
+        calls.push(o);
+        if (o && o.before) throw new ApiError(409, "cursor_invalid", "锚已被压缩改写");
+        return pageOf(NEW_PAGE, "a2b");
+      },
+    });
+    expect(r).toEqual({ ok: true });
+    expect(calls).toEqual([{ before: "a2" }, {}]); // 回退恰一次且无参
+    const s = st();
+    expect(s.entries).toBe(NEW_PAGE); // 回退页照常整替
+    expect(s.viewLeafId).toBe(null); // 回跟活叶
+    expect(s.leafNavSeq).toBe(1);
   });
 });
 
@@ -906,7 +971,7 @@ describe("缺陷 H：发送即回跟活回合 + 迟到整替不回旧叶（task-
     useMessagesStore.getState().beginReplayRecovery();
     const p = useMessagesStore.getState().switchLeaf(SID, "u3", {
       navigate: async () => ({ sessionId: SID, leafId: "bk4", editorText: "分支三完成" }),
-      fetchFull: async () => pageOf(PRE_SEND, "bk4"), // 发送前页快照（stale by construction）
+      fetchWindow: async () => pageOf(PRE_SEND, "bk4"), // 发送前页快照（stale by construction）
     });
     await flush();
     expect((await p).ok).toBe(true);
@@ -990,7 +1055,7 @@ describe("缺陷 H：发送即回跟活回合 + 迟到整替不回旧叶（task-
     const p = useMessagesStore.getState().switchLeaf(SID, "u3", {
       navigate: async () => ({ sessionId: SID, leafId: "bk-elsewhere", editorText: "分支三完成" }),
       // 落地即可见的可区分页（若门失效：entries 被整替、viewLeafId 被重钉 bk-elsewhere）
-      fetchFull: async () => pageOf([msgEntry("x9", null)], "bk-elsewhere"),
+      fetchWindow: async () => pageOf([msgEntry("x9", null)], "bk-elsewhere"),
     });
     await flush();
     expect((await p).ok).toBe(true);

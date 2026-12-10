@@ -203,7 +203,7 @@ export function SessionTreeOverlay({
             id,
             {
               navigate: (body) => api.navigate(sessionId, body),
-              fetchFull: () => api.listMessages(sessionId, { full: true }),
+              fetchWindow: (o) => api.listMessages(sessionId, o),
             },
             "resume",
           );

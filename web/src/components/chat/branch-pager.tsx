@@ -1,6 +1,6 @@
 // 消息流内 ‹n/m› 分支切换器（session-branching todo 5，IS-3）：路径上有多条兄弟的
 // 条目在气泡下缘显示 ‹k/n›，左右箭头切到前/后一个兄弟。数据（SiblingPosition）由
-// chat-view 从全量 entries 一次派生（deriveSiblingPositions）后逐层下传，本组件
+// chat-view 从已加载窗口内的 entries 一次派生（deriveSiblingPositions）后逐层下传，本组件
 // 不读 store、不发网络——切换动作只经 onSwitchSibling 回调交叶切换编排（todo 6
 // 的 switchLeaf/navigateAndRefresh 接线位）。
 import { ChevronLeft, ChevronRight } from "lucide-react";

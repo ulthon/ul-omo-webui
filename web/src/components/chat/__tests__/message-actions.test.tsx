@@ -119,8 +119,8 @@ function fakeDeps(overrides = {}) {
       calls.push(`navigate:${body.intent}:${body.entryId}`);
       return { sessionId: "s1", leafId: "lf1" };
     }),
-    fetchFull: vi.fn(async () => {
-      calls.push("fetchFull");
+    fetchWindow: vi.fn(async () => {
+      calls.push("fetchWindow");
       return { entries: [], leafId: "lf1", cursor: "lf1" };
     }),
     recalibrateAfterStale: vi.fn(async (sid) => {
@@ -188,7 +188,7 @@ function fakeDeps(overrides = {}) {
 }
 
 describe("runBranchFromHere（从此此处分支：不自动发送、不回填，落地轻提示）", () => {
-  test("(9) select 成功且无 editorText：仅 switchLeaf（navigate+fetchFull）+ 落地 toast，无 prompt 无 putDraft", async () => {
+  test("(9) select 成功且无 editorText：仅 switchLeaf（navigate+fetchWindow）+ 落地 toast，无 prompt 无 putDraft", async () => {
     const { deps, calls } = fakeDeps({ switchLeafResult: { ok: true, leafId: "lf1", editorText: undefined } });
     await runBranchFromHere("s1", "u2", deps);
     expect(calls).toEqual(["switchLeaf:s1:u2", "toast:BFH"]);

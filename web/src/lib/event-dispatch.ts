@@ -469,7 +469,7 @@ function refetchSession(sessionId: string): void {
     });
 }
 
-/** 最近一段整替（增量的兜底，原 refetchFull 改名去整份）：无参取最近一段窗页，
+/** 最近一段整替（增量的兜底，原全量重取改名去整份）：无参取最近一段窗页，
  *  先取后换，重取期间界面不清空；回合在途入迟滞账本（收尾后 landPageByUnion 并集
  *  落地）；页的 hasMore/oldestId 写为翻页锚——窗页仍有更早可翻。 */
 function refetchRecentWindow(sessionId: string): Promise<void> {

@@ -334,7 +334,7 @@ describe("SessionTreeOverlay（todo 7）", () => {
       expect(sid).toBe(SID);
       expect(entryId).toBe("u2x");
       expect(typeof deps.navigate).toBe("function");
-      expect(typeof deps.fetchFull).toBe("function");
+      expect(typeof deps.fetchWindow).toBe("function");
       expect(intent).toBe("resume");
     } finally {
       act(() => {

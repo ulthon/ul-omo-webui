@@ -86,8 +86,8 @@ export function messageMenuItems(opts: {
 
 /** 菜单动作依赖注入（组件传真实实现；测试注入 fake 断言调用序列） */
 export interface MessageActionDeps {
-  /** 叶切换编排（todo 6 switchLeaf）：已含 navigate(select|resume)+清流式态+full 整替+viewLeafId；
-   *  intent 缺省 select（编辑位语义），resume=切视图/从此条继续（叶=目标本身） */
+  /** 叶切换编排（todo 6 switchLeaf）：已含 navigate(select|resume)+清流式态+到叶为止最近一段
+   *  整替+viewLeafId；intent 缺省 select（编辑位语义），resume=切视图/从此条继续（叶=目标本身） */
   switchLeaf: (
     sessionId: string,
     entryId: string,
@@ -95,7 +95,7 @@ export interface MessageActionDeps {
     intent?: "select" | "resume",
   ) => Promise<SwitchLeafResult>;
   navigate: SwitchLeafDeps["navigate"];
-  fetchFull: SwitchLeafDeps["fetchFull"];
+  fetchWindow: SwitchLeafDeps["fetchWindow"];
   /** 服务端草稿写入（api.putDraft）——编辑重发/从此此处分支的唯一回填文本载体 */
   putDraft: (sessionId: string, content: string) => Promise<unknown>;
   /** 回填信号 bump（uiStore.bumpDraftRefill）：输入框重拉服务端草稿（非文本载体） */
@@ -123,17 +123,17 @@ export interface MessageActionDeps {
   /** 从当前叶无新 prompt 续跑（todo 9，api.continueFromLeaf）：编辑后的副本就位后
    *  触发真实回合；expectedLeafId 透传（引擎 wire 面暂不携带，宿主预留 CAS 通道） */
   continueFromLeaf: (sessionId: string, body?: { expectedLeafId?: string }) => Promise<unknown>;
-  /** 续跑后刷新编排（todo 9，stores/messages refreshAfterContinue）：full 整替+回跟
-   *  活叶+usage 沿；fetch 失败返回 ok:false 不抛（状态保持由调用方处置） */
+  /** 续跑后刷新编排（todo 9，stores/messages refreshAfterContinue）：到当前叶为止最近
+   *  一段整替+回跟活叶+usage 沿；fetch 失败返回 ok:false 不抛（状态保持由调用方处置） */
   refreshAfterContinue: (
     sessionId: string,
-    deps: Pick<SwitchLeafDeps, "fetchFull">,
+    deps: Pick<SwitchLeafDeps, "fetchWindow">,
   ) => Promise<{ ok: boolean }>;
   /** 409 stale_leaf 校准（task-10 缺陷 C，stores/messages recalibrateAfterStale）：
-   *  full 整替重置本地叶指针并返回新叶；取数失败/槽拆返回 null */
+   *  无参尾窗整替重置本地叶指针并返回新叶；取数失败/槽拆返回 null */
   recalibrateAfterStale: (
     sessionId: string,
-    deps: Pick<SwitchLeafDeps, "fetchFull">,
+    deps: Pick<SwitchLeafDeps, "fetchWindow">,
   ) => Promise<string | null>;
   /** 动作失败文案（apiErrorMessage 包装：editFailed/editContinueFailed/copyContinueFailed
    *  作 fallbackKey；失败注入返回固定串即可） */
@@ -173,7 +173,7 @@ export async function runBranchFromHere(
 ): Promise<void> {
   const res = await deps.switchLeaf(sessionId, entryId, {
     navigate: deps.navigate,
-    fetchFull: deps.fetchFull,
+    fetchWindow: deps.fetchWindow,
   });
   if (!res.ok) {
     pushIfRejected(sessionId, res, deps);
@@ -195,7 +195,7 @@ export async function runContinueFromHere(
   const res = await deps.switchLeaf(
     sessionId,
     entryId,
-    { navigate: deps.navigate, fetchFull: deps.fetchFull },
+    { navigate: deps.navigate, fetchWindow: deps.fetchWindow },
     "resume",
   );
   if (!res.ok) {
@@ -219,7 +219,7 @@ export async function runEditResend(
 ): Promise<void> {
   const res = await deps.switchLeaf(sessionId, entryId, {
     navigate: deps.navigate,
-    fetchFull: deps.fetchFull,
+    fetchWindow: deps.fetchWindow,
   });
   if (!res.ok) {
     pushIfRejected(sessionId, res, deps);
@@ -251,7 +251,7 @@ export async function runRetry(
   if (treeNavigation) {
     const res = await deps.switchLeaf(sessionId, entryId, {
       navigate: deps.navigate,
-      fetchFull: deps.fetchFull,
+      fetchWindow: deps.fetchWindow,
     });
     if (!res.ok) {
       pushIfRejected(sessionId, res, deps);
@@ -314,7 +314,7 @@ export async function runEditReply(
   } catch (err) {
     continueError = err;
   }
-  const refreshed = await deps.refreshAfterContinue(sessionId, { fetchFull: deps.fetchFull });
+  const refreshed = await deps.refreshAfterContinue(sessionId, { fetchWindow: deps.fetchWindow });
   if (continueError !== null) {
     deps.pushError(
       sessionId,
@@ -345,7 +345,7 @@ async function editAssistantWithStaleRetry(
   } catch (err) {
     const stale = staleLeafOf(err);
     if (!stale.stale) throw err;
-    const pageLeaf = await deps.recalibrateAfterStale(sessionId, { fetchFull: deps.fetchFull }).catch(
+    const pageLeaf = await deps.recalibrateAfterStale(sessionId, { fetchWindow: deps.fetchWindow }).catch(
       () => null,
     );
     if (pageLeaf === null) throw err; // 校准失败：按原拒绝上抛（错误卡文案取原错误）

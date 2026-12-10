@@ -375,7 +375,7 @@ function ChatSession({ sessionId }: { sessionId: string }) {
   const models = useUiStore((s) => s.models);
   const appliedModel = useSessionsStore((s) => s.appliedModels[sessionId] ?? null);
 
-  // 兄弟序位（session-branching todo 5）：全量 entries 一次遍历派生 entryId → 兄弟序位，
+  // 兄弟序位（session-branching todo 5）：从已加载窗口内的 entries 一次派生 entryId → 兄弟序位，
   // 往 MessageList 下传——绝不在每个气泡内重算（计划反 slop 线）。
   const siblingPositions = useMemo(() => deriveSiblingPositions(entries ?? []), [entries]);
   // 叶切换回调（session-branching todo 6）：接线 stores/messages 的 switchLeaf 编排——
@@ -401,7 +401,7 @@ function ChatSession({ sessionId }: { sessionId: string }) {
           leaf,
           {
             navigate: (body) => api.navigate(sessionId, body),
-            fetchFull: () => api.listMessages(sessionId, { full: true }),
+            fetchWindow: (o) => api.listMessages(sessionId, o),
           },
           "resume",
         )

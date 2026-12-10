@@ -92,7 +92,7 @@ export function MessageActions({
   const deps = (): MessageActionDeps => ({
     switchLeaf: (sid, eid, d) => useMessagesStore.getState().switchLeaf(sid, eid, d),
     navigate: (body) => api.navigate(sessionId, body),
-    fetchFull: () => api.listMessages(sessionId, { full: true }),
+    fetchWindow: (o) => api.listMessages(sessionId, o),
     putDraft: (sid, content) => api.putDraft(sid, content),
     bumpDraftRefill: (sid) => useUiStore.getState().bumpDraftRefill(sid),
     prompt: (sid, body) => api.prompt(sid, body),
