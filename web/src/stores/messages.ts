@@ -161,6 +161,24 @@ export interface SwitchLeafDeps {
  *  形状（status 409 + code stale_leaf；不 import lib/api，保持本模块注入解耦纪律）。
  *  命中时附带回传引擎当前叶（error.data.leafId，服务端路由层透传，可能缺席——
  *  服务端已从引擎 errorData/原文消息归一，缺席即引擎未给）。 */
+/** 计划 webui-no-full-fetch todo 1：最近一段取数动作的注入依赖（fetchEarlierPage
+ *  同款注入先例：测试免 mock api 模块；调用侧传 api.listMessages 包装）。 */
+export interface WindowFetchDeps {
+  fetchWindow: (opts: { before?: string }) => Promise<MessagesPage>;
+}
+
+/** 向更早找父的最大取窗次数（计划 webui-no-full-fetch todo 1）：找父有界循环，
+ *  绝不把整份会话拉进来。 */
+export const ANCESTOR_SEARCH_MAX_WINDOWS = 3;
+
+/** 409 cursor_invalid 识别（计划 webui-no-full-fetch todo 1）：?before= 锚已被压缩/
+ *  改写（web ApiError 鸭子形状 status 409 + code cursor_invalid；不 import lib/api，
+ *  保持本模块注入解耦纪律，同 staleLeafOf 口径）。 */
+function isCursorInvalidError(err: unknown): boolean {
+  const e = err as { status?: unknown; code?: unknown } | null | undefined;
+  return Boolean(e && typeof e === "object" && e.status === 409 && e.code === "cursor_invalid");
+}
+
 export function staleLeafOf(err: unknown): { stale: boolean; leafId: string | null } {
   const e = err as { status?: unknown; code?: unknown; data?: { leafId?: unknown } | undefined } | null | undefined;
   if (!e || typeof e !== "object" || e.status !== 409 || e.code !== "stale_leaf") {
@@ -283,6 +301,27 @@ interface MessagesState {
     before: string,
     fetchPage: (opts: { before?: string; full?: boolean }) => Promise<MessagesPage>,
   ): Promise<void>;
+  /** 最近一段并集落地（计划 webui-no-full-fetch todo 1）：槽在才落地，按
+   *  mergeIncrementalPage 并集合并（取数前快照作 before，取数期间新到条目不丢），
+   *  翻页锚沿用槽内 hasMore/oldestId。供迟滞落地与 catch-up 共用；槽不在返回
+   *  false 不复活槽。 */
+  landPageByUnion(sessionId: string, page: MessagesPage): boolean;
+  /** 最近一段整替（计划 webui-no-full-fetch todo 1）：无参取尾窗，uptoLeafId 解析
+   *  出真实 id 则取到叶为止的窗（?before=）；锚撞 409 cursor_invalid 改取一次尾窗，
+   *  其他错误状态不动返回 ok:false；成功后槽已拆（clearSession）放弃。禁止 full。 */
+  replaceWithRecentWindow(
+    sessionId: string,
+    deps: WindowFetchDeps,
+    opts?: { uptoLeafId?: string | null },
+  ): Promise<{ ok: boolean; page?: MessagesPage }>;
+  /** 向更早找父（计划 webui-no-full-fetch todo 1）：从本地最老真实条目起有界回溯
+   *  （最多 ANCESTOR_SEARCH_MAX_WINDOWS 窗，头插落地），页含 parentId 即 found；
+   *  锚推进停滞或页 hasMore=false 提前停；ApiError 任意码即停（found:false）。 */
+  loadAncestorsUntil(
+    sessionId: string,
+    parentId: string,
+    deps: WindowFetchDeps,
+  ): Promise<{ found: boolean; windows: number }>;
   /** 清本会话流式态（session-branching todo 6 ③，导航成功即调，F19：防迟到
    * message_end 把半截内容定格进旧视图）；丢弃半截内容——与 settleStreaming 的定格
    * 并入语义相反，导航后真相以整替页为准。迟到帧随后按幂等 upsert 无害吸收。 */
@@ -1051,6 +1090,100 @@ export const useMessagesStore = create<MessagesState>()((set, get) => {
         hasMore: page.hasMore ?? false,
         oldestId: page.oldestId ?? null,
       });
+    },
+
+    landPageByUnion: (sessionId, page) => {
+      const cur = get().bySession[sessionId];
+      if (!cur) return false;
+      const pageIds = new Set(
+        page.entries.filter((e) => typeof e.id === "string" && e.id !== "").map((e) => e.id as string),
+      );
+      // 重建取数前快照（计划 webui-no-full-fetch：mergeIncrementalPage 以 before 作
+      // HEAD/TAIL 分割基准）：动作拿不到真正的取数起点快照，按文件序位置近似——页
+      // 覆盖窗之后的非页条目是取数期间新到的增量（SSE 抢先），排除出 before，让
+      // mergeIncrementalPage 把它们当 tail 经 appendEntryWithLeaf 落在页之后；页窗
+      // 之前的本地旧窗（向上翻页已加载部分）留在 HEAD，数组序 = 文件序不破。
+      let lastCovered = -1;
+      cur.entries.forEach((e, i) => {
+        if (typeof e.id === "string" && pageIds.has(e.id)) lastCovered = i;
+      });
+      const before = lastCovered >= 0 ? { ...cur, entries: cur.entries.slice(0, lastCovered + 1) } : cur;
+      const merged = mergeIncrementalPage(cur, page, before);
+      get().setEntries(sessionId, merged.entries, page.cursor ?? merged.leafId, merged.leafId, {
+        hasMore: cur.hasMore,
+        oldestId: cur.oldestId,
+      });
+      return true;
+    },
+
+    replaceWithRecentWindow: async (sessionId, deps, opts) => {
+      const slot = get().bySession[sessionId];
+      if (!slot) return { ok: false };
+      // 锚解析：合成/未知 id 视为无——拿合成 id 当 ?before= 会被服务端 409
+      const upto = resolveRealEntryId(slot.entries, opts?.uptoLeafId ?? null);
+      let page: MessagesPage;
+      try {
+        page = await deps.fetchWindow(upto ? { before: upto } : {});
+      } catch (err) {
+        // 锚失效（典型压缩改写文件 409 cursor_invalid）回退一次无参尾窗；其他错误
+        // 状态不动（不整替不推叶），交调用方错误处置
+        if (!upto || !isCursorInvalidError(err)) return { ok: false };
+        try {
+          page = await deps.fetchWindow({});
+        } catch {
+          return { ok: false };
+        }
+      }
+      const cur = get().bySession[sessionId];
+      if (!cur) return { ok: false }; // 中途拆会话（clearSession）：槽已拆即放弃，不复活槽
+      get().setEntries(sessionId, page.entries, page.cursor, page.leafId, {
+        hasMore: page.hasMore ?? false,
+        oldestId: page.oldestId ?? null,
+      });
+      // 历史读取诊断（计划 webui-no-full-fetch）：历史读取留痕类型与条数，
+      // 配合服务端 [messages] full 留痕构成"零整份"验收依据
+      diag.info("messages", "window", {
+        sessionId: sessionId.slice(0, 8),
+        kind: upto ? "before" : "tail",
+        entries: page.entries.length,
+        hasMore: page.hasMore ?? false,
+      });
+      return { ok: true, page };
+    },
+
+    loadAncestorsUntil: async (sessionId, parentId, deps) => {
+      const slot = get().bySession[sessionId];
+      if (!slot || slot.entries.length === 0) return { found: false, windows: 0 };
+      // 槽不在/无条目/最老条目解析不出真实 id：无锚可回溯，零请求直接放弃（不整份）
+      let anchor = resolveRealEntryId(slot.entries, slot.oldestId);
+      if (anchor === null) return { found: false, windows: 0 };
+      if (slot.entries.some((e) => e.id === parentId)) return { found: true, windows: 0 };
+      for (let i = 0; i < ANCESTOR_SEARCH_MAX_WINDOWS; i++) {
+        let page: MessagesPage;
+        try {
+          page = await deps.fetchWindow({ before: anchor });
+        } catch (err) {
+          // ApiError 任意码（典型 409 cursor_invalid）即停：找父失败不整份，交
+          // 调用方退最近一段
+          diag.debug("messages", "ancestor-search-failed", {
+            sessionId: sessionId.slice(0, 8),
+            err: err instanceof Error ? err.message : String(err),
+          });
+          return { found: false, windows: i };
+        }
+        get().prependEntries(sessionId, page.entries, {
+          hasMore: page.hasMore ?? false,
+          oldestId: page.oldestId ?? null,
+        });
+        if (page.entries.some((e) => e.id === parentId)) return { found: true, windows: i + 1 };
+        const next = resolveRealEntryId(page.entries, page.oldestId);
+        // 锚推进停滞或窗外无更早（hasMore=false）：再取也是同一窗，提前停
+        if (next === null || next === anchor || page.hasMore === false) {
+          return { found: false, windows: i + 1 };
+        }
+        anchor = next;
+      }
+      return { found: false, windows: ANCESTOR_SEARCH_MAX_WINDOWS };
     },
 
     backfillModelTimeline: async (sessionId, fetchChanges) => {
