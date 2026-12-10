@@ -219,7 +219,7 @@ describe("webui-refetch-storm 任务 1：entry_appended 准入兜底", () => {
     });
     await flush();
     await flush();
-    expect(fetchCalls).toBe(1); // 恰一次全量重取
+    expect(fetchCalls).toBe(2); // 恰一次修复（?cursor= 页 + 文件尾探页，零整份）
     const s = st();
     expect(s.entries.some((e) => e.id === "tbk")).toBe(true); // 祖先链补齐
     expect(s.leafId).toBe("a4"); // 活叶锚定

@@ -5,7 +5,8 @@
 // 同步进 sessions store，供 todo 15 状态点消费。
 // gap 帧 / 游标回退（服务端重启游标归零）→ 对账分级（docs08-2026-10-23-24 任务 9）：
 // 小缺口（宽度 ≤ GAP_INCREMENTAL_WINDOW）按 ?before=<锚点> 增量补齐，大缺口 / 畸形 /
-// 纪元回退保持 GET messages?full=1 全量重取（先取后换，重取期间界面不清空），
+// 纪元回退走增量优先重拉（本地有游标先 ?cursor= 增量并集落地，拿不到再无参取最近
+// 一段整替——零整份，计划 webui-no-full-fetch todo 3；先取后换，重取期间界面不清空），
 // 覆盖手机杀后台数分钟的场景。
 // docs08-r5 任务 5：服务端重放窗口标记（replay_begin/replay_done 桥级帧，包夹重放序列）
 // 转译为 messages store 恢复窗口置位/复位，窗口内抑制已落库段的重播重建（语义见 store）。
@@ -37,7 +38,7 @@ import { useUiStore } from "@/stores/ui";
 /** 最后见到的全局游标（SSE id 行）；null = 尚未收到任何事件。用于服务端游标归零检测。 */
 let lastCursor: number | null = null;
 
-/** 进行中的全量重取（按会话去重：gap + 游标回退连击时不重复拉取） */
+/** 进行中的重拉（按会话去重：gap + 游标回退连击时不重复拉取） */
 const refetching = new Set<string>();
 
 /** 进行中的小缺口增量补齐（docs08-2026-10-23-24 任务 9）：与全量重取分账——
@@ -54,34 +55,34 @@ let visibleReconcileInFlight = false;
  *  兑底；waiting 挂接稳态不算，不卡死）时页入迟滞账本，回合收尾（真实收尾帧/
  *  synthetic settle/清扫回落任何一条链把 runState 离开 running）后经图谱修复动作
  *  并集落地（页补缺 + SSE 活条目不丢）。同会话新页覆盖旧页（最新快照胜）。 */
-const deferredFullReplaces = new Map<string, MessagesPage>();
+const deferredReplaces = new Map<string, MessagesPage>();
 let deferredReplaceUnsub: (() => void) | null = null;
 
 /** 迟滞页扫需：runState 离开在途即落地（sessions store 任一状态变更部触发；账本空
  *  时零开销）。槽已拆的页丢弃。 */
 function sweepDeferredReplaces(): void {
-  if (deferredFullReplaces.size === 0) return;
+  if (deferredReplaces.size === 0) return;
   const sessions = useSessionsStore.getState();
-  for (const [sid, page] of [...deferredFullReplaces.entries()]) {
+  for (const [sid, page] of [...deferredReplaces.entries()]) {
     if (!useMessagesStore.getState().bySession[sid]) {
-      deferredFullReplaces.delete(sid);
+      deferredReplaces.delete(sid);
       continue;
     }
     if (!turnInFlightOf(sessions.runStates[sid], pickActive(sessions, sid))) {
-      deferredFullReplaces.delete(sid);
+      deferredReplaces.delete(sid);
       // 任务 5：迟滞落地完全豁免冷却——不经触发点、不读写冷却账本（页面即时并集
       // 落地不延迟），只发落地原因计数
       diag.info("run", "graph_repair", { session: sid.slice(0, 8), reason: "deferred-landing" });
-      void useMessagesStore.getState().repairEntriesGraph(sid, {
-        fetchFull: () => Promise.resolve(page),
-      });
+      // 迟滞页按并集合并落地（landPageByUnion：页补缺不丢 SSE 活条目；计划
+      // webui-no-full-fetch todo 3 起页为最近一段窗页）
+      useMessagesStore.getState().landPageByUnion(sid, page);
     }
   }
 }
 
 /** 页入迟滞账本并布防扫需订阅（首次布防，模块级常驻，账本空时 no-op） */
-function deferFullReplaceUntilTurnEnd(sessionId: string, page: MessagesPage): void {
-  deferredFullReplaces.set(sessionId, page);
+function deferReplaceUntilTurnEnd(sessionId: string, page: MessagesPage): void {
+  deferredReplaces.set(sessionId, page);
   if (deferredReplaceUnsub === null) {
     deferredReplaceUnsub = useSessionsStore.subscribe(() => sweepDeferredReplaces());
   }
@@ -109,10 +110,12 @@ const pendingDanglingRepairs = new Map<
 >();
 
 /** 悬空触发门（原触发判据的状态条件抽出，期满复检复用同一判据——载荷形状校验
- *  留在触发点，状态条件两处同源不漂移） */
+ *  留在触发点，状态条件两处同源不漂移）。首载门（计划 webui-no-full-fetch todo 3）：
+ *  未 loaded（首屏尾窗还没落地）不发任何修复请求——修复页锚不住首屏形态，白拉。 */
 function danglingRepairGateOf(sessionId: string, danglingParentId: string): boolean {
   const slot = useMessagesStore.getState().bySession[sessionId];
   if (slot === undefined || slot.viewLeafId !== null) return false;
+  if (!slot.loaded) return false;
   const sessions = useSessionsStore.getState();
   const runState = sessions.runStates[sessionId];
   if (
@@ -128,16 +131,48 @@ function danglingRepairGateOf(sessionId: string, danglingParentId: string): bool
   return !slot.entries.some((e) => e.id === danglingParentId);
 }
 
+/** 首载后悬空复检布防（计划 webui-no-full-fetch todo 3，无定时器）：门只因槽未
+ *  loaded 被拦（父不在本地、槽在、未 loaded）时订阅 store，待 loaded 变 true 复检
+ *  同一判据；通过则发一次修复（reason=dangling-after-load）。按会话去重（新布防覆
+ *  盖旧证据）；槽被拆（clearSession）即退订。 */
+const danglingRecheckArmed = new Map<
+  string,
+  { parentId: string; anchorLeaf: string | null; unsub: () => void }
+>();
+
+function armDanglingRecheckOnLoad(sessionId: string, parentId: string, anchorLeaf: string | null): void {
+  danglingRecheckArmed.get(sessionId)?.unsub();
+  const recheck = () => {
+    const slot = useMessagesStore.getState().bySession[sessionId];
+    if (slot === undefined) {
+      armed.unsub(); // 槽被拆：不再复检
+      danglingRecheckArmed.delete(sessionId);
+      return;
+    }
+    if (!slot.loaded) return; // 仍在首载前：继续等
+    armed.unsub();
+    danglingRecheckArmed.delete(sessionId);
+    // loaded 落地后复检同一判据：父已被尾窗带回则零请求；仍悬空才补一次修复
+    if (danglingRepairGateOf(sessionId, parentId)) {
+      fireGraphRepair(sessionId, "dangling-after-load", parentId, anchorLeaf);
+    }
+  };
+  const armed = { parentId, anchorLeaf, unsub: () => unsub() };
+  const unsub = useMessagesStore.subscribe(recheck);
+  danglingRecheckArmed.set(sessionId, armed);
+}
+
 /** 发起图谱修复（悬空触发点唯一出口；迟滞落地不经此——豁免冷却与记账）。
- *  增量优先（2026-12-07）：携悬空父 id 先走 ?cursor= 增量（引擎每回合追加不通知的簿记链
- *  就在增量页里），页内找不到才全量。anchorLeaf = 悬空条目入列前的活叶，作增量游标
- *  （入列后叶/游标已越过悬空条目，其父链在它之前）。 */
+ *  零整份（计划 webui-no-full-fetch todo 3）：携悬空父 id 先走 ?cursor= 增量（引擎
+ *  每回合追加不通知的簿记链就在增量页里），页被截断则续补页，补不到走向更早找父
+ *  （fetchWindow ?before=）。anchorLeaf = 悬空条目入列前的活叶，作增量游标（入列后
+ *  叶/游标已越过悬空条目，其父链在它之前）。 */
 function fireGraphRepair(sessionId: string, reason: string, danglingParentId?: string, anchorLeaf?: string | null): void {
   lastRepairTriggerAt.set(sessionId, Date.now());
   diag.info("run", "graph_repair", { session: sessionId.slice(0, 8), reason });
   void useMessagesStore.getState().repairEntriesGraph(sessionId, {
-    fetchFull: () => api.listMessages(sessionId, { full: true }),
     fetchAfter: (cursor) => api.listMessages(sessionId, { cursor }),
+    fetchWindow: (opts) => api.listMessages(sessionId, opts),
     missingParentId: danglingParentId,
     anchorCursor: anchorLeaf ?? undefined,
   });
@@ -195,7 +230,7 @@ const epochActiveSessions = new Set<string>();
 
 /** 任务 9：gap 对账分级小缺口阈值——与 r7 TAIL_WINDOW / t8 REPLAY_TAIL_WINDOW
  *（=200）对齐：gap 宽度不超过该值时帧只是被环形缓冲淘汰的近期事件，REST
- * ?before= 后向翻页一窗即可覆盖；超过则走既有 full=1 全量对账（承重不动） */
+ * ?before= 后向翻页一窗即可覆盖；超过则走重拉层（增量优先，拿不到再无参最近一段） */
 export const GAP_INCREMENTAL_WINDOW = 200;
 
 /** 运行态清扫周期（W1 缺陷 #3）：60s 一扫；回落阈值常量见 stores/sessions.ts。 */
@@ -380,8 +415,10 @@ export function resetDispatchState(): void {
   visibleReconcileInFlight = false;
   wireToDurable.clear();
   epochActiveSessions.clear();
-  deferredFullReplaces.clear();
+  deferredReplaces.clear();
   lastRepairTriggerAt.clear();
+  for (const armed of danglingRecheckArmed.values()) armed.unsub();
+  danglingRecheckArmed.clear();
   for (const pending of pendingDanglingRepairs.values()) {
     if (pending.timer !== null) clearTimeout(pending.timer);
   }
@@ -393,21 +430,23 @@ export function resetDispatchState(): void {
   disarmRunStateSweep();
 }
 
-/** 单会话全量重取（gap/游标回退校准与 synthetic settle 补拉共用）：
- * GET messages?full=1 全量（任务 16：首载改尾窗直读后，gap 对账必须回全量不被
- * 尾窗截断——full=1 保持引擎全量路径）后 setEntries 整替（先取后换，重取期间界面不清空）。
- * store 外会话不拉（客户端未关心过）；进行中的重取按会话去重。
+/** 单会话重拉（gap/游标回退校准与 synthetic settle、compaction_end 对账共用）：
+ * 零整份（计划 webui-no-full-fetch todo 3）：槽不在或未 loaded 直接返回（首屏尾窗
+ * 未落地的会话不拉——首载自会取数）；已 loaded 先增量（本地有游标先 ?cursor= 之后
+ * 的页并集落地，KB 级，含引擎未逐条通知的簿记链）；拿不到（取数失败，典型 409 游
+ * 标失效：压缩改写了文件）再无参取最近一段整替（refetchRecentWindow，先取后换，
+ * 重取期间界面不清空）。store 外会话不拉（客户端未关心过）；进行中的重取按会话去重。
  * 失败静默——下一次 gap / 游标回退 / 重连重放再兜底，不打断实时流。 */
 function refetchSession(sessionId: string): void {
   if (refetching.has(sessionId)) return;
   const slot = useMessagesStore.getState().bySession[sessionId];
-  if (!slot) return;
+  if (!slot || !slot.loaded) return; // 首载门：未 loaded 零请求（计划 webui-no-full-fetch todo 3）
   refetching.add(sessionId);
   // 增量优先（2026-12-07）：本地有游标先取 ?cursor= 之后的页并集落地（KB 级，含引擎未
   // 逐条通知的簿记链），重连缺口/纪元回退时增量页就是客户端缺的那一段；取数失败（典型
-  // 409 游标失效：压缩改写了文件）或本地无游标再走全量整替（含回合内迟滞）。图谱修复
-  // 在途（busy）时由它落地，不叠一次全量。游标可能是消息通道孪生的合成 id，沿父链
-  // 回溯到真实条目 id 再当锚。
+  // 409 游标失效：压缩改写了文件）或本地无游标再无参取最近一段整替（含回合内迟滞）。
+  // 图谱修复在途（busy）时由它落地，不叠一次取数。游标可能是消息通道孪生的合成 id，
+  // 沿父链回溯到真实条目 id 再当锚。
   const anchor = resolveRealEntryId(slot.entries, slot.cursor) ?? resolveRealEntryId(slot.entries, slot.leafId);
   const incremental =
     anchor !== null
@@ -421,29 +460,35 @@ function refetchSession(sessionId: string): void {
       : Promise.resolve(null);
   incremental
     .then((mode) => {
-      if (mode === "incr" || mode === "busy") return;
-      return refetchFull(sessionId);
+      // capped（增量补页到上限仍在窗外，零落地）与 null 同待遇：走无参最近一段兑底
+      if (mode === "incr" || mode === "backfilled" || mode === "busy") return;
+      return refetchRecentWindow(sessionId);
     })
     .finally(() => {
       refetching.delete(sessionId);
     });
 }
 
-/** 全量整替（增量的兜底）：先取后换，重取期间界面不清空；回合在途入迟滞账本。 */
-function refetchFull(sessionId: string): Promise<void> {
+/** 最近一段整替（增量的兜底，原 refetchFull 改名去整份）：无参取最近一段窗页，
+ *  先取后换，重取期间界面不清空；回合在途入迟滞账本（收尾后 landPageByUnion 并集
+ *  落地）；页的 hasMore/oldestId 写为翻页锚——窗页仍有更早可翻。 */
+function refetchRecentWindow(sessionId: string): Promise<void> {
   return api
-    .listMessages(sessionId, { full: true })
+    .listMessages(sessionId, {})
     .then((page) => {
       // 重取完成时会话可能已被 clearSession（删除/切换清理），仅在仍存在时替换
       if (useMessagesStore.getState().bySession[sessionId]) {
         // 缺陷 I 第二写者治理（fix7）：回合在途不盲落地——页入迟滞账本，回合收尾后
-        // 经图谱修复动作并集落地（SSE 活条目不丢、叶不回拉）
+        // 并集落地（SSE 活条目不丢、叶不回拉）
         const sessions = useSessionsStore.getState();
         if (turnInFlightOf(sessions.runStates[sessionId], pickActive(sessions, sessionId))) {
-          deferFullReplaceUntilTurnEnd(sessionId, page);
+          deferReplaceUntilTurnEnd(sessionId, page);
           return;
         }
-        useMessagesStore.getState().setEntries(sessionId, page.entries, page.cursor, page.leafId);
+        useMessagesStore.getState().setEntries(sessionId, page.entries, page.cursor, page.leafId, {
+          hasMore: page.hasMore ?? false,
+          oldestId: page.oldestId ?? null,
+        });
       }
     })
     .catch(() => {
@@ -451,11 +496,13 @@ function refetchFull(sessionId: string): Promise<void> {
     });
 }
 
+
 /** 小缺口增量补齐（任务 9，t3 伪码「?before=<本地最旧已知 id>」/ t8 接缝契约 2）：
  * ?before=<锚点（store.oldestId）> 拉一窗更早条目，prependEntries 按 id 去重头插
  * 合并（拼缝零重复零丢失），不触碰 streaming/toolRuns 等活跃流式态。
  * ?before= 遇 409 cursor_invalid（锚点条目已被压缩/截断出会话文件，t8 契约 5）
- * 升级 refetchSession 全量；其余失败静默（下次 gap / 游标回退 / 重连重放兜底）。 */
+ * 升级 refetchSession 重拉（增量优先，拿不到再无参最近一段整替）；其余失败静默
+ *（下次 gap / 游标回退 / 重连重放兜底）。 */
 function reconcileSessionIncremental(sessionId: string, anchor: string): void {
   if (reconciling.has(sessionId) || refetching.has(sessionId)) return;
   reconciling.add(sessionId);
@@ -472,7 +519,7 @@ function reconcileSessionIncremental(sessionId: string, anchor: string): void {
     })
     .catch((err) => {
       if (err instanceof ApiError && err.code === "cursor_invalid") {
-        refetchSession(sessionId); // 边界失效 → 全量层升级（承重路径）
+        refetchSession(sessionId); // 边界失效 → 重拉层升级（增量优先，承重路径）
       }
       // 其余失败静默：同全量层的兜底哲学
     })
@@ -483,10 +530,10 @@ function reconcileSessionIncremental(sessionId: string, anchor: string): void {
 
 /** gap 帧对账分级入口（任务 9）：解析 {from,to}（事件游标序缺口区间）。
  * 畸形载荷（非 JSON / from/to 非数字 / 无下界 / from>to）与大缺口（宽度 >
- * GAP_INCREMENTAL_WINDOW，REST 尾窗不可一窗覆盖）→ 既有全量层（refetchLoaded
- * Sessions full=1，承重语义冻结）；小缺口 → 有锚点（尾窗已加载，oldestId 在）的
- * 会话逐个增量补齐，无锚点（全量加载完 / 条目为空）的会话仍走全量兜底。
- * 首连 store 为空（bySession 空）自然零请求——首连全量建库本就不依赖 gap 对账。 */
+ * GAP_INCREMENTAL_WINDOW，REST 尾窗不可一窗覆盖）→ 重拉层（refetchLoaded
+ * Sessions，增量优先，拿不到再无参最近一段整替）；小缺口 → 有锚点（尾窗已加载，
+ * oldestId 在）的会话逐个增量补齐，无锚点的已加载会话走重拉层。
+ * 首连 store 为空（bySession 空）自然零请求；未 loaded 的活动槽被首载门拦（零请求）。 */
 function reconcileGapFrame(data: string): void {
   let from: unknown;
   let to: unknown;
@@ -522,9 +569,10 @@ function reconcileGapFrame(data: string): void {
   }
 }
 
-/** 已加载 / 有过活动的会话全量重取。
+/** 已加载 / 有过活动的会话重拉（零整份）。
  * store 中存在的会话 = 客户端关心过的会话（打开过或流式过），gap/游标回退时全部
- * 校准；refetch 的 setEntries 会置 loaded=true，语义诚实（确实做了全量加载）。 */
+ * 校准；未 loaded 的槽被首载门拦（零请求），整替路径的 setEntries 会置 loaded=true
+ *（语义诚实：确实做过一次最近一段加载）。 */
 export function refetchLoadedSessions(): void {
   const { bySession } = useMessagesStore.getState();
   for (const [sessionId] of Object.entries(bySession)) {
@@ -1169,10 +1217,22 @@ export function dispatchSseEvent(eventType: string, data: string, cursor: number
       typeof appended.id === "string" &&
       appended.id !== "" &&
       typeof appended.parentId === "string" &&
-      appended.parentId !== "" &&
-      danglingRepairGateOf(sessionId, appended.parentId)
+      appended.parentId !== ""
     ) {
-      triggerDanglingRepair(sessionId, appended.parentId, leafBeforeAppend);
+      if (danglingRepairGateOf(sessionId, appended.parentId)) {
+        triggerDanglingRepair(sessionId, appended.parentId, leafBeforeAppend);
+      } else {
+        // 首载门复检布防（计划 webui-no-full-fetch todo 3）：门只因槽未 loaded 被拦
+        //（父不在本地、槽在、未 loaded）时订阅 store，loaded 落地后复检同一判据
+        const slot = useMessagesStore.getState().bySession[sessionId];
+        if (
+          slot !== undefined &&
+          !slot.loaded &&
+          !slot.entries.some((e) => e.id === appended.parentId)
+        ) {
+          armDanglingRecheckOnLoad(sessionId, appended.parentId as string, leafBeforeAppend);
+        }
+      }
     }
   }
 }

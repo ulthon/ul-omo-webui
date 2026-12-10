@@ -322,9 +322,13 @@ describe("任务 4 failure①：游标越窗 / 失效 → 重拉（2026-12-07 �
     const client = makeFetchClient(stream);
     client.start();
     await untilPumpDone(client);
-    await until(() => apiCalls.length === 1);
+    await until(() => apiCalls.length === 2);
 
-    expect(apiCalls).toEqual([{ sessionId: "s1", opts: { cursor: "e180" } }]); // 大缺口：本地游标之后的增量页即客户端缺的那段
+    // 页游标推进 → 续探一页（stub 页游标不推进即停）
+    expect(apiCalls).toEqual([
+      { sessionId: "s1", opts: { cursor: "e180" } },
+      { sessionId: "s1", opts: { cursor: "x1" } },
+    ]);
   });
 
   test("服务重启游标归零形态：gap from > to（畸形区间）→ 同样落全量兜底", async () => {

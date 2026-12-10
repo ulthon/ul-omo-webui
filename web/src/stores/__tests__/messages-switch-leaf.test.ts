@@ -1043,7 +1043,7 @@ describe("缺陷 H：发送即回跟活回合 + 迟到整替不回旧叶（task-
     expect(renderablePath()).toEqual(["t1", "a1", "u3", "a3", "u4"]); // 主干在写（缺口以上平铺）+ u4 可见
     expect(deriveSiblingPositions(broken.entries).get("u4")).toBeUndefined();
 
-    // 图谱修复：full=1 返回完整服务端真相（含 tbk 簿记链与 a4 回合尾）
+    // 图谱修复：?cursor= 增量页返回完整服务端真相（含 tbk 簿记链与 a4 回合尾）
     const REPAIRED = [
       ...PRE_SEND,
       { type: "custom", id: "tbk", parentId: "bk4", customType: "turn-context" },
@@ -1052,14 +1052,14 @@ describe("缺陷 H：发送即回跟活回合 + 迟到整替不回旧叶（task-
     ];
     let fetchCalls = 0;
     await useMessagesStore.getState().repairEntriesGraph(SID, {
-      fetchFull: async () => {
+      fetchAfter: async () => {
         fetchCalls++;
         return pageOf(REPAIRED, "a4");
       },
     });
 
     const healed = st();
-    expect(fetchCalls).toBe(1);
+    expect(fetchCalls).toBe(2); // 页 + 文件尾探页（页游标不推进即停）
     expect(healed.entries.some((e) => e.id === "tbk")).toBe(true); // 祖先链补齐
     expect(healed.leafId).toBe("a4"); // 活叶锚定（新页文件叶）
     expect(renderablePath()).toEqual(["t1", "a1", "u4", "a4"]); // 新分支完整可见
@@ -1074,11 +1074,11 @@ describe("缺陷 H：发送即回跟活回合 + 迟到整替不回旧叶（task-
     let gate;
     const hold = new Promise((r) => (gate = r));
     const p1 = useMessagesStore.getState().repairEntriesGraph(SID, {
-      fetchFull: () => hold.then(() => pageOf(REPAIRED, "a4")),
+      fetchAfter: () => hold.then(() => pageOf(REPAIRED, "a4")),
     });
     await flush();
     const p2 = useMessagesStore.getState().repairEntriesGraph(SID, {
-      fetchFull: async () => {
+      fetchAfter: async () => {
         fetchCalls += 10; // 若误出网则计数爆增暴露
         return pageOf(REPAIRED, "a4");
       },
@@ -1086,11 +1086,11 @@ describe("缺陷 H：发送即回跟活回合 + 迟到整替不回旧叶（task-
     await flush();
     gate(); // 放行在途取数
     await Promise.all([p1, p2]);
-    expect(fetchCalls).toBe(1);
+    expect(fetchCalls).toBe(2);
 
     // 取数期间 SSE 抢先推进的活条目不丢（并集合并非「残留丢弃」）：a5 在页外入列
     await useMessagesStore.getState().repairEntriesGraph(SID, {
-      fetchFull: async () => {
+      fetchAfter: async () => {
         // 模拟取数在途时 a5 到达（页快照不含）
         useMessagesStore.getState().applyWireEvent(SID, {
           type: "entry_appended",

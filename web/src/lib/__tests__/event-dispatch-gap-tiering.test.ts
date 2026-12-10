@@ -75,7 +75,7 @@ describe("任务 9：(a) 小缺口 → 单次 ?before= 增量补齐（联合验�
     expect(st.oldestId).toBe("e178");
   });
 
-  test("多会话：有锚点走增量，无锚点（全量加载完）走全量", async () => {
+  test("多会话：有锚点走增量，无锚点（已加载无游标）无参最近一段整替", async () => {
     useMessagesStore.setState({
       bySession: {
         s1: tailLoaded([entry("t1")]),
@@ -97,7 +97,7 @@ describe("任务 9：(a) 小缺口 → 单次 ?before= 增量补齐（联合验�
     await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
     expect(calls).toContainEqual({ sessionId: "s1", opts: { before: "t1" } });
-    expect(calls).toContainEqual({ sessionId: "s2", opts: { full: true } });
+    expect(calls).toContainEqual({ sessionId: "s2", opts: {} });
     expect(calls).toHaveLength(2);
   });
 
@@ -137,10 +137,12 @@ describe("任务 9：(a) 小缺口 → 单次 ?before= 增量补齐（联合验�
     emitGap(10, 19);
     await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
-    // ?before= 撞 409 → refetchSession 从本地游标起 ?cursor= 增量（游标之后的条目并入，尾窗保留）
+    // ?before= 撞 409 → refetchSession 从本地游标起 ?cursor= 增量（游标之后的条目并入，尾窗保留；
+    // 页游标推进 → 续探一页到文件尾）
     expect(calls).toEqual([
       { sessionId: "s1", opts: { before: "t1" } },
       { sessionId: "s1", opts: { cursor: "t1" } },
+      { sessionId: "s1", opts: { cursor: "f2" } },
     ]);
     expect(useMessagesStore.getState().bySession.s1.entries.map((e) => e.id)).toEqual(["t1", "f1", "f2"]);
   });
@@ -180,7 +182,11 @@ describe("任务 9：(b) 大缺口 / 畸形 gap → 重拉（2026-12-07 增量�
     emitGap(1, 961); // 宽度 961 > 200
     await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
-    expect(calls).toEqual([{ sessionId: "s1", opts: { cursor: "e1000" } }]);
+    // 页游标推进 → 续探一页（stub 页游标不推进即停）
+    expect(calls).toEqual([
+      { sessionId: "s1", opts: { cursor: "e1000" } },
+      { sessionId: "s1", opts: { cursor: "full-2" } },
+    ]);
     expect(useMessagesStore.getState().bySession.s1.entries.map((e) => e.id)).toEqual(["e1000", "full-1", "full-2"]);
   });
 
@@ -199,7 +205,10 @@ describe("任务 9：(b) 大缺口 / 畸形 gap → 重拉（2026-12-07 增量�
     expect(() => dispatchSseEvent("gap", JSON.stringify(payload), 900)).not.toThrow();
     await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
-    expect(calls).toEqual([{ sessionId: "s1", opts: { cursor: "t1" } }]);
+    expect(calls).toEqual([
+      { sessionId: "s1", opts: { cursor: "t1" } },
+      { sessionId: "s1", opts: { cursor: "full-2" } }, // 页游标推进 → 续探到文件尾
+    ]);
   });
 
   test("非 JSON gap 帧被信封层容错忽略（不崩、零请求，既有守卫行为）", async () => {

@@ -126,10 +126,9 @@ afterEach(() => {
 describe("缺陷 I（fix7）：悬空父增量触发图谱修复（增量优先）", () => {
   test("① 活回合悬空父消息增量 → ?cursor= 增量页治愈（零 full），路径完整 + pager 派生", async () => {
     seedSlot({ streaming: true });
-    mockServer(repairedPage, (cursor) => {
-      expect(cursor).toBe("bk4");
-      return AFTER_BK4;
-    });
+    mockServer(repairedPage, (cursor, sessionId) =>
+      cursor === "bk4" ? AFTER_BK4 : emptyAfter(cursor)(sessionId),
+    );
     // 引擎增量：u4.parentId=tbk（回合簿记链尾）不在本地图谱（SSE 白名单永不入列）
     emitWire({
       type: "entry_appended",
@@ -146,8 +145,11 @@ describe("缺陷 I（fix7）：悬空父增量触发图谱修复（增量优先�
 
     await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
-    // 增量优先：恰一次 ?cursor=bk4，零 full=1
-    expect(calls).toEqual([{ sessionId: SID, opts: { cursor: "bk4" } }]);
+    // 增量优先：恰 ?cursor=bk4 起补页 + 文件尾探页，零 full=1
+    expect(calls).toEqual([
+      { sessionId: SID, opts: { cursor: "bk4" } },
+      { sessionId: SID, opts: { cursor: "a4" } },
+    ]);
     const st = useMessagesStore.getState().bySession[SID];
     expect(st.entries.some((e) => e.id === "tbk")).toBe(true); // 簿记祖先链补齐
     // 数组序 = 文件序：簿记链排在其后的消息之前（filterEntriesToPath 按数组序过滤）
@@ -162,8 +164,8 @@ describe("缺陷 I（fix7）：悬空父增量触发图谱修复（增量优先�
     expect(st.streaming).toBe(true); // 活回合流式不清
   });
 
-  test("①a 增量页不含悬空父（父在游标之前）→ 升级 full=1 重建", async () => {
-    seedSlot({ streaming: true });
+  test("①a 增量页不含悬空父（父在游标之前）→ 向更早取窗找到父返回 backfilled（零 full）", async () => {
+    seedSlot({ streaming: true, oldestId: "t1", hasMore: true }); // 最老锚在，找父可回溯
     mockServer(repairedPage, (_cursor, sessionId) => emptyAfter("bk4")(sessionId));
     emitWire({
       type: "entry_appended",
@@ -172,14 +174,103 @@ describe("缺陷 I（fix7）：悬空父增量触发图谱修复（增量优先�
     });
     await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
-    expect(calls).toEqual([
-      { sessionId: SID, opts: { cursor: "bk4" } },
-      { sessionId: SID, opts: { full: true } },
-    ]);
+    // 增量页空 → 向更早取窗（无参/带 before 由 loadAncestorsUntil 出手），零 full=1
+    expect(calls.every((c) => (c.opts as { full?: boolean }).full !== true)).toBe(true);
+    expect(calls.length).toBeGreaterThanOrEqual(2);
     const st = useMessagesStore.getState().bySession[SID];
     expect(st.entries.some((e) => e.id === "tbk")).toBe(true);
-    expect(st.leafId).toBe("a4");
-    expect(renderableIds()).toEqual(["t1", "a1", "u4", "a4"]);
+    expect(st.entries.some((e) => e.id === "u4")).toBe(true);
+    expect(renderableIds()).toContain("u4");
+  });
+
+  test("①a-2 增量与向更早取窗都找不到父 → unresolved（不整替，零 full，诊断记账）", async () => {
+    seedSlot({ streaming: true, oldestId: "t1", hasMore: true });
+    // 增量页空；窗外回溯页永远不含 tbk 且 hasMore=false（一窗即停）
+    api.listMessages = (sessionId, opts) => {
+      calls.push({ sessionId, opts });
+      if (opts?.cursor) {
+        return Promise.resolve({ sessionId, entries: [], leafId: "bk4", cursor: "bk4", hasMore: false, oldestId: null });
+      }
+      return Promise.resolve({ sessionId, entries: [msgEntry("w9", null)], leafId: "w9", cursor: "w9", hasMore: false, oldestId: "w9" });
+    };
+    const warn = vi.spyOn(diag, "warn");
+    emitWire({
+      type: "entry_appended",
+      sessionId: SID,
+      entry: { type: "message", id: "u4", parentId: "tbk", message: u4Msg() },
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls.every((c) => (c.opts as { full?: boolean }).full !== true)).toBe(true);
+    const st = useMessagesStore.getState().bySession[SID];
+    expect(st.entries.some((e) => e.id === "tbk")).toBe(false); // 不整替：图谱缺口保留待下次兜底
+    expect(st.entries.some((e) => e.id === "u4")).toBe(true); // SSE 活条目不丢
+    expect(
+      warn.mock.calls.some((args) => args[0] === "messages" && args[1] === "graph-repair-unresolved"),
+    ).toBe(true);
+  });
+
+  test("⑧ 首载门：loaded=false 时悬空帧零请求；落地后父已在仍零请求；仍悬空则恰一次修复 reason=dangling-after-load", async () => {
+    vi.useFakeTimers();
+    try {
+      const infoSpy = vi.spyOn(diag, "info");
+      seedSlot({ streaming: true });
+      useSessionsStore.setState({ runStates: { [SID]: "running" } });
+      useMessagesStore.setState((s) => ({
+        bySession: { ...s.bySession, [SID]: { ...s.bySession[SID], loaded: false } },
+      }));
+      mockServer(repairedPage, (cursor, sessionId) => (cursor === "bk4" ? AFTER_BK4 : emptyAfter(cursor)(sessionId)));
+      const danglingWire = (id, parentId) => ({
+        type: "entry_appended",
+        sessionId: SID,
+        entry: { type: "message", id, parentId, message: u4Msg() },
+      });
+      // 未 loaded：门拦下 → 布防首载复检，零请求
+      emitWire(danglingWire("u4", "tbk"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toEqual([]);
+      // 首载落地把父带回（尾窗含 tbk）：复检判据不成立，仍零请求
+      useMessagesStore.getState().setEntries(SID, REPAIRED, "a4", "a4");
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toEqual([]);
+      // 另一悬空帧（仍在未 loaded 态复检布防后）首载落地仍不含父：恰一次修复
+      // （叶/游标回拨到 bk4：入列前活叶作增量锚）
+      useMessagesStore.setState((s) => ({
+        bySession: { ...s.bySession, [SID]: { ...s.bySession[SID], loaded: false, leafId: "bk4", cursor: "bk4", viewLeafId: null } },
+      }));
+      mockServer(repairedPage, (cursor) =>
+        cursor === "bk4"
+          ? {
+              sessionId: SID,
+              entries: [
+                { type: "custom", id: "tbk2", parentId: "bk4", customType: "turn-context" },
+                { type: "message", id: "u6", parentId: "tbk2", timestamp: "2026-01-01T00:00:00.000Z", message: u4Msg() },
+              ],
+              leafId: "u6",
+              cursor: "u6",
+              hasMore: false,
+              oldestId: "tbk2",
+            }
+          : emptyAfter(cursor)(SID),
+      );
+      emitWire(danglingWire("u6", "tbk2"));
+      useMessagesStore.getState().setEntries(SID, SEED, "bk4", "bk4"); // 首载尾窗不含 tbk2/u6
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toEqual([
+        { sessionId: SID, opts: { cursor: "bk4" } },
+        { sessionId: SID, opts: { cursor: "u6" } }, // 页游标推进 → 文件尾探页
+      ]);
+      expect(
+        infoSpy.mock.calls.filter((args) => args[1] === "graph_repair" && args[2]?.reason === "dangling-after-load"),
+      ).toHaveLength(1);
+      const st = useMessagesStore.getState().bySession[SID];
+      expect(st.entries.some((e) => e.id === "tbk2")).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
   });
 
   test("①b 排队投递形态：无 agent_start（streaming=false）但 runState=running/waiting —— 同样触发（两轮探针实证形态）", async () => {
@@ -197,7 +288,10 @@ describe("缺陷 I（fix7）：悬空父增量触发图谱修复（增量优先�
       });
       await vi.advanceTimersByTimeAsync(0);
       await vi.advanceTimersByTimeAsync(0);
-      expect(calls).toEqual([{ sessionId: SID, opts: { cursor: "bk4" } }]);
+      expect(calls).toEqual([
+        { sessionId: SID, opts: { cursor: "bk4" } },
+        { sessionId: SID, opts: { cursor: "a4" } },
+      ]);
       const st = useMessagesStore.getState().bySession[SID];
       expect(st.leafId).toBe("a4");
       expect(renderableIds()).toEqual(["t1", "a1", "u4", "a4"]);
@@ -223,7 +317,7 @@ describe("缺陷 I（fix7）：悬空父增量触发图谱修复（增量优先�
   test("①c 悬空条目入列前的活叶是它自己的消息通道孪生（message_end 先到）→ 沿孪生父链回溯到真实 id 作锚", async () => {
     seedSlot({ streaming: true });
     mockServer(repairedPage, (cursor, sessionId) => {
-      expect(cursor).toBe("bk4"); // 不是孪生的 h… 合成 id（服务端会 409）
+      expect(cursor === "bk4" || cursor === "a4").toBe(true); // 锚非孪生合成 id（服务端会 409）
       return cursor === "bk4" ? AFTER_BK4 : emptyAfter(cursor)(sessionId);
     });
     // message_end(user) 先到：合成孪生入列、叶越过它
@@ -241,7 +335,10 @@ describe("缺陷 I（fix7）：悬空父增量触发图谱修复（增量优先�
     });
     await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
-    expect(calls).toEqual([{ sessionId: SID, opts: { cursor: "bk4" } }]);
+    expect(calls).toEqual([
+      { sessionId: SID, opts: { cursor: "bk4" } },
+      { sessionId: SID, opts: { cursor: "a4" } },
+    ]);
     const st = useMessagesStore.getState().bySession[SID];
     expect(st.entries.map((e) => e.id)).toEqual(["t1", "a1", "bk3", "u3", "a3", "bk4", "tbk", "u4", "a4"]);
     expect(st.leafId).toBe("a4");
@@ -324,7 +421,7 @@ describe("refetchSession（大缺口/纪元回退重拉）增量优先", () => {
     expect(infoSpy.mock.calls.filter((args) => args[1] === "graph_repair" && args[2]?.reason === "deferred-landing")).toHaveLength(0);
   });
 
-  test("③b 增量取不到（409 游标失效）→ full=1 整替：回合在途页快照不盲落地（SSE 活条目不打回、叶不回拉）；回合收尾并集落地不丢列", async () => {
+  test("③b 增量取不到（409 游标失效）→ 无参最近一段整替：回合在途页快照不盲落地（SSE 活条目不打回、叶不回拉）；回合收尾并集落地不丢列", async () => {
     // 活回合态：SSE 已推进 u4（父在场，链式）——叶 u4
     seedSlot({ streaming: true });
     useSessionsStore.setState({ runStates: { [SID]: "running" } });
@@ -346,7 +443,7 @@ describe("refetchSession（大缺口/纪元回退重拉）增量优先", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(calls).toEqual([
       { sessionId: SID, opts: { cursor: "u4" } },
-      { sessionId: SID, opts: { full: true } },
+      { sessionId: SID, opts: {} },
     ]);
     // 回合内：页迟滞未落地——SSE 活条目在列、叶不回拉（盲整替即 items N↔M 振荡类）
     const mid = useMessagesStore.getState().bySession[SID];
@@ -395,16 +492,19 @@ describe("webui-refetch-storm 任务 5：悬空触发冷却（迟滞落地豁免
       sessionId: SID,
       entry: { type: "message", id, parentId, message: u4Msg() },
     });
-    // 第一帧悬空（u4.parentId=tbk 不在图）→ 触发一次增量重取
+    // 第一帧悬空（u4.parentId=tbk 不在图）→ 触发一次增量重取（补页到文件尾）
     emitWire(danglingWire("u4", "tbk"));
-    expect(calls).toEqual([{ sessionId: SID, opts: { cursor: "bk4" } }]);
-    await tick();
+    await tick(); // 补页到文件尾：bk4 页 + a4 探页（stub 页游标推进 → 续探一页即停）
+    expect(calls).toEqual([
+      { sessionId: SID, opts: { cursor: "bk4" } },
+      { sessionId: SID, opts: { cursor: "a4" } },
+    ]);
     // 冷却窗内第二/三帧悬空（tbk2/tbk3 仍不在图）→ 抑制：不重复发起
     emitWire(danglingWire("u6", "tbk2"));
     emitWire(danglingWire("u7", "tbk3"));
     await tick();
     await tick();
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
     // 修复原因计数（机器值）：dangling 恰一次，cooldown-suppressed 随抑制递增
     expect(diagReasonCount(infoSpy, "dangling")).toBe(1);
     expect(diagReasonCount(dbgSpy, "cooldown-suppressed")).toBe(2);
@@ -425,7 +525,17 @@ describe("webui-refetch-storm 任务 5：悬空触发冷却（迟滞落地豁免
       hasMore: false,
       oldestId: "tbk2",
     };
-    mockServer(repairedPage, (cursor) => (cursor === "bk4" ? AFTER_BK4 : TBK2_PAGE));
+    // 第一腿的 a4 探页（文件尾）必须为空，否则 tbk2 被提前补齐，期满复检无悬空可检；
+    // 复检时第二次 a4 调用才返回携带 tbk2 的页
+    let a4Calls = 0;
+    mockServer(repairedPage, (cursor, sessionId) => {
+      if (cursor === "bk4") return AFTER_BK4;
+      if (cursor === "a4") {
+        a4Calls++;
+        return a4Calls === 1 ? emptyAfter("a4")(sessionId) : TBK2_PAGE;
+      }
+      return emptyAfter(cursor)(sessionId);
+    });
     const infoSpy = vi.spyOn(diag, "info");
     const danglingWire = (id, parentId) => ({
       type: "entry_appended",
@@ -434,15 +544,16 @@ describe("webui-refetch-storm 任务 5：悬空触发冷却（迟滞落地豁免
     });
     emitWire(danglingWire("u4", "tbk"));
     await tick();
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2); // 第一腿：bk4 页 + a4 文件尾探页（空页收口）
     // 窗内第二帧被抑制，此后不再有任何帧到达（真丢帧形态）
     emitWire(danglingWire("u6", "tbk2"));
     await tick();
-    expect(calls).toHaveLength(1);
-    // 推进期满：复检发现悬空仍在（tbk2 仍不在图且回合在途）→ 兜底再触发一次
+    expect(calls).toHaveLength(2); // 抑制：零出网
+    // 推进期满：复检发现悬空仍在（tbk2 仍不在图且回合在途）→ 兜底再触发一次（从新游标起补页到文件尾）
     await vi.advanceTimersByTimeAsync(SESSION_REPAIR_COOLDOWN_MS);
-    expect(calls).toHaveLength(2);
-    expect(calls[1]).toEqual({ sessionId: SID, opts: { cursor: "a4" } });
+    expect(calls).toHaveLength(4);
+    expect(calls[2]).toEqual({ sessionId: SID, opts: { cursor: "a4" } });
+    expect(calls[3]).toEqual({ sessionId: SID, opts: { cursor: "u6" } });
     expect(diagReasonCount(infoSpy, "dangling-recheck")).toBe(1);
     const st = useMessagesStore.getState().bySession[SID];
     expect(st.entries.some((e) => e.id === "tbk2")).toBe(true);
@@ -451,12 +562,12 @@ describe("webui-refetch-storm 任务 5：悬空触发冷却（迟滞落地豁免
     expect(st.leafId).toBe("u6");
   });
 
-  test("⑥ failure-a：全量迟滞页落地不受冷却影响（触发后窗内回合收尾，页即时并集落地）", async () => {
-    seedSlot({ streaming: true });
+  test("⑥ failure-a：最近一段迟滞页落地不受冷却影响（触发后窗内回合收尾，页即时并集落地）", async () => {
+    seedSlot({ streaming: true, oldestId: "t1", hasMore: true }); // 最老锚在，找父可回溯
     useSessionsStore.setState({ runStates: { [SID]: "running" } });
     const LAGGING = (sessionId) => ({ sessionId, entries: SEED, leafId: "bk4", cursor: "bk4", hasMore: false, oldestId: null });
     const FRESH = repairedPage;
-    // ① 首次悬空：增量页为空（父不在页内）→ 升级全量取滞后页；③ gap 重取：增量 409 → 全量取追平页
+    // ① 首次悬空：增量页为空（父不在页内）→ 向更早取窗取滞后页治愈；③ gap 重取：增量 409 → 无参取追平页
     let fullPages = [LAGGING, FRESH];
     let rejectIncr = false;
     api.listMessages = (sessionId, opts) => {
@@ -469,25 +580,25 @@ describe("webui-refetch-storm 任务 5：悬空触发冷却（迟滞落地豁免
     };
     const infoSpy = vi.spyOn(diag, "info");
     const dbgSpy = vi.spyOn(diag, "debug");
-    // ① 悬空触发（滞后页 union 落地 u4，tbk 链仍缺）
+    // ① 悬空触发（找父治愈：LAGGING 页经 loadAncestorsUntil 前插落地，tbk 链补齐）
     emitWire({ type: "entry_appended", sessionId: SID, entry: { type: "message", id: "u4", parentId: "tbk", message: u4Msg() } });
     await tick();
     await tick();
     expect(calls).toEqual([
       { sessionId: SID, opts: { cursor: "bk4" } },
-      { sessionId: SID, opts: { full: true } },
+      { sessionId: SID, opts: { before: "t1" } }, // 找父：从最老锚向更早取窗（LAGGING 页含 tbk）
     ]);
     // ② 窗内第二悬空帧被抑制（冷却已布防——迟滞落地正是在此冷却窗内发生）
     emitWire({ type: "entry_appended", sessionId: SID, entry: { type: "message", id: "a5", parentId: "tbk", message: u4Msg() } });
     expect(calls).toHaveLength(2);
     expect(diagReasonCount(dbgSpy, "cooldown-suppressed")).toBe(1);
-    // ③ 大 gap → 重拉：增量拿不到（409）→ 全量重取（追平页）→ 回合在途 → 页入迟滞账本
+    // ③ 大 gap → 重拉：增量拿不到（409）→ 无参最近一段取追平页 → 回合在途 → 页入迟滞账本
     rejectIncr = true;
     dispatchSseEvent("gap", JSON.stringify({ from: 1, to: 1 + GAP_INCREMENTAL_WINDOW + 5 }), ++cursorSeq);
     await tick();
     await tick();
     expect(calls).toHaveLength(4);
-    expect(calls[3]).toEqual({ sessionId: SID, opts: { full: true } });
+    expect(calls[3]).toEqual({ sessionId: SID, opts: {} });
     // ④ 回合收尾 → 迟滞页落地：不推进任何冷却时钟即落地（豁免证据——若被冷却拦截，
     // tbk 永不入列且落地计数为 0）；落地走账本闭包页，零额外取数
     useSessionsStore.setState({ runStates: { [SID]: "idle" } });
@@ -513,7 +624,13 @@ describe("webui-refetch-storm 任务 5：悬空触发冷却（迟滞落地豁免
       hasMore: false,
       oldestId: "tbk3",
     };
-    mockServer(repairedPage, (cursor) => (cursor === "bk4" ? AFTER_BK4 : TBK3_PAGE));
+    // 第一腿的 a4 探页必须为空（AFTER_BK4 游标即文件尾），tbk3 留给复位后的第三腿；
+    // 第三腿锚 u6 时返回携带 tbk3 的页，其 a7 游标探页为空收口
+    mockServer(repairedPage, (cursor, sessionId) => {
+      if (cursor === "bk4") return AFTER_BK4;
+      if (cursor === "u6") return TBK3_PAGE;
+      return emptyAfter(cursor)(sessionId);
+    });
     const danglingWire = (id, parentId) => ({
       type: "entry_appended",
       sessionId: SID,
@@ -522,14 +639,15 @@ describe("webui-refetch-storm 任务 5：悬空触发冷却（迟滞落地豁免
     emitWire(danglingWire("u4", "tbk"));
     await tick();
     emitWire(danglingWire("u6", "tbk2")); // 窗内抑制：入待修账本 + 布防复检定时器
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
     resetDispatchState(); // 冷却账本/待修账本/定时器全清
     emitWire(danglingWire("a7", "tbk3")); // 复位后无冷却残留 → 立即再触发
     await tick();
-    expect(calls).toHaveLength(2);
-    expect(calls[1]).toEqual({ sessionId: SID, opts: { cursor: "u6" } }); // 锚 = 第三腿入列前的活叶（u6 已被重链到 a4 之后）
+    expect(calls).toHaveLength(4);
+    expect(calls[2]).toEqual({ sessionId: SID, opts: { cursor: "u6" } }); // 锚 = 第三腿入列前的活叶（u6 已被重链到 a4 之后）
+    expect(calls[3]).toEqual({ sessionId: SID, opts: { cursor: "a7" } }); // 页游标推进 → 文件尾探页
     await vi.advanceTimersByTimeAsync(SESSION_REPAIR_COOLDOWN_MS); // 遗留复检定时器已拆：无幽灵触发
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(4);
   });
 });
 

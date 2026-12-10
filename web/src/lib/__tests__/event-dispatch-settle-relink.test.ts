@@ -240,11 +240,12 @@ describe("任务 7：落定和解跨 custom 父链丢条目根修（F3 回归）
     expect(st0.entries.some((e) => e.id === "b92eafe6")).toBe(true);
     expect(visibleIds()).toContain("b92eafe6");
     await flush();
-    // 真实图谱缺口仍修复恰一次：增量优先，以悬空条目入列前的活叶为锚取 ?cursor=（零 full）
-    expect(calls).toHaveLength(1);
+    // 真实图谱缺口仍修复恰一次：增量优先，以悬空条目入列前的活叶为锚取 ?cursor=
+    //（零 full；补页到文件尾 = 页 + 文件尾探页，恰 2 次出网）
+    expect(calls).toHaveLength(2);
     expect(calls[0].sessionId).toBe(SID);
     expect(calls[0].opts).toHaveProperty("cursor");
-    expect(calls[0].opts).not.toHaveProperty("full");
+    expect(calls.every((c) => !("full" in c.opts))).toBe(true);
     const st = useMessagesStore.getState().bySession[SID];
     expect(st.entries.some((e) => e.id === "lifecycleB")).toBe(true); // 祖先链补齐
     expect(visibleIds()).toEqual(["t1", "a1", "b92eafe6", "9e73abff"]);
@@ -304,9 +305,9 @@ describe("任务 7：落定和解跨 custom 父链丢条目根修（F3 回归）
       entry: msgEntry("uX", "tbk-lost", "user", "父帧丢失的消息"),
     });
     await flush();
-    expect(calls).toHaveLength(1); // 修复恰一次（增量优先：?cursor= 页含丢失父即治愈）
+    expect(calls).toHaveLength(2); // 修复恰一次（增量优先：?cursor= 页含丢失父即治愈；+文件尾探页）
     expect(calls[0].opts).toHaveProperty("cursor");
-    expect(calls[0].opts).not.toHaveProperty("full");
+    expect(calls.every((c) => !("full" in c.opts))).toBe(true);
     const st = useMessagesStore.getState().bySession[SID];
     expect(st.entries.some((e) => e.id === "tbk-lost")).toBe(true); // 祖先由修复页补齐
     expect(st.entries.some((e) => e.id === "uX")).toBe(true); // 真实条目保留

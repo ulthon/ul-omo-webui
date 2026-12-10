@@ -45,17 +45,17 @@ beforeEach(() => {
 });
 
 describe("repairEntriesGraph 增量优先", () => {
-  test("增量页含悬空父 → 并集落地：数组序 = 文件序、叶与游标锚到页叶、翻页锚不变、零 full", async () => {
+  test("增量页含悬空父 → 追到文件尾后一份合并页落地：数组序 = 文件序、叶与游标锚到页叶、翻页锚不变", async () => {
     seed();
-    const fetchFull = vi.fn();
+    const cursors = [];
     const fetchAfter = vi.fn(async (cursor) => {
-      expect(cursor).toBe("bk4");
-      return page(INCR, "a4");
+      cursors.push(cursor);
+      return cursor === "bk4" ? page(INCR, "a4") : page([], "a4"); // 空页 = 文件尾
     });
     const info = vi.spyOn(diag, "info");
-    const mode = await useMessagesStore.getState().repairEntriesGraph(SID, { fetchFull, fetchAfter, missingParentId: "env" });
+    const mode = await useMessagesStore.getState().repairEntriesGraph(SID, { fetchAfter, missingParentId: "env" });
     expect(mode).toBe("incr");
-    expect(fetchFull).not.toHaveBeenCalled();
+    expect(cursors).toEqual(["bk4", "a4"]); // 页游标已到文件尾：续探一次空页收口
     const st = useMessagesStore.getState().bySession[SID];
     expect(st.entries.map((e) => e.id)).toEqual(["t1", "a1", "bk4", "env", "u4", "a4"]);
     expect(st.leafId).toBe("a4");
@@ -77,9 +77,10 @@ describe("repairEntriesGraph 增量优先", () => {
       entry: { ...msg("u4", "env"), message: { role: "user", content: [{ type: "text", text: "u4" }] } },
     });
     expect(useMessagesStore.getState().bySession[SID].leafId).toBe("u4");
+    const cursors = [];
     const fetchAfter = vi.fn(async (cursor) => {
-      expect(cursor).toBe("bk4"); // 分发层以入列前活叶为锚（anchorCursor），不是已越过的 u4
-      return page(INCR, "a4");
+      cursors.push(cursor); // 第一锚必须是入列前活叶 bk4（不是已越过的 u4）
+      return cursor === "bk4" ? page(INCR, "a4") : page([], "a4");
     });
     const mode = await useMessagesStore.getState().repairEntriesGraph(SID, {
       fetchAfter,
@@ -87,6 +88,7 @@ describe("repairEntriesGraph 增量优先", () => {
       anchorCursor: "bk4",
     });
     expect(mode).toBe("incr");
+    expect(cursors[0]).toBe("bk4");
     const st = useMessagesStore.getState().bySession[SID];
     // u4 的 SSE 副本被页内文件版替换，排在父链之后
     expect(st.entries.map((e) => e.id)).toEqual(["t1", "a1", "bk4", "env", "u4", "a4"]);
@@ -137,16 +139,20 @@ describe("repairEntriesGraph 增量优先", () => {
     expect(st.oldestId).toBe("t0");
   });
 
-  test("增量页不含悬空父 → 升级全量；不给 fetchFull 则不落地（返回 null）", async () => {
+  test("增量页不含悬空父且无后续可补 → 向更早取窗找到父返回 backfilled；不给 fetchWindow 则不落地（返回 null）", async () => {
     seed();
-    const full = page([...TAIL, ...INCR], "a4");
-    const fetchFull = vi.fn(async () => full);
-    const fetchAfter = vi.fn(async () => page([msg("x9", "bk4")], "x9"));
-    const mode = await useMessagesStore.getState().repairEntriesGraph(SID, { fetchFull, fetchAfter, missingParentId: "env" });
-    expect(mode).toBe("full");
+    // 增量页不含父、页非空但游标不推进（页游标 = 当前游标）→ 停补，转找父
+    const fetchWindow = vi.fn(async (opts) => {
+      expect(opts).toEqual({ before: "t1" }); // 从本地最老真实条目起回溯
+      return page([bk("env", "bk4", "environment-context"), msg("u4", "env"), msg("a4", "u4", "assistant")], "a4");
+    });
+    const fetchAfter = vi.fn(async () => page([msg("x9", "bk4")], "bk4"));
+    const mode = await useMessagesStore.getState().repairEntriesGraph(SID, { fetchWindow, fetchAfter, missingParentId: "env" });
+    expect(mode).toBe("backfilled");
     expect(fetchAfter).toHaveBeenCalledTimes(1);
-    expect(fetchFull).toHaveBeenCalledTimes(1);
-    expect(useMessagesStore.getState().bySession[SID].leafId).toBe("a4");
+    expect(fetchWindow).toHaveBeenCalledTimes(1);
+    const st = useMessagesStore.getState().bySession[SID];
+    expect(st.entries.some((e) => e.id === "env")).toBe(true);
 
     useMessagesStore.setState({ bySession: {} });
     seed();
@@ -155,24 +161,148 @@ describe("repairEntriesGraph 增量优先", () => {
     expect(useMessagesStore.getState().bySession[SID].entries.map((e) => e.id)).toEqual(["t1", "a1", "bk4"]);
   });
 
-  test("增量取数失败（409 游标失效）→ 退回全量", async () => {
+  test("增量页被截断（页非空、游标推进、页不含父）→ 继续累积至文件尾后一份合并页落地：数组序 = 文件序（含 SSE 活尾）", async () => {
     seed();
-    const fetchFull = vi.fn(async () => page([...TAIL, ...INCR], "a4"));
+    // SSE 活尾先入列（悬空 u4 挂 env，重链越过它）：本地 [t1,a1,bk4,env,u4,a4]
+    useMessagesStore.getState().appendEntries(SID, [bk("env", "bk4", "environment-context")]);
+    useMessagesStore.getState().applyWireEvent(SID, {
+      type: "entry_appended",
+      entry: { ...msg("u4", "env"), message: { role: "user", content: [{ type: "text", text: "u4" }] } },
+    });
+    useMessagesStore.getState().applyWireEvent(SID, {
+      type: "entry_appended",
+      entry: { ...msg("a4", "u4", "assistant"), message: { role: "assistant", content: [{ type: "text", text: "a4" }] } },
+    });
+    expect(useMessagesStore.getState().bySession[SID].leafId).toBe("a4"); // 活叶已在 SSE 尾
+    // 增量窗在 bk4 与活尾之间的截断页：页间互不重叠，第三页才把父与文件版 u4/a4 带回
+    const pagesByCursor = {
+      bk4: page([msg("x9", "bk4"), msg("x10", "x9")], "x10"),
+      x10: page([msg("x11", "x10"), msg("x12", "x11")], "x12"),
+      x12: page([bk("env", "x12", "environment-context"), msg("u4", "env"), msg("a4", "u4", "assistant")], "a4"),
+      a4: page([], "a4"),
+    };
+    const cursors = [];
+    const fetchAfter = vi.fn(async (cursor) => {
+      cursors.push(cursor);
+      return pagesByCursor[cursor];
+    });
+    const info = vi.spyOn(diag, "info");
+    const mode = await useMessagesStore.getState().repairEntriesGraph(SID, {
+      fetchAfter,
+      missingParentId: "env",
+      anchorCursor: "bk4", // 分发层以悬空链之前的活叶为锚（活尾已把游标推进到 a4）
+    });
+    expect(mode).toBe("incr");
+    // 追到文件尾（空页收口）：恰 4 次，游标逐页推进
+    expect(cursors).toEqual(["bk4", "x10", "x12", "a4"]);
+    const st = useMessagesStore.getState().bySession[SID];
+    // 数组序 = 文件序：续页排在 SSE 活尾之前，活尾被页内文件版按位收敛（不排到活尾之后）
+    expect(st.entries.map((e) => e.id)).toEqual(["t1", "a1", "bk4", "x9", "x10", "x11", "x12", "env", "u4", "a4"]);
+    expect(st.leafId).toBe("a4"); // 活叶锚定（合并页叶 = 最后非空页叶）
+    expect(st.cursor).toBe("a4");
+    expect(st.hasMore).toBe(true); // 翻页锚不受增量页影响
+    expect(st.oldestId).toBe("t1");
+    // 每个非空续页记 window kind=cursor 诊断
+    const windowLogs = info.mock.calls.filter((c) => c[0] === "messages" && c[1] === "window");
+    expect(windowLogs.map((c) => c[2])).toEqual([
+      { sessionId: "s1", kind: "cursor", entries: 2, hasMore: false },
+      { sessionId: "s1", kind: "cursor", entries: 3, hasMore: false },
+    ]);
+  });
+
+  test("连续 5 页仍不到文件尾（末页非空且游标推进）→ 什么都不落地返回 capped（恰 5 次 fetchAfter，零 fetchWindow）", async () => {
+    seed();
+    // SSE 活尾（悬空 u4）：本地叶 u4、游标 bk4 不动
+    useMessagesStore.getState().applyWireEvent(SID, {
+      type: "entry_appended",
+      entry: { ...msg("u4", "env"), message: { role: "user", content: [{ type: "text", text: "u4" }] } },
+    });
+    expect(useMessagesStore.getState().bySession[SID].leafId).toBe("u4");
+    let n = 0;
+    const fetchAfter = vi.fn(async (cursor) => {
+      n++;
+      return page([msg("x" + n, cursor === "bk4" ? "bk4" : "x" + (n - 1))], "x" + n);
+    });
+    const fetchWindow = vi.fn();
+    const warn = vi.spyOn(diag, "warn");
+    const stBefore = { ...useMessagesStore.getState().bySession[SID] };
+    const mode = await useMessagesStore.getState().repairEntriesGraph(SID, { fetchAfter, fetchWindow, missingParentId: "env" });
+    expect(mode).toBe("capped");
+    expect(fetchAfter).toHaveBeenCalledTimes(5); // CATCH_UP_MAX_PAGES 封顶
+    expect(fetchWindow).not.toHaveBeenCalled(); // 封顶即收口，不转找父
+    const st = useMessagesStore.getState().bySession[SID];
+    expect(st.entries).toEqual(stBefore.entries); // 零落地：条目/叶/游标/翻页锚全不动
+    expect(st.leafId).toBe("u4");
+    expect(st.cursor).toBe(stBefore.cursor);
+    expect(st.hasMore).toBe(stBefore.hasMore);
+    expect(st.oldestId).toBe(stBefore.oldestId);
+    expect(warn.mock.calls.find((c) => c[1] === "graph-repair-capped")?.[2]).toMatchObject({
+      sessionId: "s1",
+      pages: 5,
+    });
+  });
+
+  test("增量取数失败（409 游标失效）→ 直接走向更早找父", async () => {
+    seed();
+    const fetchWindow = vi.fn(async () => page([bk("env", "bk4", "environment-context"), msg("u4", "env")], "u4"));
     const fetchAfter = vi.fn(async () => {
       throw new Error("cursor_invalid");
     });
-    const mode = await useMessagesStore.getState().repairEntriesGraph(SID, { fetchFull, fetchAfter });
-    expect(mode).toBe("full");
-    expect(useMessagesStore.getState().bySession[SID].entries.map((e) => e.id)).toEqual(["t1", "a1", "bk4", "env", "u4", "a4"]);
+    const mode = await useMessagesStore.getState().repairEntriesGraph(SID, { fetchWindow, fetchAfter, missingParentId: "env" });
+    expect(mode).toBe("backfilled");
+    expect(fetchAfter).toHaveBeenCalledTimes(1);
+    const st = useMessagesStore.getState().bySession[SID];
+    expect(st.entries.some((e) => e.id === "env")).toBe(true);
   });
 
-  test("本地无游标 → 跳过增量直接全量；修复在途 → 返回 busy", async () => {
-    useMessagesStore.getState().setEntries(SID, TAIL, null, "bk4");
-    const fetchFull = vi.fn(async () => page([...TAIL, ...INCR], "a4"));
-    const fetchAfter = vi.fn();
-    expect(await useMessagesStore.getState().repairEntriesGraph(SID, { fetchFull, fetchAfter })).toBe("full");
-    expect(fetchAfter).not.toHaveBeenCalled();
+  test("三窗仍缺 → unresolved（diag.warn 记账）且零 full 口径请求", async () => {
+    seed();
+    let n = 0;
+    const fetchWindow = vi.fn(async (opts) => {
+      n++;
+      const id = "w" + n;
+      // hasMore=true + 锚推进：模拟窗外还有更早（三窗都补不到父）
+      return { sessionId: SID, entries: [msg(id, opts?.before)], leafId: id, cursor: id, hasMore: true, oldestId: id };
+    });
+    const warn = vi.spyOn(diag, "warn");
+    const fetchAfter = vi.fn(async () => page([], "bk4"));
+    const mode = await useMessagesStore.getState().repairEntriesGraph(SID, { fetchWindow, fetchAfter, missingParentId: "nope" });
+    expect(mode).toBe("unresolved");
+    expect(fetchWindow).toHaveBeenCalledTimes(3); // ANCESTOR_SEARCH_MAX_WINDOWS
+    expect(warn.mock.calls.find((c) => c[1] === "graph-repair-unresolved")?.[2]).toMatchObject({
+      sessionId: "s1",
+      windows: 3,
+    });
+  });
 
+  test("未 loaded（首载未落地）→ 返回 null 且零请求；已 loaded 无游标 → 走找父；修复在途 → 返回 busy", async () => {
+    // 未 loaded：零请求直接放弃（首载交给首载门）
+    useMessagesStore.getState().setEntries(SID, TAIL, "bk4", "bk4");
+    useMessagesStore.setState((s) => ({
+      bySession: { ...s.bySession, [SID]: { ...s.bySession[SID], loaded: false } },
+    }));
+    const fetchAfter = vi.fn();
+    const fetchWindow = vi.fn();
+    expect(
+      await useMessagesStore.getState().repairEntriesGraph(SID, { fetchAfter, fetchWindow, missingParentId: "env" }),
+    ).toBe(null);
+    expect(fetchAfter).not.toHaveBeenCalled();
+    expect(fetchWindow).not.toHaveBeenCalled();
+
+    // 已 loaded 无游标：跳过增量直接找父（最老锚经 oldestId 解析）
+    useMessagesStore.setState({ bySession: {} });
+    useMessagesStore.getState().setEntries(SID, TAIL, null, "bk4");
+    useMessagesStore.setState((s) => ({
+      bySession: { ...s.bySession, [SID]: { ...s.bySession[SID], hasMore: true, oldestId: "t1" } },
+    }));
+    const fetchWindow2 = vi.fn(async () => page([bk("env", "bk4", "environment-context")], "env"));
+    const fetchAfter2 = vi.fn();
+    expect(
+      await useMessagesStore.getState().repairEntriesGraph(SID, { fetchAfter: fetchAfter2, fetchWindow: fetchWindow2, missingParentId: "env" }),
+    ).toBe("backfilled");
+    expect(fetchAfter2).not.toHaveBeenCalled();
+
+    // 在途去重：并发第二次返回 busy
     useMessagesStore.setState({ bySession: {} });
     seed();
     let release;

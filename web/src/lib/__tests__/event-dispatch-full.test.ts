@@ -1,6 +1,6 @@
 // 任务 16（docs08-2026-10-22-batch）：SSE gap 重拉对账不被尾窗截断。
 // 2026-12-07 增量优先：本地有游标先取 ?cursor= 之后的页并集落地（尾窗保留、翻页锚不变），
-// 增量取不到（409 游标失效：压缩改写文件）或本地无游标才回 full=1 全量整替。
+// 增量取不到（409 游标失效：压缩改写文件）或本地无游标才无参取最近一段整替（零整份）。
 // @ts-nocheck
 import { describe, expect, test, beforeEach, afterEach } from "vitest";
 
@@ -71,7 +71,11 @@ describe("gap 重拉：增量优先，full=1 兜底", () => {
     // 微任务排空（refetch 内部 promise 链）
     await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
-    expect(calls).toEqual([{ sessionId: "s1", opts: { cursor: "tail-216" } }]);
+    // 增量页非空且游标推进 → 续探一页到文件尾（stub 页游标不推进即停）
+    expect(calls).toEqual([
+      { sessionId: "s1", opts: { cursor: "tail-216" } },
+      { sessionId: "s1", opts: { cursor: "full-2" } },
+    ]);
     const st = useMessagesStore.getState().bySession.s1;
     expect(st.entries.map((e) => e.id)).toEqual(["tail-216", "full-1", "full-2"]);
     expect(st.loaded).toBe(true);
@@ -81,7 +85,7 @@ describe("gap 重拉：增量优先，full=1 兜底", () => {
     expect(st.cursor).toBe("full-2");
   });
 
-  test("增量取数失败（409 游标失效）→ 回退 {full:true} 整替（hasMore 复位）", async () => {
+  test("增量取数失败（409 游标失效）→ 回退无参最近一段整替（窗页翻页锚写入）", async () => {
     seedTailWindow("compacted-away");
     // @ts-expect-error 测试桩
     api.listMessages = (sessionId, opts) => {
@@ -95,21 +99,46 @@ describe("gap 重拉：增量优先，full=1 兜底", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(calls).toEqual([
       { sessionId: "s1", opts: { cursor: "compacted-away" } },
-      { sessionId: "s1", opts: { full: true } },
+      { sessionId: "s1", opts: {} },
     ]);
     const st = useMessagesStore.getState().bySession.s1;
     expect(st.entries.map((e) => e.id)).toEqual(["full-1", "full-2"]);
     expect(st.loaded).toBe(true);
     expect(st.hasMore).toBe(false);
-    expect(st.oldestId).toBeNull();
+    expect(st.oldestId).toBe("full-1"); // 窗页翻页锚随页写入
   });
 
-  test("本地无游标（首连空库/未加载）→ 直接 {full:true}", async () => {
+  test("增量补页到上限仍在窗外（capped）→ 无参最近一段整替兑底", async () => {
+    seedTailWindow("tail-216");
+    // @ts-expect-error 测试桩：游标页永远非空且游标推进（文件尾一直不到）
+    api.listMessages = (sessionId, opts) => {
+      calls.push({ sessionId, opts });
+      if (opts?.cursor) {
+        const n = Number(String(opts.cursor).slice(1)) || 0;
+        const id = "x" + (n + 1);
+        return Promise.resolve({ sessionId, entries: [entry(id, String(opts.cursor))], leafId: id, cursor: id, hasMore: true, oldestId: "x1" });
+      }
+      return Promise.resolve(FULL_PAGE(sessionId));
+    };
+    refetchLoadedSessions();
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    // 恰 5 次补页（CATCH_UP_MAX_PAGES）后 capped，零落地 → 无参最近一段兑底
+    const cursorCalls = calls.filter((c) => typeof (c.opts as { cursor?: unknown }).cursor === "string");
+    expect(cursorCalls).toHaveLength(5);
+    expect(calls[calls.length - 1]).toEqual({ sessionId: "s1", opts: {} });
+    const st = useMessagesStore.getState().bySession.s1;
+    expect(st.entries.map((e) => e.id)).toEqual(["full-1", "full-2"]); // capped 零落地，被最近一段整替覆盖
+    expect(st.leafId).toBe("full-2");
+  });
+
+  test("本地无游标（首连空库/已加载无游标）→ 无参最近一段整替", async () => {
     seedTailWindow(null);
     refetchLoadedSessions();
     await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
-    expect(calls).toEqual([{ sessionId: "s1", opts: { full: true } }]);
+    expect(calls).toEqual([{ sessionId: "s1", opts: {} }]);
     const st = useMessagesStore.getState().bySession.s1;
     expect(st.entries.map((e) => e.id)).toEqual(["full-1", "full-2"]);
   });

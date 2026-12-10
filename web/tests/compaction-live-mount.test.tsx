@@ -145,12 +145,12 @@ describe("摘要标记（19g 面二）：entry_appended 白名单放行 → 派�
     expect(buildMessageItems(entries as never, { hasStreamingMessage: false, interrupted: false })).toEqual([]);
   });
 
-  test("compaction_end（completed）补拉 GET messages 对账（帧丢失场景标记收敛）；declined 不补拉", async () => {
+  test("未加载槽零补拉（首载门，计划 webui-no-full-fetch todo 3）；declined 分支照旧零次", async () => {
     const spy = vi.spyOn(api, "listMessages").mockResolvedValue({ sessionId: SID, entries: [], cursor: "c1", leafId: null } as never);
-    frame({ type: "compaction_start", reason: "manual" }, 0); // 置会话槽（refetchSession 仅对已加载会话补拉）
+    frame({ type: "compaction_start", reason: "manual" }, 0); // 置会话槽（loaded=false）
     frame({ type: "compaction_end", reason: "manual", status: "completed" }, 1);
-    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
-    expect(spy.mock.calls[0]![0]).toBe(SID); // 槽未加载 → 无游标全量补拉
+    await new Promise((r) => setTimeout(r, 50));
+    expect(spy).not.toHaveBeenCalled(); // 未加载槽零 messages 请求
 
     spy.mockClear();
     frame({ type: "compaction_end", reason: "threshold", status: "declined" }, 2);

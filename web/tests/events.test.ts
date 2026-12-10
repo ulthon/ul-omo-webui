@@ -427,7 +427,7 @@ describe("gap 与游标回退", () => {
     }
   });
 
-  test("仅流式活动过（未 loaded）的会话同样触发 refetch；store 外会话自然不涉及", async () => {
+  test("未 loaded 的活动会话在 gap 后零 messages 请求且槽保留", async () => {
     const fetchLog = stubFetch(() => ({ status: 500, body: { error: { code: "x", message: "x" } } }));
     try {
       dispatchSseEvent("gap", JSON.stringify({ from: 1, to: 5 }), 40);
@@ -443,10 +443,9 @@ describe("gap 与游标回退", () => {
       dispatchSseEvent("gap", JSON.stringify({ from: 1, to: 5 }), 42);
       await tick();
       await tick();
-      // 活动会话被校准（docs08-r4 任务 11 起 gap 另发一次 GET /queue 排队对账，不计入本断言；
-      // 2026-12-07 增量优先：先 ?cursor= 增量，服务端 500 时再退 full=1，故至少一次），
-      // 失败不抛、不清空 store
-      expect(fetchLog.calls.filter((c) => c.includes("/api/sessions/s1/messages")).length).toBeGreaterThanOrEqual(1);
+      // 首载门（计划 webui-no-full-fetch todo 3）：未 loaded 的槽不发任何 messages 请求
+      // （首屏尾窗自会取数）；失败不抛、槽保留
+      expect(fetchLog.calls.filter((c) => c.includes("/api/sessions/s1/messages")).length).toBe(0);
       expect(useMessagesStore.getState().bySession["s1"]).toBeDefined();
     } finally {
       fetchLog.restore();

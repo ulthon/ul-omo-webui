@@ -171,6 +171,11 @@ export interface WindowFetchDeps {
  *  绝不把整份会话拉进来。 */
 export const ANCESTOR_SEARCH_MAX_WINDOWS = 3;
 
+/** 增量补页上限（计划 webui-no-full-fetch todo 3）：增量页被 8MB 上限截断（页非空、
+ *  游标推进但不含悬空父）时继续 ?cursor= 取后续页，最多这么多页后转找父——补缺
+ *  有界，绝不把整份会话拉进来。 */
+export const CATCH_UP_MAX_PAGES = 5;
+
 /** 409 cursor_invalid 识别（计划 webui-no-full-fetch todo 1）：?before= 锚已被压缩/
  *  改写（web ApiError 鸭子形状 status 409 + code cursor_invalid；不 import lib/api，
  *  保持本模块注入解耦纪律，同 staleLeafOf 口径）。 */
@@ -372,27 +377,32 @@ interface MessagesState {
   ): Promise<string | null>;
   /** entries 图谱修复（task-10 缺陷 I，fix7）：活回合增量携带悬空 parentId（父链条目
    *  不在本地图谱——引擎在嫁接位与 user 消息之间插入的回合簿记链 oauth/env/custom
-   *  永不经 SSE 白名单入列，QA attempt-8 实证）时，全量重取重建图谱并锚定到当前
-   *  活叶。与 refreshAfterContinue 的「旧视图残留丢弃」相反，本动作是**并集合并**：
-   *  页只补缺（祖先链/簿记），SSE 已入列的活条目一条不丢——修复页是落地时新取的
-   *  快照（非被门放弃的过期页），不存在回滚 SSE 增量的问题，与 fix4 落地守卫/
-   * fix6 双门语义正交组合（门拦过期投影，修复只落新鲜页）。viewLeafId 不动
-   *  （keepView 语义）、leafNavSeq 不涨（无导航发生）、流式态不清（活回合合法）。
-   *  在途按会话去重；fetch 失败静默（下次悬空增量再兜底）。 */
+   *  永不经 SSE 白名单入列，QA attempt-8 实证）时补齐图谱并锚定到当前活叶。与
+   *  refreshAfterContinue 的「旧视图残留丢弃」相反，本动作是**并集合并**：页只
+   *  补缺（祖先链/簿记），SSE 已入列的活条目一条不丢——修复页是落地时新取的快照
+   *  （非被门放弃的过期页），不存在回滚 SSE 增量的问题，与 fix4 落地守卫/fix6
+   *  双门语义正交组合（门拦过期投影，修复只落新鲜页）。viewLeafId 不动（keepView
+   *  语义）、leafNavSeq 不涨（无导航发生）、流式态不清（活回合合法）。在途按
+   *  会话去重。零整份（计划 webui-no-full-fetch todo 3）：未 loaded 零请求返回
+   *  null（首载交给首载门）；先游标增量，页含悬空父（或未给父）即并集落地返回
+   *  incr；页被截断（页非空、游标推进、不含父）时继续 ?cursor= 补页（至多
+   *  CATCH_UP_MAX_PAGES 页，逐页按 landPageByUnion 同一口径并集落地）；补不到或
+   *  增量失败再走向更早找父（loadAncestorsUntil）：found 返回 backfilled，否则
+   *  记 warn 返回 unresolved；都没有返回 null。fetch 失败静默（下次悬空增量再兜底）。 */
   repairEntriesGraph(
     sessionId: string,
     deps: {
-      /** 全量整替页取数；缺省时增量取不到就不落地（返回 null） */
-      fetchFull?: () => Promise<MessagesPage>;
-      /** 游标增量取数（?cursor=）：给了且本地有游标时先走增量 */
+      /** 游标增量取数（?cursor=）：给了且有真实游标时先走增量补页 */
       fetchAfter?: (cursor: string) => Promise<MessagesPage>;
-      /** 悬空父 id：给了时增量页必须含它才算治愈，否则升级全量 */
+      /** 向更早取窗取数（?before=）：给了且给了 missingParentId 时增量补不到就走找父 */
+      fetchWindow?: (opts: { before?: string }) => Promise<MessagesPage>;
+      /** 悬空父 id：给了时增量页必须含它才算治愈，否则继续补页/转找父 */
       missingParentId?: string;
       /** 增量游标锚（缺省用本地游标）：悬空条目入列后本地游标已越过它，其父链在
        *  它之前，须以入列前的活叶为锚才取得到 */
       anchorCursor?: string;
     },
-  ): Promise<"incr" | "full" | "busy" | null>;
+  ): Promise<"incr" | "backfilled" | "unresolved" | "capped" | "busy" | null>;
   /** assistant 编辑续跑后的刷新编排（session-branching todo 9）：edit 已把引擎叶换到
    *  副本、continue 已开启真实回合（F12 两段链），故不设前置门/不出 navigate/不清
    *  流式态（迟到流式帧是合法的活回合，非旧叶残像）——只做 F19 链的④⑤⑥子集：
@@ -1851,90 +1861,136 @@ export const useMessagesStore = create<MessagesState>()((set, get) => {
       return fresh;
     },
 
-    /** 缺陷 I 图谱修复（fix7）：并集合并实现——页补缺不丢活，叶锚定新页文件叶后沿
-     *  本地活增量（页取数期间经 SSE 到达的条目）按 appendEntryWithLeaf 同口径推进。
-     *  语义依据见接口注释；不触 viewLeafId/navigating/leafNavSeq/流式态。
-     *  增量优先（2026-12-07）：给了 fetchAfter 且本地有游标时先取 ?cursor= 之后的一页
-     *  并集落地（KB 级）；悬空父在页内即治愈，页内找不到或取数失败（409 游标失效等）
-     *  再走 fetchFull 全量整替。返回落地方式，供调用方决定是否还要全量。 */
+    /** 缺陷 I 图谱修复（fix7）：零整份补缺——增量补页与找父，均并集合并（页补缺不丢
+     *  活，叶锚定新页文件叶后沿本地活增量按 appendEntryWithLeaf 同口径推进）。流程与
+     *  返回值见接口注释；不触 viewLeafId/navigating/leafNavSeq/流式态。 */
     repairEntriesGraph: async (sessionId, deps) => {
       if (graphRepairInFlight.has(sessionId)) return "busy";
-      if (!get().bySession[sessionId]) return null;
+      const slot0 = get().bySession[sessionId];
+      if (!slot0) return null;
+      // 首载门（计划 webui-no-full-fetch todo 3）：未 loaded 零请求不修复——首屏
+      // 尾窗马上由首载路径写入，修复抢跑只会白拉（diag 留痕供验收计数）
+      if (!slot0.loaded) {
+        diag.debug("messages", "graph-repair-skip-unloaded", { sessionId: sessionId.slice(0, 8) });
+        return null;
+      }
       graphRepairInFlight.add(sessionId);
       try {
         // 页 = 文件里游标之后的全部条目（含引擎未逐条通知的回合簿记链），正是客户端缺的
         // 那一段；每次发消息引擎都在用户消息前追加不通知的簿记条目（实测 4 条），悬空父
-        // 永远在增量页里，全量只在游标失效时才需要。
+        // 永远在增量页里。游标锚经 resolveRealEntryId：合成孪生沿父链回溯到真实条目 id。
         const before = get().bySession[sessionId];
-        const cursor = deps.anchorCursor ?? before?.cursor;
-        if (deps.fetchAfter && typeof cursor === "string" && cursor !== "") {
+        const cursor = resolveRealEntryId(before.entries, deps.anchorCursor ?? before.cursor);
+        if (deps.fetchAfter && cursor !== null) {
+          let cursorNow = cursor;
           try {
-            const page = await deps.fetchAfter(cursor);
-            const cur = get().bySession[sessionId];
-            if (!cur) return null; // 中途拆会话：槽已拆即放弃，不复活槽
-            const parentInPage =
-              deps.missingParentId === undefined ||
-              page.entries.some((e) => typeof e.id === "string" && e.id === deps.missingParentId);
-            if (parentInPage) {
-              const merged = mergeIncrementalPage(cur, page, before);
-              get().setEntries(sessionId, merged.entries, page.cursor ?? merged.leafId, merged.leafId, {
-                hasMore: cur.hasMore,
-                oldestId: cur.oldestId,
+            let page = await deps.fetchAfter(cursorNow);
+            let pagesFetched = 1;
+            // 合并页落地（既有首页合并代码：mergeIncrementalPage，取数前快照作
+            // before——修复页是落地时新取的快照，回滚不到 SSE 活增量；翻页锚沿用槽内值）
+            const landIncr = (pg: MessagesPage) => {
+              const curNow = get().bySession[sessionId];
+              if (!curNow) return false;
+              const merged = mergeIncrementalPage(curNow, pg, before);
+              get().setEntries(sessionId, merged.entries, pg.cursor ?? merged.leafId, merged.leafId, {
+                hasMore: curNow.hasMore,
+                oldestId: curNow.oldestId,
               });
               diag.info("messages", "graph-repair", {
                 sessionId: sessionId.slice(0, 8),
                 mode: "incr",
-                pageEntries: page.entries.length,
+                pageEntries: pg.entries.length,
                 liveArrivals: merged.tailCount,
               });
+              return true;
+            };
+            // 增量补页必须追到文件尾才能落地：并集合并的「数组序 = 文件序」只在页
+            // 覆盖到文件端点时成立——本地槽里悬空条目之后的 SSE 活尾排在位置上更晚，
+            // 页间互不重叠的续页若逐页并集，会被位置判据排到活尾之后（验伪探针 A）。
+            // 故累积页序条目（id 去重），不在父出现时提前停，也不逐页落地；页非空
+            // 且游标推进才继续，至多 CATCH_UP_MAX_PAGES 页——补缺有界不整份。
+            const accIds = new Set<string>();
+            const acc: WireEntry[] = [];
+            let last = page; // 最后一个非空页（合并页 cursor/叶取其值）
+            const pushPage = (pg: MessagesPage) => {
+              for (const e of pg.entries) {
+                const id = typeof e.id === "string" && e.id !== "" ? e.id : null;
+                if (id !== null) {
+                  if (accIds.has(id)) continue;
+                  accIds.add(id);
+                }
+                acc.push(e);
+              }
+              if (pg.entries.length > 0) last = pg;
+            };
+            pushPage(page);
+            while (
+              page.entries.length > 0 &&
+              typeof page.cursor === "string" &&
+              page.cursor !== "" &&
+              page.cursor !== cursorNow &&
+              pagesFetched < CATCH_UP_MAX_PAGES
+            ) {
+              cursorNow = page.cursor as string;
+              page = await deps.fetchAfter(cursorNow);
+              pagesFetched++;
+              if (!get().bySession[sessionId]) return null; // 途中槽被拆：放弃不复活
+              pushPage(page);
+              if (page.entries.length > 0) {
+                diag.info("messages", "window", {
+                  sessionId: sessionId.slice(0, 8),
+                  kind: "cursor",
+                  entries: page.entries.length,
+                  hasMore: page.hasMore ?? false,
+                });
+              }
+            }
+            // 封顶仍在窗外（末页非空且游标推进 = 文件尾未到达）：什么都不落地，
+            // 交找父/最近一段兑底（验伪探针 A 的教训：半窗落地会破文件序）
+            if (
+              pagesFetched >= CATCH_UP_MAX_PAGES &&
+              page.entries.length > 0 &&
+              typeof page.cursor === "string" &&
+              page.cursor !== "" &&
+              page.cursor !== cursorNow
+            ) {
+              diag.warn("messages", "graph-repair-capped", {
+                sessionId: sessionId.slice(0, 8),
+                pages: pagesFetched,
+              });
+              return "capped";
+            }
+            // 追到文件尾：合并页（页序拼接，cursor/叶取最后非空页值）一次落地
+            const combined: MessagesPage = { ...last, entries: acc };
+            const cured =
+              deps.missingParentId === undefined ||
+              acc.some((e) => typeof e.id === "string" && e.id === deps.missingParentId);
+            if (cured) {
+              landIncr(combined);
               return "incr";
             }
+            // 父不在增量窗内：转入向更早找父
           } catch (err) {
-            // 增量取数失败（典型 409 cursor_invalid：压缩改写了文件）静默退回全量
+            // 增量取数失败（典型 409 cursor_invalid：压缩改写了文件）转入找父
             diag.debug("messages", "graph-repair-incr-failed", {
               sessionId: sessionId.slice(0, 8),
               err: err instanceof Error ? err.message : String(err),
             });
           }
         }
-        if (!deps.fetchFull) return null;
-        let page: MessagesPage;
-        try {
-          page = await deps.fetchFull();
-        } catch (err) {
-          // 取数失败静默（同 refetchSession 兜底哲学）：下次悬空增量 / 全量重取再收敛
-          diag.warn("messages", "graph-repair-failed", {
-            sessionId,
-            err: err instanceof Error ? err.message : String(err),
+        // 向更早找父（有界回溯，loadAncestorsUntil 前插落地）：增量补不到才走，永不整份
+        if (deps.fetchWindow && deps.missingParentId !== undefined) {
+          const r = await get().loadAncestorsUntil(sessionId, deps.missingParentId, {
+            fetchWindow: deps.fetchWindow,
           });
-          return null;
+          if (r.found) return "backfilled";
+          diag.warn("messages", "graph-repair-unresolved", {
+            sessionId: sessionId.slice(0, 8),
+            windows: r.windows,
+          });
+          return "unresolved";
         }
-        const cur = get().bySession[sessionId];
-        if (!cur) return null; // 中途拆会话（clearSession）：槽已拆即放弃，不复活槽
-        const pageIds = new Set(
-          page.entries
-            .filter((e) => typeof e.id === "string" && e.id !== "")
-            .map((e) => e.id as string),
-        );
-        let entries = page.entries;
-        let leafId = page.leafId;
-        for (const arrival of cur.entries) {
-          if (typeof arrival.id !== "string" || arrival.id === "" || pageIds.has(arrival.id)) continue;
-          const merged = appendEntryWithLeaf({ ...cur, entries, leafId }, arrival, entries);
-          entries = merged.entries;
-          leafId = merged.leafId;
-        }
-        get().setEntries(sessionId, entries, page.cursor, leafId, {
-          hasMore: page.hasMore ?? false,
-          oldestId: page.oldestId ?? null,
-        });
-        diag.info("messages", "graph-repair", {
-          sessionId: sessionId.slice(0, 8),
-          mode: "full",
-          pageEntries: page.entries.length,
-          liveArrivals: entries.length - page.entries.length,
-        });
-        return "full";
+        return null;
       } finally {
         graphRepairInFlight.delete(sessionId);
       }
