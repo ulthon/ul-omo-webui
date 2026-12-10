@@ -788,7 +788,19 @@ export const api = {
     if (opts?.cursor) q.set("cursor", opts.cursor);
     if (opts?.before) q.set("before", opts.before);
     const qs = q.toString();
-    return request(`/api/sessions/${encodeURIComponent(sessionId)}/messages${qs ? `?${qs}` : ""}`);
+    const page = await request<MessagesPage>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/messages${qs ? `?${qs}` : ""}`,
+    );
+    // 历史读取诊断（计划 webui-no-full-fetch todo 8）：唯一打点收口在取数入口——首载、
+    // 翻页、修复等每次成功读取都留痕，配合服务端 [messages] full 留痕构成"零整份"验收
+    // 依据；store 层不再重复打点。失败请求走异常不打点。
+    diag.info("messages", "window", {
+      sessionId: sessionId.slice(0, 8),
+      kind: opts?.cursor ? "cursor" : opts?.before ? "before" : "tail",
+      entries: page.entries.length,
+      hasMore: page.hasMore ?? false,
+    });
+    return page;
   },
   /** 会话树导航（session-branching todo 3 端点）：叶切换编排（stores/messages
    *  switchLeaf）经此消费；409 already_processing / stale_leaf 由编排按拒绝路径处理。 */

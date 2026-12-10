@@ -52,7 +52,7 @@ beforeEach(() => {
 });
 
 describe("replaceWithRecentWindow", () => {
-  test("尾窗整替：写入 entries/cursor/leafId/hasMore/oldestId，诊断 kind=tail", async () => {
+  test("尾窗整替：写入 entries/cursor/leafId/hasMore/oldestId（诊断已收口到 api 入口，store 零打点）", async () => {
     seed();
     const fetchWindow = vi.fn(async () => page([msg("n1", null)], "n1", { hasMore: true, oldestId: "n1" }));
     const info = vi.spyOn(diag, "info");
@@ -68,11 +68,10 @@ describe("replaceWithRecentWindow", () => {
     expect(st.hasMore).toBe(true);
     expect(st.oldestId).toBe("n1");
     expect(st.loaded).toBe(true);
-    expect(info).toHaveBeenCalledWith(
-      "messages",
-      "window",
-      expect.objectContaining({ sessionId: "s1", kind: "tail", entries: 1, hasMore: true }),
-    );
+    // 计划 webui-no-full-fetch todo 8：window 打点收口到 api.listMessages，
+    // store 用假 fetchWindow 时入口不在路径上，这里必须零 window 打点
+    const windowLogs = info.mock.calls.filter((c) => c[0] === "messages" && c[1] === "window");
+    expect(windowLogs).toHaveLength(0);
   });
 
   test("before=叶 整替：uptoLeafId 解析为真实 id，fetchWindow 带 {before}", async () => {

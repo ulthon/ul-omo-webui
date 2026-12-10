@@ -84,7 +84,8 @@ export interface SessionMessages {
   loaded: boolean;
   /** 任务 16：文件头方向是否还有更早条目（尾窗首载/向上翻页后由服务端 hasMore 同步） */
   hasMore: boolean;
-  /** 任务 16：当前已加载窗口最旧条目 id（向上翻页 ?before= 游标；窗内无更早条目时为 null） */
+  /** 任务 16：当前已加载窗口最旧条目 id（向上翻页 ?before= 游标；仅空窗时为 null，
+   *  hasMore=false 时仍停在窗内最老条目） */
   oldestId: string | null;
   /** 整替换代序号（重取风暴任务 3）：setEntries 全量整替落在既有可见窗口（prev 有条目）
    *  上时自增，首载水合不计数。视图层换代检测的 store 级信号，优先于 items 长度差
@@ -102,11 +103,11 @@ export interface SessionMessages {
   compacting: boolean;
   /** 会话级事件行（r10 todo 7）：排队交接/压缩完成/模型切换回执三类 wire 事件的流内
    *  回看行，event-dispatch 转译追加；独立于 entries（服务端真相不可写，引擎 JSONL 无
-   *  客户端写入口），全量重取 setEntries 不冲掉——切页回来可见，非 toast 瞬态 UI。
+   *  客户端写入口），最近一段整替的 setEntries 不冲掉——切页回来可见，非 toast 瞬态 UI。
    *  应用生命周期内存态：刷新后历史事件行随引擎既有条目面（model_change 条目/压缩
    *  摘要块）口径回看，事件行本身不跨刷新。 */
   sessionEvents: SessionEventLine[];
-  /** 流内错误卡（发送失败常驻卡，对齐 CLI 信息流行为）：独立于 entries，全量重取
+  /** 流内错误卡（发送失败常驻卡，对齐 CLI 信息流行为）：独立于 entries，整替换代
    *  不冲掉，带关闭钮手动消除；应用生命周期内存态。 */
   errors: StreamErrorItem[];
   /** 消息级模型归因表（2026-11-01 消息级模型归因补全批）：
@@ -255,7 +256,7 @@ interface MessagesState {
   clearSession(sessionId: string): void;
   /** 发送成功后的本地乐观用户条目（缺陷修复：新会话首条用户消息的服务端事件以路由
    *  句柄寻址、handle→durable 映射回填前不入列）——先本地占位，后续 setEntries 全量
-   *  重取以服务端真值整替；服务端 user 事件到达时按等价吸收（防双列）。
+   *  重取以服务端真值整替（最近一段）；服务端 user 事件到达时按等价吸收（防双列）。
    *  docs08-r7 任务 15：排队发送不再走本函数（消息流零占位，排队条单显示源；排队
    *  投递的 user 帧按载荷身份收敛守卫直接入列），只服务直发路径。 */
   appendLocalUserEntry(
@@ -1154,14 +1155,8 @@ export const useMessagesStore = create<MessagesState>()((set, get) => {
         hasMore: page.hasMore ?? false,
         oldestId: page.oldestId ?? null,
       });
-      // 历史读取诊断（计划 webui-no-full-fetch）：历史读取留痕类型与条数，
-      // 配合服务端 [messages] full 留痕构成"零整份"验收依据
-      diag.info("messages", "window", {
-        sessionId: sessionId.slice(0, 8),
-        kind: upto ? "before" : "tail",
-        entries: page.entries.length,
-        hasMore: page.hasMore ?? false,
-      });
+      // 历史读取诊断已收口到取数入口 api.listMessages（计划 webui-no-full-fetch
+      // todo 8）：这里不再重复打点，同一次读取只留一条入口日志
       return { ok: true, page };
     },
 
@@ -1950,14 +1945,6 @@ export const useMessagesStore = create<MessagesState>()((set, get) => {
               pagesFetched++;
               if (!get().bySession[sessionId]) return null; // 途中槽被拆：放弃不复活
               pushPage(page);
-              if (page.entries.length > 0) {
-                diag.info("messages", "window", {
-                  sessionId: sessionId.slice(0, 8),
-                  kind: "cursor",
-                  entries: page.entries.length,
-                  hasMore: page.hasMore ?? false,
-                });
-              }
             }
             // 封顶仍在窗外（末页非空且游标推进 = 文件尾未到达）：什么都不落地，
             // 交找父/最近一段兑底（验伪探针 A 的教训：半窗落地会破文件序）

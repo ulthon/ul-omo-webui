@@ -202,12 +202,10 @@ describe("repairEntriesGraph 增量优先", () => {
     expect(st.cursor).toBe("a4");
     expect(st.hasMore).toBe(true); // 翻页锚不受增量页影响
     expect(st.oldestId).toBe("t1");
-    // 每个非空续页记 window kind=cursor 诊断
+    // 计划 webui-no-full-fetch todo 8：window 打点收口到 api.listMessages，
+    // store 用假 fetchAfter 时入口不在路径上，修复管线自身零 window 打点
     const windowLogs = info.mock.calls.filter((c) => c[0] === "messages" && c[1] === "window");
-    expect(windowLogs.map((c) => c[2])).toEqual([
-      { sessionId: "s1", kind: "cursor", entries: 2, hasMore: false },
-      { sessionId: "s1", kind: "cursor", entries: 3, hasMore: false },
-    ]);
+    expect(windowLogs).toHaveLength(0);
   });
 
   test("连续 5 页仍不到文件尾（末页非空且游标推进）→ 什么都不落地返回 capped（恰 5 次 fetchAfter，零 fetchWindow）", async () => {

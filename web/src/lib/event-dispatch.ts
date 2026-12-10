@@ -1221,8 +1221,8 @@ export function dispatchSseEvent(eventType: string, data: string, cursor: number
       if (danglingRepairGateOf(sessionId, appended.parentId)) {
         triggerDanglingRepair(sessionId, appended.parentId, leafBeforeAppend);
       } else {
-        // 首载门复检布防（计划 webui-no-full-fetch todo 3）：门只因槽未 loaded 被拦
-        //（父不在本地、槽在、未 loaded）时订阅 store，loaded 落地后复检同一判据
+        // 首载门复检布防（计划 webui-no-full-fetch todo 3）：门被拦且槽在、
+        // 未 loaded、父不在本地时订阅 store，loaded 落地后复检同一判据
         const slot = useMessagesStore.getState().bySession[sessionId];
         if (
           slot !== undefined &&
