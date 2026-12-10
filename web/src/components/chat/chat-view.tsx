@@ -15,6 +15,7 @@ import { diag } from "@/lib/diag";
 import { useIsMobile } from "@/lib/use-is-mobile";
 import { useMessagesStore } from "@/stores/messages";
 import { runReachTopSync } from "./reach-top-sync";
+import { judgeInitialLoad } from "./chat-load-policy";
 import { usePermissionsStore } from "@/stores/permissions";
 import { useSessionsStore } from "@/stores/sessions";
 import { useUiStore } from "@/stores/ui";
@@ -188,7 +189,7 @@ function ChatSession({ sessionId }: { sessionId: string }) {
     void api.markRead(sessionId).catch(() => {});
   }, [runState, sessionId]);
 
-  // 打开会话：全量加载；已加载过（本页会话切换回来）则按游标增量校准。
+  // 打开会话：首载尾窗直读；已加载过（本页会话切换回来）则按游标增量校准。
   // loading 初值即 "loading"（会话切换经 key 重挂载），重试按钮在事件里显式置 loading。
   useEffect(() => {
     let cancelled = false;
@@ -205,62 +206,56 @@ function ChatSession({ sessionId }: { sessionId: string }) {
       .then(async (page) => {
         if (cancelled) return;
         const store = useMessagesStore.getState();
-        if (cursor) {
-          // 增量对账守卫（2026-11-11 立，2026-11-25 收窄）：?cursor= 只回游标之后的增量
-          // 且不带 hasMore，增量条数与槽内既有总数本就无关。原「增量条数少于槽内既有」
-          // 判定把每次带新消息的切回都判成异常升级 full=1（11-24 实测 85 次整份重拉、
-          // 单次 8.7/15.8MB）。切回增量按 id 合并只增不减，冲不掉既有条目；只保留
-          // 「带回条目但游标未推进」（服务端语义自相矛盾）一种真异常升级全量整替。
-          const notAdvanced = page.entries.length > 0 && page.cursor === cursor;
-          if (notAdvanced) {
-            diag.info("messages", "refetch-full", {
-              sessionId,
-              reason: "leaf-not-advanced",
-              incremental: page.entries.length,
+        // 加载异常判定收敛为纯函数 judgeInitialLoad（webui-no-full-fetch todo 6）：
+        // ?cursor= 只回游标之后的增量且不带 hasMore，增量条数与槽内既有总数本就无关；
+        // 只保留「带回条目但游标未推进」与「尾窗比槽内既有还少且无 hasMore 佐证」两种
+        // 真异常，退路均为最近一段整替（replaceWithRecentWindow），永不整份拉取。
+        const verdict = judgeInitialLoad({
+          page,
+          cursor,
+          existingLoaded: existing?.loaded === true,
+          existingCount: existing?.entries.length ?? 0,
+        });
+        if (verdict === "leaf-not-advanced") {
+          diag.info("messages", "refetch-window", {
+            sessionId,
+            reason: "leaf-not-advanced",
+            incremental: page.entries.length,
+            existing: existing?.entries.length ?? 0,
+          });
+          const r = await useMessagesStore
+            .getState()
+            .replaceWithRecentWindow(sessionId, { fetchWindow: (o) => api.listMessages(sessionId, o) });
+          if (cancelled) return;
+          if (!r.ok) {
+            setLoadState("error");
+            return;
+          }
+        } else {
+          if (verdict === "tail-shrink") {
+            // 尾窗比槽内既有还少且无 hasMore 佐证（引擎回退路径可能只回重放窗）：
+            // 不再整份升级，按正常路径应用刚取到的窗，只留诊断
+            diag.warn("messages", "tail-shrink", {
+              sessionId: sessionId.slice(0, 8),
+              page: page.entries.length,
               existing: existing?.entries.length ?? 0,
             });
-            const fullPage = await api.listMessages(sessionId, { full: true });
-            if (cancelled) return;
-            useMessagesStore.getState().setEntries(sessionId, fullPage.entries, fullPage.cursor, fullPage.leafId, {
-              hasMore: fullPage.hasMore ?? false,
-              oldestId: fullPage.oldestId ?? null,
-            });
-          } else {
+          }
+          if (cursor) {
             store.appendEntries(sessionId, page.entries);
             store.setCursor(sessionId, page.cursor);
+          } else {
+            // 任务 16：首载尾窗直读——携带 hasMore/oldestId 供触顶向上翻页；
+            // cursor 仍为文件 leafId（切回会话的前向增量校准不变）
+            store.setEntries(sessionId, page.entries, page.cursor, page.leafId, {
+              hasMore: page.hasMore ?? false,
+              oldestId: page.oldestId ?? null,
+            });
+            // 模型归因回读（2026-11-01 消息级模型归因补全；首屏流量直做批改轻量端点）：
+            // 首载尾窗缺 model_change 时轻量回读窗口外变更点（只取 model_change 不参与
+            // 渲染，长会话单开 95% 流量曾来自整份拉取彼处）
+            void store.backfillModelTimeline(sessionId, () => api.listModelChanges(sessionId));
           }
-        } else if (
-          // 同型守卫的无游标分支：已加载过的槽（cursor=null「已最新」语义）走尾窗直读
-          // 时，若返回窗比槽内既有还少且无 hasMore 佐证，说明拿到的不是可信尾窗
-          // （引擎回退路径可能只回重放窗），同样升级全量整替
-          existing?.loaded === true &&
-          page.entries.length > 0 &&
-          !(page.hasMore ?? false) &&
-          page.entries.length < existing.entries.length
-        ) {
-          diag.info("messages", "refetch-full", {
-            sessionId,
-            reason: "tail-shrink",
-            page: page.entries.length,
-            existing: existing.entries.length,
-          });
-          const fullPage = await api.listMessages(sessionId, { full: true });
-          if (cancelled) return;
-          useMessagesStore.getState().setEntries(sessionId, fullPage.entries, fullPage.cursor, fullPage.leafId, {
-            hasMore: fullPage.hasMore ?? false,
-            oldestId: fullPage.oldestId ?? null,
-          });
-        } else {
-          // 任务 16：首载尾窗直读——携带 hasMore/oldestId 供触顶向上翻页；
-          // cursor 仍为文件 leafId（切回会话的前向增量校准不变）
-          store.setEntries(sessionId, page.entries, page.cursor, page.leafId, {
-            hasMore: page.hasMore ?? false,
-            oldestId: page.oldestId ?? null,
-          });
-          // 模型归因回读（2026-11-01 消息级模型归因补全；首屏流量直做批改轻量端点）：
-          // 首载尾窗缺 model_change 时轻量回读窗口外变更点（只取 model_change 不参与
-          // 渲染，不再 full=1 全量拉会话——长会话单开 95% 流量曾来自彼处）
-          void store.backfillModelTimeline(sessionId, () => api.listModelChanges(sessionId));
         }
         setLoadState("done");
         diag.info("perf", "messages", {
@@ -288,20 +283,17 @@ function ChatSession({ sessionId }: { sessionId: string }) {
       .catch((err) => {
         if (cancelled) return;
         // 增量校准撞 cursor_invalid（compact-run 静默留旧游标 → 切回会话带旧游标被服务端
-        // 409 拒绝，engine-open-read-batch t12）：升级全量重取（full=1 整替，对齐
-        // event-dispatch reconcileSessionIncremental→refetchSession 既有分层），消除
-        // 错误屏死胡同（此前只能 F5）。全量响应 setEntries 重写 cursor，二次校准不再 409。
-        // 非 cursor_invalid（网络瞬断/500 等）保持原错误态。
+        // 409 拒绝，engine-open-read-batch t12）：最近一段整替（replaceWithRecentWindow，
+        // 对齐 event-dispatch reconcileSessionIncremental→refetchSession 既有分层），
+        // 消除错误屏死胡同（此前只能 F5）。尾窗整替 setEntries 重写 cursor，二次校准
+        // 不再 409。非 cursor_invalid（网络瞬断/500 等）保持原错误态。
         if (err instanceof ApiError && err.code === "cursor_invalid") {
-          api
-            .listMessages(sessionId, { full: true })
-            .then((page) => {
+          useMessagesStore
+            .getState()
+            .replaceWithRecentWindow(sessionId, { fetchWindow: (o) => api.listMessages(sessionId, o) })
+            .then((r) => {
               if (cancelled) return;
-              useMessagesStore.getState().setEntries(sessionId, page.entries, page.cursor, page.leafId, {
-                hasMore: page.hasMore ?? false,
-                oldestId: page.oldestId ?? null,
-              });
-              setLoadState("done");
+              setLoadState(r.ok ? "done" : "error");
             })
             .catch(() => {
               if (!cancelled) setLoadState("error");
@@ -330,7 +322,7 @@ function ChatSession({ sessionId }: { sessionId: string }) {
   // 顶部触顶：任务 16——hasMore 时向上翻页（?before= 后向拉更早窗，id 去重头插，
   // 拼缝零重复零丢失）；否则原游标增量同步（引擎 getEntries since 语义兜底补漏；
   // 10s 冷却只门 cursor 增量分支防贴顶滚动反复请求，不门 before 翻页——#27a R1）。
-  // 行为主体在 reach-top-sync（可测）：含 409 cursor_invalid 升级 full=1 全量整替（R2）
+  // 行为主体在 reach-top-sync（可测）：含 409 cursor_invalid 升级最近一段整替（R2）
   const onReachTop = useCallback(() => {
     if (syncInFlightRef.current) return;
     void runReachTopSync(sessionId, {

@@ -1,6 +1,6 @@
 // @ts-nocheck（同既有挂载型测试约定：动态 import + happy-dom 环境）
 // engine-open-read-batch t12 回归：打开会话的游标增量校准撞 409 cursor_invalid
-// （compact 静默留旧游标 → 切回会话带旧游标被服务端拒绝）自动升级 full=1 全量重取，
+// （compact 静默留旧游标 → 切回会话带旧游标被服务端拒绝）自动最近一段尾窗整替，
 // 不再落错误屏死胡同；非 cursor_invalid（500 等）保持原错误态。
 // 真实表面挂载 ChatView（api 层 vi.spyOn 注入），store 断言升级重取后 cursor 已刷新
 //（二次校准不再 409，stale_state 探针；错误屏文案走 zh-CN i18n 真值）。
@@ -79,17 +79,17 @@ afterEach(() => {
 });
 
 describe("增量校准撞 cursor_invalid 自动升级全量重取（t12）", () => {
-  test("409 cursor_invalid → full=1 重取成功：无错误屏，store cursor 刷新（二次校准不再 409）", async () => {
+  test("409 cursor_invalid → 最近一段尾窗整替成功：无错误屏，store cursor 刷新（二次校准不再 409）", async () => {
     seedStaleSession();
     listMessages
       .mockRejectedValueOnce(new ApiError(409, "cursor_invalid", "游标失效"))
       .mockResolvedValueOnce(page([userEntry("e1"), userEntry("e2")], "fresh-cursor") as never);
 
     await mount();
-    // 升级链：先带旧游标校准 → 409 → full=1 重取
+    // 升级链：先带旧游标校准 → 409 → 最近一段尾窗整替（无参取窗）
     await vi.waitFor(() => expect(listMessages).toHaveBeenCalledTimes(2));
     expect(listMessages.mock.calls[0][1]).toEqual({ cursor: "stale-cursor" });
-    expect(listMessages.mock.calls[1][1]).toEqual({ full: true });
+    expect(listMessages.mock.calls[1][1]).toEqual({});
     await vi.waitFor(() => {
       const st = useMessagesStore.getState().bySession[SID];
       // stale_state 探针：setEntries 整替写入新 cursor，二次校准不会再用旧游标 409
@@ -142,7 +142,7 @@ describe("增量对账守卫（2026-11-11 立，2026-11-25 收窄为仅游标未
     expect(st.entries[0].id).toBe("e0");
   });
 
-  test("增量带回条目但 cursor 未推进（leafId 不连续）→ 强制 full=1 全量整替", async () => {
+  test("增量带回条目但 cursor 未推进（leafId 不连续）→ 最近一段尾窗整替", async () => {
     const seeded = Array.from({ length: 50 }, (_, i) => userEntry(`e${i}`));
     useMessagesStore.getState().setEntries(SID, seeded as never, "old-cursor", "e49", {
       hasMore: false,
@@ -155,7 +155,7 @@ describe("增量对账守卫（2026-11-11 立，2026-11-25 收窄为仅游标未
 
     await mount();
     await vi.waitFor(() => expect(listMessages).toHaveBeenCalledTimes(2));
-    expect(listMessages.mock.calls[1][1]).toEqual({ full: true });
+    expect(listMessages.mock.calls[1][1]).toEqual({});
     await vi.waitFor(() => {
       const st = useMessagesStore.getState().bySession[SID];
       expect(st.entries).toHaveLength(60);
