@@ -65,7 +65,7 @@ export function NavRail({
   /** 跳转前回调：MessageList 传入解除跟随（用户发起的导航） */
   onJumpStart?: () => void;
   /** 翻页注入面（backfillModelTimeline 同款）：面板内分页共用，测试传桩免 mock api 模块 */
-  fetchPage: (opts: { before?: string; full?: boolean }) => Promise<MessagesPage>;
+  fetchPage: (opts: { before?: string }) => Promise<MessagesPage>;
 }) {
   // 活动位置：scroll 判定值（activeIdx）+ 点击 pin（pinIdx，2500ms 内覆盖判定值）
   const [activeIdx, setActiveIdx] = useState(0);

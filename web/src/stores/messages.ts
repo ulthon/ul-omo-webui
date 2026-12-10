@@ -306,7 +306,7 @@ interface MessagesState {
   fetchEarlierPage(
     sessionId: string,
     before: string,
-    fetchPage: (opts: { before?: string; full?: boolean }) => Promise<MessagesPage>,
+    fetchPage: (opts: { before?: string }) => Promise<MessagesPage>,
   ): Promise<void>;
   /** 最近一段并集落地（计划 webui-no-full-fetch todo 1）：槽在才落地，按
    *  mergeIncrementalPage 并集合并（取数前快照作 before，取数期间新到条目不丢），

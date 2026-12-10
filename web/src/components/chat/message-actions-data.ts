@@ -285,10 +285,10 @@ export async function runRetry(
  * editAssistantMessage（改写副本成新叶，expectedLeafId=本地叶指针 CAS 透传）→
  * continueFromLeaf（编辑回传叶再作 CAS 透传，从副本无新 prompt 触发真实回合，
  * 引擎自带 continue-from-leaf system-notice）→ refreshAfterContinue（todo 6 链刷新：
- * full 整替+回跟活叶+usage 沿）。编辑成功后链路不可回滚（引擎无逆操作）：continue
+ * 最近一段窗口落地+回跟活叶+usage 沿）。编辑成功后链路不可回滚（引擎无逆操作）：continue
  * 失败仍刷新视图让副本可见（用户可稍后重发消息续跑），错误卡明示续跑未启动。
  * task-10 缺陷 C：edit 的 CAS 跳同受冷引擎挂接簿记漂移波及——首拒 409 stale_leaf
- * 时全量整替校准（recalibrateAfterStale）后带新叶自动重试恰一次（F19 同款，
+ * 时取最近一段窗口校准（recalibrateAfterStale）后带新叶自动重试恰一次（F19 同款，
  * switchLeaf stale 重试镜像）；二次失败交既有错误卡路径。
  */
 export async function runEditReply(

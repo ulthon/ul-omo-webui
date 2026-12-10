@@ -778,14 +778,15 @@ export const api = {
     if (params.tags) for (const t of params.tags) q.append("tag", t);
     return request(`/api/sessions?${q.toString()}`);
   },
+  /** 会话取数（计划 webui-no-full-fetch todo 7）：只拉最近一段增量窗，cursor/before
+   *  游标翻更早页；不支持整份拉取，回放/翻页均走增量窗口合并。 */
   async listMessages(
     sessionId: string,
-    opts?: { cursor?: string; before?: string; full?: boolean },
+    opts?: { cursor?: string; before?: string },
   ): Promise<MessagesPage> {
     const q = new URLSearchParams();
     if (opts?.cursor) q.set("cursor", opts.cursor);
     if (opts?.before) q.set("before", opts.before);
-    if (opts?.full) q.set("full", "1");
     const qs = q.toString();
     return request(`/api/sessions/${encodeURIComponent(sessionId)}/messages${qs ? `?${qs}` : ""}`);
   },
