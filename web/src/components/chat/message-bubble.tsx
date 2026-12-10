@@ -227,7 +227,7 @@ export const EntryBubble = memo(function EntryBubble({
   entryId,
   interrupted,
   model,
-  /** 兄弟序位（todo 5）：chat-view 全量派生后下传，单兄弟/缺席不渲染切换器 */
+  /** 兄弟序位（todo 5）：chat-view 在已加载窗口内派生后下传，单兄弟/缺席不渲染切换器 */
   sibling,
   /** 叶切换回调（todo 6 接线位）：本层透传给 BranchPager，不自行编排 */
   onSwitchSibling,

@@ -80,11 +80,11 @@ export interface SessionMessages {
   /** 叶导航落定序号（todo 6 ⑥ usage 触发点）：switchLeaf 整替落定沿自增；
    *  use-context-usage 边沿订阅触发 getUsage 重拉（F21：contextUsage 基于当前叶必变） */
   leafNavSeq: number;
-  /** 是否做过全量加载（gap 全量重取的判据） */
+  /** 是否做过首载落地（gap 重拉的门判据） */
   loaded: boolean;
   /** 任务 16：文件头方向是否还有更早条目（尾窗首载/向上翻页后由服务端 hasMore 同步） */
   hasMore: boolean;
-  /** 任务 16：当前已加载窗口最旧条目 id（向上翻页 ?before= 游标；全量加载为 null） */
+  /** 任务 16：当前已加载窗口最旧条目 id（向上翻页 ?before= 游标；窗内无更早条目时为 null） */
   oldestId: string | null;
   /** 整替换代序号（重取风暴任务 3）：setEntries 全量整替落在既有可见窗口（prev 有条目）
    *  上时自增，首载水合不计数。视图层换代检测的 store 级信号，优先于 items 长度差
@@ -226,7 +226,7 @@ interface MessagesState {
    * 连接路径队列顺序保证：begin/done 只包夹实际重放的帧，订阅后发布的实时帧在 done 后）。 */
   replayRecovering: boolean;
 
-  /** 全量加载 / gap 全量重取 */
+  /** 首载 / gap 重拉的整替 */
   setEntries(
     sessionId: string,
     entries: WireEntry[],
@@ -342,7 +342,7 @@ interface MessagesState {
   /** 叶切换编排（session-branching todo 6，F19 顺序契约定死）：①前置门（真忙碌
    * 并集禁入口：streaming + 回合在途 turnInFlightOf——task-10 缺陷 D 收窄，waiting
    * 不再入锁；拒绝出轻提示 toast 不再静默）→ ②POST navigate（expectedLeafId 透传；
-   * 409 stale_leaf 先全量整替校准再带新叶自动重试恰一次——task-10 缺陷 C，二次
+   * 409 stale_leaf 先无参尾窗整替校准再带新叶自动重试恰一次——task-10 缺陷 C，二次
    * stale 交常驻错误卡；校准+重试链有界兜底 STALE_RETRY_FLOOR_MS，悬挂超时同
    * errors.staleLeaf 卡收口——task-10 缺陷 F）→ ③清流式态 → ④最近一段整替
    * （到目标叶为止的 ?before= 窗口，replay 窗口内推迟到窗口关闭后落地，推迟上限
@@ -611,7 +611,7 @@ function firstTextOf(msg: WireMessage): string | null {
 }
 
 /** 服务端 user 消息事件到达时吸收等价本地乐观占位（同首文本），防双列；
- * 纯图消息（无文本锚点）不吸收，由全量重取收敛。
+ * 纯图消息（无文本锚点）不吸收，由最近一段整替收敛。
  * 去重键加固（docs08-r4 任务 11，spike (b)-7：引擎对同文本双条排队不去重）——
  * 每个服务端 user 事件只吸收一条匹配占位（按排队序先进的先收），绝不一次吞掉全部
  * 同文本占位，两条独立排队项各自等价吸收、互不坍缩。 */
@@ -1132,7 +1132,8 @@ export const useMessagesStore = create<MessagesState>()((set, get) => {
     replaceWithRecentWindow: async (sessionId, deps, opts) => {
       const slot = get().bySession[sessionId];
       if (!slot) return { ok: false };
-      // 锚解析：合成/未知 id 视为无——拿合成 id 当 ?before= 会被服务端 409
+      // 锚解析：合成 id 视为无（不作为 ?before= 发出）；真格式但不在会话文件中的
+      // id 照发 ?before=，服务端 409（before 游标在会话文件中不存在）由下方无参回退兜底
       const upto = resolveRealEntryId(slot.entries, opts?.uptoLeafId ?? null);
       let page: MessagesPage;
       try {
@@ -1304,7 +1305,7 @@ export const useMessagesStore = create<MessagesState>()((set, get) => {
               // docs08-r5 任务 4：无 id 帧落合成 id 前，先按载荷身份与槽内 REST 真实 id
               // 真相收敛（双列根因修复，见 hasSamePayloadUserEntry）；守卫仅在身份信号
               // （timestamp）完整时启用，缺失不冒进去重、保持既有入列路径由 setEntries
-              // 全量重取兜底。携真 id 帧无需守卫（upsertEntry 按 id 收敛）。占位吸收
+              // 最近一段整替兜底。携真 id 帧无需守卫（upsertEntry 按 id 收敛）。占位吸收
               // 照常生效：守卫跳过入列时净效果 = 槽内真相条目保持唯一。
               if (id === sid && typeof msg.timestamp === "number" && hasSamePayloadUserEntry(list, msg)) {
                 return { bySession: { ...s.bySession, [sessionId]: { ...cur, entries: list } } };
@@ -1346,7 +1347,7 @@ export const useMessagesStore = create<MessagesState>()((set, get) => {
         case "turn_end": {
           const msg = event.message as WireMessage | undefined;
           if (!msg || typeof msg.role !== "string") break;
-          // 全量定格；无在途流式消息时忽略（消息由 message_start/end 或全量重取覆盖，防重复入列）
+          // 全量定格；无在途流式消息时忽略（消息由 message_start/end 或重拉覆盖，防重复入列）
           const cur = get().bySession[sessionId];
           if (cur?.streamingMessage || cur?.streamingEntryId) settle(sessionId, msg);
           break;
@@ -1549,7 +1550,7 @@ export const useMessagesStore = create<MessagesState>()((set, get) => {
           // 条目（custom/custom_message/其他顶层类型，含上方改道的非 user/assistant
           // message 内层）携有效字符串 id 一律入列为不可见图节点——引擎在嫁接位/多腿
           // 回合插入的簿记链（graft/turn-context/oauth 等）此前被丢弃，后续消息
-          // parentId 悬空：advanceLeaf「延伸当前路径」永不命中 + 修复全量重取风暴。
+          // parentId 悬空：advanceLeaf「延伸当前路径」永不命中 + 修复重拉风暴。
           // 可见性口径（决策 D7）不变：渲染分类门在 message-items 收紧（未知 custom、
           // display!=true 的 custom_message、toolResult 内层一律零渲染行），REST 全量
           // 态本就不筛 store 入列，窗口态与全量态可见集不发散。只动图节点与叶推进，
@@ -1678,7 +1679,7 @@ export const useMessagesStore = create<MessagesState>()((set, get) => {
         // ② POST navigate（意图由调用方分流，task-10 缺陷 E-1：select=编辑位链（缺省）、
         // resume=切视图（叶=目标本身）；F13：本地叶指针透传为 expectedLeafId 乐观锁，引擎拒
         // stale_leaf；task-10 缺陷 C：冷引擎挂接簿记漂移叶首切必 stale——409 时
-        // 全量整替校准后带新叶自动重试恰一次，二次 stale 交常驻错误卡收口）
+        // 无参尾窗整替校准后带新叶自动重试恰一次，二次 stale 交常驻错误卡收口）
         let receipt: LeafNavigateReceipt;
         try {
           receipt = await deps.navigate({
@@ -1749,7 +1750,7 @@ export const useMessagesStore = create<MessagesState>()((set, get) => {
           if (!st) return; // 中途清理（clearSession）：槽已拆即放弃，不复活槽（迟到页丢弃）
           // 缺陷 H 双门（task-10 attempt-7）：迟到/在途整替不得回旧叶路径。命任一门
           // 即放弃本次整替（④ 页快照已过期），仅拆防收口，视图交活回合，条目真相由
-          // 回合内 SSE 与其后全量重取收敛：
+          // 回合内 SSE 与其后重拉收敛：
           // (i) 落地时点回合在途（SSE 权威 running / 探询 active 兑底）——页快照取自回
           //     合开始前，整替会把 SSE 已入列的新分支条目整页打回旧集合并清流式（QA
           //     attempt-7 缺陷 H 的 items 4↔3 振荡写者，estep4 回合内零 REST 帧实证）；
@@ -2059,7 +2060,7 @@ export const useMessagesStore = create<MessagesState>()((set, get) => {
         entries = merged.entries;
         leafId = merged.leafId;
       }
-      // ④ 全量整替（setEntries 通道：水合/keepView 等语义与 refetchSession 同源）
+      // ④ 窗口整替（setEntries 通道：水合/keepView 等语义与 refetchRecentWindow 同源）
       get().setEntries(sessionId, entries, page.cursor, leafId, {
         hasMore: page.hasMore ?? false,
         oldestId: page.oldestId ?? null,
@@ -2163,7 +2164,7 @@ export const useMessagesStore = create<MessagesState>()((set, get) => {
           bySession[newId] = { ...oldSlot, cursor: newSlot.cursor ?? oldSlot.cursor };
         } else {
           // 竞态：换 key 前已有事件在真实 id 槽落下（事件先于回执到达）。事件真值
-          // 优先；目标槽尚无用户消息时把本地乐观条目补进头部防丢（全量重取后整替）
+          // 优先；目标槽尚无用户消息时把本地乐观条目补进头部防丢（重拉整替后并入）
           const hasUser = newSlot.entries.some(
             (e) => (e as { message?: { role?: string } }).message?.role === "user",
           );

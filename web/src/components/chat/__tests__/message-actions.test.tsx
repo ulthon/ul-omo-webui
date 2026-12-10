@@ -388,7 +388,7 @@ describe("runEditReply（assistant 编辑续跑：edit→continue→refresh 序�
     await runEditReply("s1", "a1", "文本", "leaf-cur", deps);
     expect(calls).toEqual([
       "edit:s1:a1:文本:leaf-cur", // 首发带本地叶（陈旧）→ 409 stale
-      "recal:s1", // 全量整替校准（recalibrateAfterStale）
+      "recal:s1", // 尾窗整替校准（recalibrateAfterStale）
       "edit:s1:a1:文本:fresh-9", // 重试带引擎拒答回传的新叶（优先于校准页叶）
       "continue:s1:edit-leaf-1",
       "refresh:s1",

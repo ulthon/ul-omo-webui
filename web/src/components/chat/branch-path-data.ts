@@ -16,7 +16,7 @@ export interface BranchPath {
   /** 路径条目 id 集（叶→根回溯收集，无序；消费侧按 entries 文件序过滤） */
   ids: Set<string>;
   /** 路径头落在未加载区（尾窗分页更早窗未拉/被压缩不可达）：回溯撞到不在 entries
-   *  中的 parentId。真值由触顶翻页/全量重取补齐后消除。 */
+   *  中的 parentId。真值由触顶翻页补齐后消除。 */
   hasPartialPath: boolean;
   /** 起点 leafId 是否在 entries 中命中（false=悬空叶：吸收竞态残留/契约缺席，
    *  消费侧回落全量平铺） */
@@ -46,7 +46,7 @@ export function lastEntryId(
  *  推进仅四种情形：叶为空（会话首条）；新条目 parentId 即当前叶（延伸当前路径）；
  *  当前叶引用随本次变更被移除（listAfterRemovals 为移除后的列表——乐观占位被吸收/
  *  合成孪生被真值收敛，新条目即真值继任）；新条目即当前叶（幂等）。其余不拽：
- *  离径追加（他端分支操作，视图保持当前分支，等 setEntries 全量整替对齐）、
+ *  离径追加（他端分支操作，视图保持当前分支，等 setEntries 最近一段整替对齐）、
  *  existed（新条目此前已在列——重放幂等回填）永不推进。
  *  悬空父重链（webui-refetch-storm 任务 7，F3 stage-B 实锤）：relinkDanglingParent
  *  开启时，第五种情形——新条目 parentId 为非空串且不在 listAfterRemovals 中（父节点
@@ -156,7 +156,7 @@ function effectiveParentId(entry: WireEntry, byId: Map<string, WireEntry>): stri
   return "";
 }
 
-/** 兄弟序位派生（todo 5；task-10 缺陷 B 归一）：全量 entries 一次遍历——仅气泡级
+/** 兄弟序位派生（todo 5；task-10 缺陷 B 归一）：已加载 entries 一次遍历——仅气泡级
  *  条目入组，组键为生效父（effectiveParentId 簿记压缩后的最近可渲染祖先），同组
  *  >=2 条时按 entries 文件序记每位兄弟的 index/前后 id。消费侧（chat-view）每份
  *  entries 只算一次往下传，绝不在每个气泡内重算（计划 F4 反 slop 线）。 */
@@ -262,7 +262,7 @@ export interface PathWindow {
  *  无 id 条目防御保留（挂不上树，但也不可能是兄弟分支泄漏，不因过滤丢数据）。
  *  中段缺口平铺兜底（webui-refetch-storm 任务 7，F3 同源）：hasPartialPath 时回溯
  *  在缺口处停走，缺口以上的祖先段不可判支——将文件序上首个路径条目之前的段落一并
- *  放行（typeOk 过滤不变，混显由全量对齐收敛）。边界不变量：窗口头缺口（触顶翻页
+ *  放行（typeOk 过滤不变，混显由整替对齐收敛）。边界不变量：窗口头缺口（触顶翻页
  *  形态，缺口=已加载窗外）首个路径条目即 entries[0]，前缀为空，输出与原过滤完全
  *  一致——本分支仅对中段缺口（准入缺口，叶侧在缺口下方）生效。 */
 export function filterEntriesToPath(

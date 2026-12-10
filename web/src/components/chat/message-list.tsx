@@ -277,7 +277,7 @@ const Row = memo(function Row({
 }: {
   item: ChatListItem;
   sessionId: string;
-  /** 分支切换器（session-branching todo 5）：兄弟序位 chat-view 全量派生后下传 */
+  /** 分支切换器（session-branching todo 5）：兄弟序位 chat-view 在已加载窗口内派生后下传 */
   siblings?: Map<string, SiblingPosition>;
   /** 叶切换回调（todo 6 接线位，本层透传） */
   onSwitchSibling?: (entryId: string) => void;

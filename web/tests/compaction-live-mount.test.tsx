@@ -149,12 +149,14 @@ describe("摘要标记（19g 面二）：entry_appended 白名单放行 → 派�
     const spy = vi.spyOn(api, "listMessages").mockResolvedValue({ sessionId: SID, entries: [], cursor: "c1", leafId: null } as never);
     frame({ type: "compaction_start", reason: "manual" }, 0); // 置会话槽（loaded=false）
     frame({ type: "compaction_end", reason: "manual", status: "completed" }, 1);
-    await new Promise((r) => setTimeout(r, 50));
+    // 排空一次宏任务轮即确定性足够：请求在 dispatch 同步链内发出（首个 await 即出网，
+    // mock promise 微任务即决），setTimeout(0) 回调前所有微任务已排空
+    await new Promise((r) => setTimeout(r, 0));
     expect(spy).not.toHaveBeenCalled(); // 未加载槽零 messages 请求
 
     spy.mockClear();
     frame({ type: "compaction_end", reason: "threshold", status: "declined" }, 2);
-    await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, 0));
     expect(spy).not.toHaveBeenCalled();
   });
 

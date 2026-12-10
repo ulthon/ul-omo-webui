@@ -41,14 +41,14 @@ let lastCursor: number | null = null;
 /** 进行中的重拉（按会话去重：gap + 游标回退连击时不重复拉取） */
 const refetching = new Set<string>();
 
-/** 进行中的小缺口增量补齐（docs08-2026-10-23-24 任务 9）：与全量重取分账——
- * 增量在途不阻断全量层（纪元回退仍可立即升级全量），仅对增量连击去重 */
+/** 进行中的小缺口增量补齐（docs08-2026-10-23-24 任务 9）：与重拉层分账——
+ * 增量在途不阻断重拉层（纪元回退仍可立即升级重拉），仅对增量连击去重 */
 const reconciling = new Set<string>();
 
 /** 进行中的回前台运行态对账（r10 todo 9，单飞去重；resetDispatchState 复位） */
 let visibleReconcileInFlight = false;
 
-/** 回合内迟滞的全量整替页（task-10 缺陷 I 第二写者治理，fix7）：refetchSession 的页
+/** 回合内迟滞的整替页（task-10 缺陷 I 第二写者治理，fix7）：refetchSession 的最近一段窗页
  *  快照若在回合在途时盲落地，会把 SSE 已入列的回合条目整页打回（items N↔M 振荡类，
  *  QA attempt-6/7 实录）且共叶指针可能回拉到快照时刻——与 fix6 双门拦截的 switchLeaf
  *  ④ 迟到整替同属一类写者。回合在途（turnInFlightOf：SSE 权威 running / 探询 active
@@ -90,7 +90,7 @@ function deferReplaceUntilTurnEnd(sessionId: string, page: MessagesPage): void {
 }
 
 /** 悬空修复触发冷却（webui-refetch-storm 任务 5，修订决策 D3'）：同会话悬空触发点
- *  冷却窗内只发起一次修复——多腿回合簿记链悬空帧高频连击时不再逐帧全量重取（修复
+ *  冷却窗内只发起一次修复——多腿回合簿记链悬空帧高频连击时不再逐帧重拉（修复
  *  动作在途去重 + 并集合并幂等，重复取数纯浪费）。D3' 无条件实施 + 计数埋点，替代
  *  原「观测门控」：条件任务会留执行器判断，冷却廉价可逆且豁免路径已隔离，计数埋点
  *  本身即观测面（diag run/graph_repair 按 reason 计数）。
@@ -131,9 +131,9 @@ function danglingRepairGateOf(sessionId: string, danglingParentId: string): bool
   return !slot.entries.some((e) => e.id === danglingParentId);
 }
 
-/** 首载后悬空复检布防（计划 webui-no-full-fetch todo 3，无定时器）：门只因槽未
- *  loaded 被拦（父不在本地、槽在、未 loaded）时订阅 store，待 loaded 变 true 复检
- *  同一判据；通过则发一次修复（reason=dangling-after-load）。按会话去重（新布防覆
+/** 首载后悬空复检布防（计划 webui-no-full-fetch todo 3，无定时器）：门被拦且槽在、
+ *  未 loaded、父不在本地时布防订阅 store，待 loaded 变 true 复检——重跑完整门判据
+ *  （danglingRepairGateOf，含 viewLeafId/在途条件）；通过则发一次修复（reason=dangling-after-load）。按会话去重（新布防覆
  *  盖旧证据）；槽被拆（clearSession）即退订。 */
 const danglingRecheckArmed = new Map<
   string,
@@ -496,7 +496,6 @@ function refetchRecentWindow(sessionId: string): Promise<void> {
     });
 }
 
-
 /** 小缺口增量补齐（任务 9，t3 伪码「?before=<本地最旧已知 id>」/ t8 接缝契约 2）：
  * ?before=<锚点（store.oldestId）> 拉一窗更早条目，prependEntries 按 id 去重头插
  * 合并（拼缝零重复零丢失），不触碰 streaming/toolRuns 等活跃流式态。
@@ -521,7 +520,7 @@ function reconcileSessionIncremental(sessionId: string, anchor: string): void {
       if (err instanceof ApiError && err.code === "cursor_invalid") {
         refetchSession(sessionId); // 边界失效 → 重拉层升级（增量优先，承重路径）
       }
-      // 其余失败静默：同全量层的兜底哲学
+      // 其余失败静默：同重拉层的兜底哲学
     })
     .finally(() => {
       reconciling.delete(sessionId);
@@ -746,7 +745,7 @@ export function dispatchSseEvent(eventType: string, data: string, cursor: number
     if (lastCursor !== null && cursor < lastCursor) {
       refetchLoadedSessions();
       resyncQueues();
-      // 运行态重同步并行发射（W1 缺陷 #3）：消息全量重取不覆盖 runStates，两路独立校准
+      // 运行态重同步并行发射（W1 缺陷 #3）：消息重拉不覆盖 runStates，两路独立校准
       resyncRunStatesFromServer();
       // 跨纪元 handle 全换（r11 todo 12b）：学习账本一并清空，旧映射不得用于新纪元帧归属
       wireToDurable.clear();
@@ -1192,7 +1191,7 @@ export function dispatchSseEvent(eventType: string, data: string, cursor: number
   // 本地图谱——引擎在导航嫁接位与 user 消息间插入的回合簿记链 oauth/env/custom 不在
   // SSE 白名单内，永不入列；QA attempt-8 estep2 实证：leafId 冻死嫁接尾、91s 0 气泡
   // 无 pager，reload 即愈；fix7 首轮活体探针又实证：多腿回合中 assistant 腿父挂
-  // toolResult/custom 同样悬空，视图截断只显末腿）时，触发全量重取重建图谱并锚定活叶。
+  // toolResult/custom 同样悬空，视图截断只显末腿）时，触发图谱修复（找父取窗）重建图谱并锚定活叶。
   // 在途判据 = streaming **或** runState running/waiting **或** turnInFlightOf（探询
   // active 兑底）：排队投递形态引擎不发新 agent_start（首轮探针实测：整回合
   // streaming=false 而 runState 全程 running），仅认 streaming 会一击 miss；二轮探针
@@ -1230,7 +1229,7 @@ export function dispatchSseEvent(eventType: string, data: string, cursor: number
           !slot.loaded &&
           !slot.entries.some((e) => e.id === appended.parentId)
         ) {
-          armDanglingRecheckOnLoad(sessionId, appended.parentId as string, leafBeforeAppend);
+          armDanglingRecheckOnLoad(sessionId, appended.parentId, leafBeforeAppend);
         }
       }
     }

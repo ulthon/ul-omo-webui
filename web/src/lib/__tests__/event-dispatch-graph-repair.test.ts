@@ -174,9 +174,12 @@ describe("缺陷 I（fix7）：悬空父增量触发图谱修复（增量优先�
     });
     await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
-    // 增量页空 → 向更早取窗（无参/带 before 由 loadAncestorsUntil 出手），零 full=1
-    expect(calls.every((c) => (c.opts as { full?: boolean }).full !== true)).toBe(true);
-    expect(calls.length).toBeGreaterThanOrEqual(2);
+    // 增量页空 → 向更早取窗：先带真实锚游标 ?cursor=bk4 补页（空），再由
+    // loadAncestorsUntil 从槽最老锚回溯 ?before=t1 找到父；精确序列含零 full=1
+    expect(calls).toEqual([
+      { sessionId: SID, opts: { cursor: "bk4" } },
+      { sessionId: SID, opts: { before: "t1" } },
+    ]);
     const st = useMessagesStore.getState().bySession[SID];
     expect(st.entries.some((e) => e.id === "tbk")).toBe(true);
     expect(st.entries.some((e) => e.id === "u4")).toBe(true);

@@ -327,7 +327,7 @@ export async function runEditReply(
 }
 
 /** editAssistantMessage 带 409 stale_leaf 校准重试（task-10 缺陷 C，恰一次）：
- *  非 stale 原样上抛；stale 先全量整替校准（新叶落库）再以引擎拒答自带新叶
+ *  非 stale 原样上抛；stale 先无参尾窗整替校准（新叶落库）再以引擎拒答自带新叶
  *  （可能缺席→用校准页叶）重发一次，二次失败上抛交调用方错误卡。 */
 async function editAssistantWithStaleRetry(
   sessionId: string,
