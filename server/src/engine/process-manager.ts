@@ -765,6 +765,9 @@ export class EngineProcessManager {
     }
     if (engine.state === "unavailable") {
       engine.consecutiveRestarts = 0
+      // 2026-12-11：显式恢复给一整轮新的尝试机会——连续卡死计数与连续失败计数同清，否则恢复后
+      // 第一次卡死失败就凭旧计数立刻又转不可用（普通失败尚有 maxConsecutiveFailures 次机会）
+      engine.stalledStarts = 0
       engine.lastError = undefined
       this.transition(engine, "stopped")
     }

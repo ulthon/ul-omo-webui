@@ -1943,6 +1943,29 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7；2026-11-27 
       }
     })
 
+    test("(j) recover 清零连续卡死计数：连续卡死转 unavailable 后恢复，再次卡死失败仍先退避重拉，不立刻又转 unavailable（2026-12-11）", async () => {
+      const h = makeGateHarness({
+        startupPatienceMs: 60_000,
+        fakeSetup: (fake, _n, probe) => {
+          fake.boundOpenReplyTimeouts = Number.MAX_SAFE_INTEGER
+          probe.cpuTicksByPid.set(fake.pid, 5_000) // 恒定：应答窗内零增长
+        },
+      })
+      try {
+        expect((await h.m.ensureRunning(h.sess, PROJ)).state).toBe("backoff") // 第一次卡死
+        await waitFor(() => h.m.getStatus(h.sess)?.state === "unavailable") // 第二次卡死：转不可用
+        expect(h.events.filter((e) => e.type === "engine_unavailable")).toHaveLength(1)
+        // 显式恢复：卡死计数清零，这次卡死失败是恢复后的第一次 → 退避重拉，而不是凭旧计数立刻又转不可用
+        const snap = await h.m.recover(h.sess)
+        expect(snap.state).toBe("backoff")
+        expect(h.events.filter((e) => e.type === "engine_unavailable")).toHaveLength(1)
+        await waitFor(() => h.m.getStatus(h.sess)?.state === "unavailable") // 恢复后第二次卡死才又转不可用
+        expect(h.events.filter((e) => e.type === "engine_unavailable")).toHaveLength(2)
+      } finally {
+        await cleanupGate(h)
+      }
+    })
+
     test("(i3) in_use 等待期引擎 CPU 时间不涨 → 按卡死判失败（startup_stalled），不等满上限", async () => {
       const h = makeGateHarness({
         startupPatienceMs: 60_000,
