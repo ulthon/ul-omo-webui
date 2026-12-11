@@ -3,19 +3,16 @@
 // 一张表。只看助手回复：用户消息在界面上本来就不做链接，进组也点不到。
 // 与 DOM 收集的“本消息”组的差异：markdown 链接 [文字](路径) 的路径在原始文本里被括号切开识别不到，
 // 所以本消息组仍以 DOM 为准，会话组只负责跨消息的导航。
-// 会话只加载了尾窗（TAIL_WINDOW=200 条，工具调用多的会话只覆盖一两个回合）：切到会话范围时按
-// “向上翻页”同一条路径（?before= 头插）把更早的消息自动翻完，每落一页刷新一次会话组，计数随之增长。
+// 2026-12-11 起只收已加载的消息，不再为了预览自动往回翻历史（口径：界面只展示最近的数据，任何路径都
+// 不把整个会话拉进页面）。尾窗之外还有没加载的更早消息时，预览层按 sessionStateHasOlder 给出提示，
+// 不补缺；消息列表自己往回翻页加载了更早的消息后，预览层重收会话组，提示随之消失。
 import { filterEntriesToPath } from "@/components/chat/branch-path-data";
 import { splitFilePaths } from "@/components/chat/path-detect";
 import { resolveFileTarget, type QuickPreviewItem } from "@/lib/file-target";
-import { api, ApiError, type WireEntry, type WireMessage, type WirePart } from "@/lib/api";
-import { diag } from "@/lib/diag";
-import { useMessagesStore } from "@/stores/messages";
+import type { WireEntry, WireMessage, WirePart } from "@/lib/api";
+import { useMessagesStore, type SessionMessages } from "@/stores/messages";
 
 const STREAMING_ENTRY_ID = "__streaming";
-/** 自动翻页上限：25 页 × 200 条，再长的会话到此为止（计数不再增长，但已加载的照常切） */
-const MAX_EXPAND_PAGES = 25;
-const expanding = new Set<string>();
 
 /** 与 message-bubble.isRenderableEntry 同判：带 id 的 message 条目且 role 为字符串 */
 function isRenderableEntry(entry: WireEntry): entry is WireEntry & { id: string } {
@@ -60,38 +57,7 @@ export function collectSessionPreviewItems(sessionId: string, project: string | 
   return out;
 }
 
-/** 会话是否还有更早条目没加载（尾窗之外）；未就绪视为没有 */
-export function sessionHasOlder(sessionId: string): boolean {
-  const st = useMessagesStore.getState().bySession[sessionId];
+/** 会话槽是否还有更早条目没加载（尾窗之外）；槽不在（数据未就绪）视为没有 */
+export function sessionStateHasOlder(st: SessionMessages | undefined): boolean {
   return st !== undefined && st.hasMore && st.oldestId !== null;
-}
-
-/**
- * 把更早的消息自动翻进 store（与触顶向上翻页同一条路径：?before= 头插、id 去重），每落一页调一次 onPage
- * （调用方借此刷新打开中的会话组）。同一会话同时只跑一轮；失败（含 409 锚失效）就停在已加载的部分。
- */
-export async function expandSessionWindow(sessionId: string, onPage: () => void): Promise<void> {
-  if (expanding.has(sessionId)) return;
-  expanding.add(sessionId);
-  try {
-    for (let i = 0; i < MAX_EXPAND_PAGES; i++) {
-      const st = useMessagesStore.getState().bySession[sessionId];
-      if (st === undefined || !st.hasMore || st.oldestId === null) break;
-      const page = await api.listMessages(sessionId, { before: st.oldestId });
-      useMessagesStore.getState().prependEntries(sessionId, page.entries, {
-        hasMore: page.hasMore ?? false,
-        oldestId: page.oldestId ?? null,
-      });
-      onPage();
-      if (!(page.hasMore ?? false)) break;
-    }
-  } catch (err) {
-    diag.warn("filePath", "session_expand_failed", {
-      sessionId: sessionId.slice(0, 8),
-      code: err instanceof ApiError ? err.code : null,
-      message: err instanceof Error ? err.message : String(err),
-    });
-  } finally {
-    expanding.delete(sessionId);
-  }
 }

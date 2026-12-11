@@ -179,24 +179,12 @@ test("上次选了会话范围：再点链接直接按会话范围打开，游�
   }
 });
 
-test("切到会话范围且还有更早的消息：按 ?before= 自动翻页头插，会话组随之变长、游标对齐当前项", async () => {
+test("切到会话范围且还有更早的消息：不自动往回翻历史（2026-12-11 改口径）；消息列表自己翻到更早的一页后，会话组跟着变长、游标对齐当前项", async () => {
   const originalFetch = globalThis.fetch;
   const fetched: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const url = String(input);
-    fetched.push(url);
-    const before = new URL(url, "http://x").searchParams.get("before");
-    if (before !== "u1") return new Response(JSON.stringify({ ok: true }), { status: 200 });
-    return new Response(
-      JSON.stringify({
-        entries: [{ id: "o1", type: "message", message: { role: "assistant", content: [{ type: "text", text: "更早的一张 /root/media-samples/images/old.png" }] } }],
-        cursor: null,
-        leafId: null,
-        hasMore: false,
-        oldestId: "o1",
-      }),
-      { status: 200, headers: { "content-type": "application/json" } },
-    );
+    fetched.push(String(input));
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
   }) as typeof fetch;
   try {
     useMessagesStore.getState().setEntries(SID, entries() as never, null, null, { hasMore: true, oldestId: "u1" });
@@ -210,13 +198,34 @@ test("切到会话范围且还有更早的消息：按 ?before= 自动翻页头�
       await act(async () => {
         useUiStore.getState().setQuickPreviewScope("session");
       });
-      for (let i = 0; i < 100 && (useUiStore.getState().quickPreview?.session?.items.length ?? 0) < 5; i += 1) {
-        await new Promise((r) => setTimeout(r, 5));
-        await act(async () => {});
-      }
-      const req = useUiStore.getState().quickPreview!;
-      expect(fetched.some((u) => u.includes("before=u1"))).toBe(true);
+      // 原先这里会按 ?before= 自动翻页；现在不发任何取数请求，会话组就是已加载的那 4 条
+      for (let i = 0; i < 5; i += 1) await new Promise((r) => setTimeout(r, 0));
+      expect(fetched.some((u) => u.includes("before="))).toBe(false);
+      let req = useUiStore.getState().quickPreview!;
       expect(req.scope).toBe("session");
+      expect(req.items.map((it) => it.display)).toEqual([
+        "/root/media-samples/images/a.png",
+        "/root/media-samples/images/b.jpg",
+        "/root/media-samples/docs/demo.md",
+        "/root/media-samples/images/b.jpg",
+      ]);
+      expect(req.index).toBe(2);
+      // 消息列表自己往回翻了一页（预览层发现已加载窗口变了就重收会话组，这里直接调）：更早的那条排到最前，当前项对齐不丢
+      await act(async () => {
+        useMessagesStore.getState().prependEntries(
+          SID,
+          [
+            {
+              id: "o1",
+              type: "message",
+              message: { role: "assistant", content: [{ type: "text", text: "更早的一张 /root/media-samples/images/old.png" }] },
+            },
+          ] as never,
+          { hasMore: false, oldestId: "o1" },
+        );
+        useUiStore.getState().refreshQuickPreviewSession();
+      });
+      req = useUiStore.getState().quickPreview!;
       expect(req.items.map((it) => [it.display, it.entryId])).toEqual([
         ["/root/media-samples/images/old.png", "o1"],
         ["/root/media-samples/images/a.png", "m1"],

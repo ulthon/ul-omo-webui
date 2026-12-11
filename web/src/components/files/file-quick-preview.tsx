@@ -13,12 +13,14 @@
 // shell 挂载一次，ui store quickPreview 驱动，seq 变化重挂载。
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { Download, ExternalLink, Copy, X, LoaderCircle, FileWarning, ChevronLeft, ChevronRight } from "lucide-react";
+import { Download, ExternalLink, Copy, X, LoaderCircle, FileWarning, ChevronLeft, ChevronRight, History } from "lucide-react";
 import { api, ApiError, type FsAbsFileResponse, type FsFileResponse } from "@/lib/api";
 import { quickPreviewItemKey, type FileTarget, type QuickPreviewItem, type QuickPreviewRequest } from "@/lib/file-target";
 import { copyText } from "@/lib/clipboard";
 import { useT } from "@/i18n/i18n";
 import { useUiStore } from "@/stores/ui";
+import { useMessagesStore } from "@/stores/messages";
+import { sessionStateHasOlder } from "@/lib/quick-preview-scope";
 import { highlight } from "@/lib/highlight-client";
 import { diag } from "@/lib/diag";
 import { shikiLangOf } from "@/components/file-tree/preview-git-badge";
@@ -161,12 +163,26 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
   );
   // 手机档头部两行（2026-12-04）：第一行 徽标 + 路径 + 关闭，第二行 切换 + 范围开关 + 操作；靠 order 排序，
   // 换行用 basis-full 的空占位（桌面 sm 起隐藏并 nowrap 回一行：切换、开关、徽标、路径、操作、关闭）。
-  // 手机档切换钮 36px、间距 4px，给“只看本消息”开关和三个操作钮留出一行的宽度
+  // 手机档切换钮 36px、间距 4px，给“只看本消息”开关、未加载提示小图标和三个操作钮留出一行的宽度
   const NAV_BTN =
     "flex size-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40 sm:size-8";
   const ACTION_BTN =
     "flex h-10 shrink-0 items-center justify-center gap-1 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground sm:h-8";
   const scopeToggle = req.session !== null;
+  // 2026-12-11：会话范围只收已加载的消息，不再自动往回翻历史。更早的还没加载时给提示小图标
+  // （只提示、不补缺）。预览开着时消息列表自己往回翻页或来了新消息（已加载窗口的边界变了），
+  // 重收会话组、提示随之消失；流式增量不改窗口边界，不触发重收。
+  const contextSession = req.context?.sessionId ?? null;
+  const hasOlder = useMessagesStore((s) => contextSession !== null && sessionStateHasOlder(s.bySession[contextSession]));
+  const loadedKey = useMessagesStore((s) => {
+    const st = contextSession === null ? undefined : s.bySession[contextSession];
+    return st === undefined ? null : `${st.entries.length}|${st.hasMore ? 1 : 0}|${st.oldestId ?? ""}`;
+  });
+  const refreshSession = useUiStore((s) => s.refreshQuickPreviewSession);
+  useEffect(() => {
+    if (loadedKey !== null) refreshSession();
+  }, [loadedKey, refreshSession]);
+  const showOlderHint = req.scope === "session" && contextSession !== null && hasOlder;
 
   return createPortal(
     <div
@@ -232,6 +248,18 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
               <span className="whitespace-nowrap">{t("filePath.preview.scopeMessage")}</span>
             </label>
           )}
+          {showOlderHint && (
+            <span
+              tabIndex={0}
+              role="img"
+              title={t("filePath.preview.olderUnloadedHint")}
+              aria-label={t("filePath.preview.olderUnloadedHint")}
+              data-testid="file-quick-preview-older-unloaded"
+              className="order-8 flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground sm:order-5"
+            >
+              <History className="size-3.5" aria-hidden />
+            </span>
+          )}
           <div className="order-2 min-w-0 flex-1 sm:order-6" title={display} data-display={display} data-testid="file-quick-preview-path">
             <div className="truncate font-medium leading-5 text-foreground" data-testid="file-quick-preview-name">
               {fileName}
@@ -280,7 +308,7 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
             href={urls.download}
             data-testid="file-quick-preview-download"
             data-track="file-preview.download"
-            className={`${ACTION_BTN} order-8 ml-auto sm:order-7 sm:ml-0`}
+            className={`${ACTION_BTN} order-9 ml-auto sm:order-7 sm:ml-0`}
           >
             <Download className="size-4 sm:size-3.5" />
             <span className="hidden sm:inline">{t("filePath.preview.download")}</span>
@@ -290,7 +318,7 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
             onClick={revealInPanel}
             data-testid="file-quick-preview-reveal"
             data-track="file-preview.open-in-panel"
-            className={`${ACTION_BTN} order-9 sm:order-8`}
+            className={`${ACTION_BTN} order-10 sm:order-8`}
           >
             <ExternalLink className="size-4 sm:size-3.5" />
             <span className="hidden sm:inline">{t("filePath.preview.openInPanel")}</span>
@@ -301,7 +329,7 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
             data-testid="file-quick-preview-copy"
             aria-label={t("filePath.preview.copyPath")}
             data-track="file-preview.copy-path"
-            className={`${ACTION_BTN} order-10 sm:order-9`}
+            className={`${ACTION_BTN} order-11 sm:order-9`}
           >
             <Copy className="size-4 sm:size-3.5" />
             <span className="hidden sm:inline">{t("filePath.preview.copyPath")}</span>

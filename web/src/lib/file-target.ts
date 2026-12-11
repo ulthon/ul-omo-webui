@@ -35,7 +35,7 @@ export type QuickPreviewScope = "message" | "session";
 /** 快速预览请求（2026-12-03 改为列表 + 索引；2026-12-04 双范围）：items/index 是当前范围（scope）组的
  *  视图，message/session 是两个范围各自的组与游标（切换范围时互换视图、按当前条目对齐游标）；
  *  session 为 null = 没有会话级数据（笔记附件、预览层内的 markdown 等）；context 为会话组的来源
- *  （自动翻更早的消息、刷新会话组用）；seq 每次打开自增驱动重挂载 */
+ *  （预览层刷新会话组、判断更早的消息是否已加载用）；seq 每次打开自增驱动重挂载 */
 export interface QuickPreviewRequest {
   items: QuickPreviewItem[];
   index: number;
@@ -106,7 +106,7 @@ export function alignGroupIndex(group: QuickPreviewGroup, current: QuickPreviewI
 
 /**
  * 条目的稳定身份（预览内容区的 React key 用）：所属消息 id + 路径 + 同一消息里同路径第几次出现。
- * 不能用组里的位置——会话范围自动翻页时更早的条目往前提，位置会变，但当前项并没有换，
+ * 不能用组里的位置——会话范围随已加载窗口刷新时更早的条目往前提，位置会变，但当前项并没有换，
  * 位置当 key 会把正在播放的视频/音频整块重挂。
  */
 export function quickPreviewItemKey(items: readonly QuickPreviewItem[], index: number): string {

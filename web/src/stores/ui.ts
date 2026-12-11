@@ -19,7 +19,7 @@ import {
   makeQuickPreviewRequest,
   saveQuickPreviewScope,
 } from "@/lib/file-target";
-import { collectSessionPreviewItems, expandSessionWindow, sessionHasOlder } from "@/lib/quick-preview-scope";
+import { collectSessionPreviewItems } from "@/lib/quick-preview-scope";
 
 export type ConnectionStatus = "online" | "reconnecting";
 
@@ -275,7 +275,7 @@ interface UiState {
   quickPreview: QuickPreviewRequest | null;
   openQuickPreview(item: QuickPreviewItem | QuickPreviewItem[], index?: number): void;
   openQuickPreviewGroups(message: QuickPreviewGroup, session: QuickPreviewGroup | null, context?: QuickPreviewContext): void;
-  /** 会话组刷新（自动翻页每落一页调一次）：重收会话组，当前条目对齐 */
+  /** 会话组刷新（预览层发现已加载的消息窗口变了时调）：重收会话组，当前条目对齐 */
   refreshQuickPreviewSession(): void;
   shiftQuickPreview(delta: number): void;
   setQuickPreviewScope(scope: QuickPreviewScope): void;
@@ -418,10 +418,8 @@ export const useUiStore = create<UiState>()((set, get) => ({
     set((s) => ({
       quickPreview: makeQuickPreviewRequest(message, session, (s.quickPreview?.seq ?? 0) + 1, scope, context ?? null),
     }));
-    // 会话范围 + 还有更早的：自动翻页把整段会话收齐
-    if (context !== undefined && scope === "session" && session !== null && sessionHasOlder(context.sessionId)) {
-      void expandSessionWindow(context.sessionId, () => get().refreshQuickPreviewSession());
-    }
+    // 2026-12-11：会话范围只收已加载的消息，不再为预览自动往回翻历史——更早没加载的由预览层
+    // 给提示小图标，不补缺（口径：界面只展示最近的数据，任何路径都不把整个会话拉进页面）
   },
   shiftQuickPreview: (delta) =>
     set((s) => {
@@ -451,11 +449,6 @@ export const useUiStore = create<UiState>()((set, get) => ({
       const message = { items: cur.message.items, index: alignGroupIndex(cur.message, cur.items[cur.index]!, cur.message.index) };
       return { quickPreview: { ...cur, scope: "message", items: message.items, index: message.index, message } };
     });
-    // 切到会话范围且还有更早的：自动翻页把整段会话收齐
-    const cur = get().quickPreview;
-    if (cur !== null && cur.scope === "session" && cur.context !== null && sessionHasOlder(cur.context.sessionId)) {
-      void expandSessionWindow(cur.context.sessionId, () => get().refreshQuickPreviewSession());
-    }
   },
   refreshQuickPreviewSession: () =>
     set((s) => {
