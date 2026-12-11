@@ -9,6 +9,7 @@ import { describe, expect, test, vi } from "vitest"
 // 负载下 fork pool 启动风暴会冻结 worker 数秒：等待上界 12s，用例超时 30s（上界远小于 runner 超时）
 vi.setConfig({ testTimeout: 30_000 })
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { spawn } from "node:child_process"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { EngineProcessManager, isRegistrableProjectPath, parseProbeGateEnv, resolveEnginePaths, type EngineManagerEvent } from "../src/engine/process-manager"
@@ -1095,6 +1096,61 @@ describe("健康守卫（任务 5：换引擎前 ping，健康不重拉）", () 
       expect(h.events.some((e) => e.type === "process_crashed" && e.pid === pid1)).toBe(true)
     } finally {
       await h.cleanup()
+    }
+  })
+
+  test("分支 3d：ping「超时」只是定时器先于应答回调（应答早已到达）→ 复查迟到应答，不杀不重拉（2026-12-11）", async () => {
+    const warnSpy = vi.spyOn(log, "warn")
+    const h = makePingHarness()
+    // 应答来自另一个进程的管道（与真实引擎同形）：本进程主线程被卡住时它照常把应答写进管道，
+    // 本进程解卡后先跑超时定时器、才在轮询阶段读到应答——定时器先于应答回调的原始时序
+    const signalPath = join(tmpdir(), `pm-late-pong-${process.pid}-${Date.now()}`)
+    const child = spawn(
+      process.execPath,
+      [
+        "-e",
+        'process.stdin.once("data", () => { process.stdout.write("pong\\n"); require("node:fs").writeFileSync(process.argv[1], "1") }); process.stdout.write("ready\\n")',
+        signalPath,
+      ],
+      { stdio: ["pipe", "pipe", "ignore"] },
+    )
+    child.on("error", () => {})
+    try {
+      await new Promise<void>((resolve, reject) => {
+        child.stdout.once("data", () => resolve())
+        child.once("exit", (code) => reject(new Error(`应答子进程提前退出（code=${code}）`)))
+      })
+      await h.m.ensureRunning(SESS_A1, PROJ)
+      const pid1 = h.fakes[0].pid
+      const orig = h.fakes[0].send.bind(h.fakes[0])
+      h.fakes[0].send = (message) => {
+        if ((message as { type?: string }).type === "get_protocol_info") {
+          const late = new Promise<{ success: boolean; data: unknown }>((resolve) => {
+            child.stdout.once("data", () => resolve({ success: true, data: { engineVersion: "test" } }))
+          })
+          child.stdin.write("ping\n")
+          // 模拟主线程被卡住：卡到应答已写进管道（子进程落下信号文件）且超过 50ms 的 ping 超时为止
+          const until = performance.now() + 100
+          while (performance.now() < until || !existsSync(signalPath)) {
+            // 忙等
+          }
+          return late
+        }
+        return orig(message)
+      }
+      const snap = await h.m.ensureRunning(SESS_A1, PROJ)
+      expect(snap.state).toBe("ready")
+      expect(snap.pid).toBe(pid1) // 引擎没被杀，照常复用
+      expect(h.fakes.length).toBe(1)
+      expect(h.probe.procs.has(pid1)).toBe(true)
+      expect(h.fakes[0].stopCount).toBe(0)
+      expect(h.events.some((e) => e.type === "process_crashed")).toBe(false)
+      expect(warnSpy.mock.calls.some((c) => c[0] === "engine" && c[1] === "health_ping_late")).toBe(true)
+    } finally {
+      child.kill()
+      rmSync(signalPath, { force: true })
+      await h.cleanup()
+      warnSpy.mockRestore()
     }
   })
 })

@@ -692,7 +692,19 @@ export class EngineProcessManager {
       // 进程、清注册表行）后走下方 doStart 重拉。ping 一次 get_protocol_info 是
       // 本地子进程单往返，量级远小于 spawn+握手，换取挂死引擎的快速自愈。
       const cpuStart = this.cpuTicksOf(engine)
-      if (engine.client && (await this.pingBounded(engine))) {
+      const ping = await this.pingBounded(engine)
+      if (ping.ok) {
+        return this.snapshot(engine)
+      }
+      // 迟到应答复查（2026-12-11）：超时可能只是网页版自己的主线程被卡住、定时器先于应答回调
+      // 触发（UA3 01a212ac 误杀的时间线里网页版有 4-6 秒零输出）——那时引擎是好的，不该判死。
+      if (await this.latePongHealthy(ping)) {
+        log.warn("engine", "health_ping_late", {
+          proj: engine.projectPath,
+          sess: engine.sessionPath,
+          pid: engine.pid,
+          pingMs: this.opts.healthPingTimeoutMs,
+        })
         return this.snapshot(engine)
       }
       // 2026-12-11（UA3 健康守卫误杀定因）：ping 未过不直接判死，先看 ping 窗内引擎进程 CPU
@@ -1299,22 +1311,39 @@ export class EngineProcessManager {
   }
 
   /** 有界健康 ping：协议层复用 protocolPing（get_protocol_info），超时臂走
-   * probe.sleep（测试可注入确定时钟）；任一臂先落定即定音，失败/超时一律 false。 */
-  private async pingBounded(engine: ProjectEngine): Promise<boolean> {
+   * probe.sleep（测试可注入确定时钟）；任一臂先落定即定音，失败/超时一律 ok=false。
+   *  answered 供迟到应答复查：应答臂事后落定且为真才返回 true。 */
+  private async pingBounded(engine: ProjectEngine): Promise<{ ok: boolean; answered: () => boolean }> {
     const client = engine.client
-    if (!client) return false
-    if (engine.pid !== undefined && !this.probe.alive(engine.pid)) return false
-    return new Promise<boolean>((resolve) => {
+    if (!client || (engine.pid !== undefined && !this.probe.alive(engine.pid))) {
+      return { ok: false, answered: () => false }
+    }
+    return new Promise((resolve) => {
       let settled = false
+      let lateOk = false
       const done = (ok: boolean) => {
         if (!settled) {
           settled = true
-          resolve(ok)
+          resolve({ ok, answered: () => lateOk })
         }
       }
       void this.probe.sleep(this.opts.healthPingTimeoutMs).then(() => done(false))
-      void protocolPing(client).then((ok) => done(ok), () => done(false))
+      void protocolPing(client).then(
+        (ok) => {
+          lateOk = ok
+          done(ok)
+        },
+        () => done(false),
+      )
     })
+  }
+
+  /** 迟到应答复查（2026-12-11）：ping「超时」只说明超时定时器先落定——网页版主线程被卡住时，
+   *  引擎的应答早已到达，只是读它的输入回调排在定时器之后。让出一次事件循环（setImmediate
+   *  在轮询阶段之后执行，已到达的输入先被处理），应答这时落定且为真即引擎健康。 */
+  private async latePongHealthy(ping: { answered: () => boolean }): Promise<boolean> {
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    return ping.answered()
   }
 
   private get clientFactory(): EngineClientFactory {
