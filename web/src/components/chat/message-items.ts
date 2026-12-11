@@ -284,6 +284,7 @@ export type ChatListItem =
       model: ResolvedModelName | null;
     }
   | { key: string; kind: "streaming" }
+  | { key: string; kind: "compacting"; reason: string | null; progress: string }
   | { key: string; kind: "memoryMarker"; marker: MemoryMarker }
   | { key: string; kind: "customMessage"; entryId: string }
   | { key: string; kind: "loopGuardGroup"; loopGuardKind: LoopGuardKind; entryIds: string[] }
@@ -801,6 +802,22 @@ export function buildMessageItems(
   }
     if (opts.hasStreamingMessage) list.push({ key: "__streaming", kind: "streaming" });
   return list;
+}
+
+export const COMPACTING_ROW_KEY = "__compacting";
+
+/** 压缩进行行并入（2026-12 压缩界面，替代消息流顶部悬浮胶囊）：压缩中时在合并结果末尾
+ *  追加一行。无锚种类，与 streaming 同类；在全部 merge* 之后追加，各 merge* 永不见该
+ *  种类。不压缩时原样返回（引用不变，memo 不重算）。 */
+export function withCompactingRow(
+  items: ChatListItem[],
+  compaction: { reason: string | null; progress: string } | null,
+): ChatListItem[] {
+  if (compaction === null) return items;
+  return [
+    ...items,
+    { key: COMPACTING_ROW_KEY, kind: "compacting", reason: compaction.reason, progress: compaction.progress },
+  ];
 }
 
 /** 记忆标记与压缩摘要标记归并 items（docs08-r4 任务 13 建；docs08-r6 任务 18 ③

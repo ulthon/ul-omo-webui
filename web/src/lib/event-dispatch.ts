@@ -24,7 +24,7 @@ import { api, ApiError, type MessagesPage } from "@/lib/api";
 import { diag, sendTrace } from "@/lib/diag";
 import { sseDebugEnabled } from "@/lib/events";
 import { t } from "@/i18n/i18n";
-import { broadcastUsageRefresh } from "@/components/chat/compact-run";
+import { broadcastUsageRefresh, compactingTextKey } from "@/components/chat/compact-run";
 import { useMessagesStore, resolveRealEntryId, type WireEvent } from "@/stores/messages";
 import { useEnginesStore } from "@/stores/engines";
 import { usePermissionsStore, type PermissionMethod, type PermissionRequest } from "@/stores/permissions";
@@ -423,6 +423,12 @@ export function resetDispatchState(): void {
     if (pending.timer !== null) clearTimeout(pending.timer);
   }
   pendingDanglingRepairs.clear();
+  // 压缩进度合并缓冲（2026-12 压缩界面）：未落笔的进度与在途合并定时器一并作废
+  compactionProgressPending.clear();
+  if (compactionProgressTimer !== null) {
+    clearTimeout(compactionProgressTimer);
+    compactionProgressTimer = null;
+  }
   if (deferredReplaceUnsub !== null) {
     deferredReplaceUnsub();
     deferredReplaceUnsub = null;
@@ -726,6 +732,36 @@ function orphanEndTarget(routeKey: string): string | "resync" | null {
   return "resync";
 }
 
+/** 压缩进度文字合并缓冲（2026-12 压缩界面）：compaction_progress 帧在引擎流式生成压缩
+ *  摘要期间成批到达（扩展压缩实测每秒约 85 条），逐帧写状态仓会让进行行每秒重渲染 85 次。
+ *  按会话缓冲、定时统一写入；口径同命令行版——帧带 text 整替，否则把 delta 追加到已积累
+ *  的文字后面，空片段忽略。 */
+const compactionProgressPending = new Map<string, { text: string; replace: boolean }>();
+let compactionProgressTimer: ReturnType<typeof setTimeout> | null = null;
+const COMPACTION_PROGRESS_FLUSH_MS = 100;
+
+function queueCompactionProgress(sessionId: string, text: unknown, delta: unknown): void {
+  const hasText = typeof text === "string";
+  const piece = hasText ? text : typeof delta === "string" ? delta : "";
+  if (piece === "") return;
+  const cur = compactionProgressPending.get(sessionId);
+  compactionProgressPending.set(
+    sessionId,
+    hasText ? { text: piece, replace: true } : { text: (cur?.text ?? "") + piece, replace: cur?.replace ?? false },
+  );
+  if (compactionProgressTimer !== null) return;
+  compactionProgressTimer = setTimeout(() => {
+    compactionProgressTimer = null;
+    const store = useMessagesStore.getState();
+    for (const [id, pending] of compactionProgressPending) {
+      store.appendCompactionProgress(id, pending.text, pending.replace);
+    }
+    compactionProgressPending.clear();
+  }, COMPACTION_PROGRESS_FLUSH_MS);
+  // 单测环境不挂住进程退出（同 sweepTimer 模式）
+  (compactionProgressTimer as unknown as { unref?: () => void }).unref?.();
+}
+
 /**
  * SSE 帧统一入口（events.ts 调用）。
  * eventType = event: 行原文（wire type 或 "gap"）；data = data: 行 JSON 原文；
@@ -762,10 +798,23 @@ export function dispatchSseEvent(eventType: string, data: string, cursor: number
   }
 
   // docs08-r5 任务 5：服务端重放窗口标记（桥级帧，无会话身份，data 为纯元数据非信封）→
-  // store 恢复窗口置位/复位。begin/done 只包夹实际重放的帧，实时扇出路径零改动；
-  // 游标记账已在上方完成（marker id 取重放帧流水，单调不触发回退）。
+  // store 恢复窗口置位/复位。begin/done 包夹重放的帧（2026-12 压缩界面起名单非空时
+  // 回放为空也包夹），实时扇出路径零改动；游标记账已在上方完成（marker id 取重放帧
+  // 流水，单调不触发回退）。
   if (eventType === "replay_begin") {
     useMessagesStore.getState().beginReplayRecovery();
+    // 2026-12 压缩界面：建连时刻仍在压缩的会话名单（服务端按开始/结束帧自己登记）——
+    // 刷新是带游标的续传连接，开始帧在游标之前不会回放，进行态只能从这里恢复；
+    // 字段缺席（旧服务端 / 无压缩）不做任何事
+    const compacting = (frame as { compacting?: unknown }).compacting;
+    if (Array.isArray(compacting)) {
+      const store = useMessagesStore.getState();
+      for (const item of compacting) {
+        if (item !== null && typeof item === "object" && typeof item.id === "string") {
+          store.setCompacting(item.id, true, typeof item.reason === "string" ? item.reason : undefined);
+        }
+      }
+    }
     return;
   }
   if (eventType === "replay_done") {
@@ -1059,7 +1108,7 @@ export function dispatchSseEvent(eventType: string, data: string, cursor: number
     }
     // 排队→引擎队列交接回执（r10 todo 7）：ordered 中新增（文本+档位不在前快照）即
     // 入队完成，会话消息流追加事件行（任意标签页可见，对标 CLI 队列提示在流内）；
-    // 重放窗口不追加（与 autoStarted toast 同守卫），投递本身有 user 帧入列不重复报。
+    // 重放窗口不追加（与压缩开始轻提示同守卫），投递本身有 user 帧入列不重复报。
     if (!useMessagesStore.getState().replayRecovering) {
       const prevKeys = new Set(prevItems.map((i) => `${i.mode}\u0000${i.text}`));
       for (const o of ordered) {
@@ -1105,7 +1154,7 @@ export function dispatchSseEvent(eventType: string, data: string, cursor: number
       typeof m.id === "string" && m.id
     ) {
       // 模型切换回执（r10 todo 7）：目标 ≠ 当前生效才追加事件行（同模型重申不入列），
-      // 重放窗口不追加（与 autoStarted toast 同守卫）。回执纯数据，文案渲染在组件层。
+      // 重放窗口不追加（与压缩开始轻提示同守卫）。回执纯数据，文案渲染在组件层。
       const target = `${m.provider}/${m.id}`;
       if (
         target !== (useSessionsStore.getState().appliedModels[sessionId] ?? null) &&
@@ -1132,24 +1181,33 @@ export function dispatchSseEvent(eventType: string, data: string, cursor: number
     useUiStore.getState().showToast(t("common.lib.modelChangeRejected", { model, detail }), "error");
   }
 
-  // 压缩生命周期（docs08-r6 任务 18 ①②⑥，引擎事件形态实测：start 携 reason
-  //  threshold/overflow/manual，end 携 status completed/declined）：
-  // - start/progress → 消息流顶部「正在压缩上下文…」进行条置位（end 消除，帧丢失由
-  //   store 兑底回落）；主通道 applyWireEvent 对这两类静默忽略，此处分流。
-  // - start 且 reason!=manual（自动压缩，用户无感知触发）→ 轻提示 toast；重放窗口内
-  //   （replay_begin/done 包夹）不提示，防重连重播重复弹。
-  // - end → 进行条消除；status!=declined（实际压缩发生）时广播 usage 重拉（水位环/
+  // 压缩生命周期（docs08-r6 任务 18 ①②⑥；引擎事件形态：start 携 reason
+  //  overflow/threshold/pre_prompt/manual/extension，end 携 status completed/declined）：
+  // - start/progress → 压缩进行态置位（消息流尾部进行行；end 消除，帧丢失由 store 兜底
+  //   回落）；start 写入触发原因，progress 的进度文字经 100ms 合并后入列（成批到达，
+  //   扩展压缩每秒约 85 帧，逐帧写状态会让进行行每秒重渲染 85 次）。主通道 applyWireEvent
+  //   对这几类静默忽略，此处分流。
+  // - start 且 reason!=manual（自动压缩，用户无感知触发）→ 轻提示 toast，文案与进行行
+  //   同源按原因区分；重放窗口内（replay_begin/done 包夹）不提示，防重连重播重复弹。
+  // - end → 进行态消除；status!=declined（实际压缩发生）时广播 usage 重拉（水位环/
   //   状态条重拉权威快照，504 超时路径的后台完成补偿）。
   if (wire.type === "compaction_start" || wire.type === "compaction_progress") {
-    useMessagesStore.getState().setCompacting(sessionId, true);
+    const reason =
+      wire.type === "compaction_start" && typeof wire.reason === "string" ? wire.reason : undefined;
+    useMessagesStore.getState().setCompacting(sessionId, true, reason);
+    if (wire.type === "compaction_progress") {
+      queueCompactionProgress(sessionId, wire.text, wire.delta);
+    }
     if (
       wire.type === "compaction_start" &&
       wire.reason !== "manual" &&
       !useMessagesStore.getState().replayRecovering
     ) {
-      useUiStore.getState().showToast(t("chat.compact.autoStarted"), "info");
+      useUiStore.getState().showToast(t(compactingTextKey(reason ?? null)), "info");
     }
   } else if (wire.type === "compaction_end") {
+    // 尾部未落笔的进度文字作废：不串进下一次压缩
+    compactionProgressPending.delete(sessionId);
     useMessagesStore.getState().setCompacting(sessionId, false);
     if (wire.status !== "declined") {
       broadcastUsageRefresh();

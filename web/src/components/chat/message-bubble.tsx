@@ -183,12 +183,15 @@ function MessageContent({
   sessionId,
   live,
   entryId,
+  aborted,
 }: {
   message: WireMessage;
   sessionId: string;
   live: boolean;
   /** user 长文本折叠展开态的持久化键（docs08-r6 任务 14） */
   entryId?: string;
+  /** 消息被中止且头部没有中断徽标（EntryBubble 已判）：正文无可见内容块时渲染「已中断」行 */
+  aborted?: boolean;
 }) {
   if (message.role === "user") {
     const parts = Array.isArray(message.content) ? message.content : [];
@@ -212,7 +215,7 @@ function MessageContent({
   }
   return (
     <>
-      <PartsView parts={message.content} sessionId={sessionId} live={live} entryId={entryId} suppressErrorText={messageErrorText(message)} />
+      <PartsView parts={message.content} sessionId={sessionId} live={live} entryId={entryId} suppressErrorText={messageErrorText(message)} aborted={aborted} />
       {/* 消息级 stopReason 错误 banner（限流/额度主路径）；与 error part 文本相等时已去重 */}
       <MessageErrorBanner message={message} />
     </>
@@ -264,6 +267,9 @@ export const EntryBubble = memo(function EntryBubble({
   const showActions = message.role === "user" || message.role === "assistant";
   const originAgent = role === "assistant" && agentName !== null ? t("chat.messageBubble.originAgent", { name: agentName }) : null;
   const originDuration = role === "assistant" && duration !== null ? t("chat.messageBubble.originDuration", { dur: duration }) : null;
+  // 中断呈现同屏只留一个：头部徽标（点停止后的瞬态标记）在显示时不传正文行；徽标刷新即无，
+  // 落盘的 stopReason=aborted 由正文行承接
+  const aborted = role === "assistant" && message.stopReason === "aborted" && !interrupted;
   return (
     <BubbleShell
       role={role}
@@ -290,7 +296,7 @@ export const EntryBubble = memo(function EntryBubble({
         ) : undefined
       }
     >
-      <MessageContent message={message} sessionId={sessionId} live={false} entryId={entry.id} />
+      <MessageContent message={message} sessionId={sessionId} live={false} entryId={entry.id} aborted={aborted} />
     </BubbleShell>
   );
 });

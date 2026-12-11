@@ -36,7 +36,7 @@ import {
   handleProjectEngineDeath,
 } from "./api/background-task-ledger";
 import { sessionBackgroundRunning } from "./api/background-tasks";
-import { sseRoutes, setEventBus, sseConnectionCount } from "./api/sse";
+import { sseRoutes, setEventBus, sseConnectionCount, forgetCompacting } from "./api/sse";
 import { responseCompression } from "./api/response-compression";
 import { createDiagnosticsRoutes } from "./api/routes-diagnostics";
 import { buildEngineAdminRows, createEngineAdminRoutes, type EngineAdminRow } from "./api/routes-engines";
@@ -259,6 +259,9 @@ const detachTombstones = manager.onEvent((e) => {
     (e.type === "state_changed" && e.to === "stopped")
   ) {
     publishPermissionsInvalidated(eventBus, e.projectPath); // 保持项目级：T4 sessionResolvable 已兜兄弟会话重放
+    // 压缩进行中登记按会话划掉（2026-12 压缩界面）：进程内的压缩态随引擎进程消失，
+    // 每会话一个引擎进程，按会话清不误伤同项目仍在压缩的兄弟会话
+    forgetCompacting(e.projectPath, e.sessionPath);
     // 引擎死亡失效（spike §3.3 + §5.2 第二缺陷；multi-session-parallel 收缩为会话
     // 粒度）：三个信号 = 死亡引擎（e.sessionPath 键）死亡，其任务子会话被 owner-fd
     // 看门狗 ≤2s 连带杀死，该会话启动态回执可证明已死。只清该会话的账本快照 +

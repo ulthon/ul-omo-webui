@@ -295,3 +295,37 @@ describe("SSE 新连接回放窗口收敛（任务 8）", () => {
     expect(JSON.parse(gapFrame.data!)).toEqual({ from: 1000000, to: total })
   })
 })
+
+// 2026-12 压缩界面：无游标首访的回放窗口丢弃 compaction_progress（引擎在压缩摘要生成期间
+// 流式回传，扩展压缩每秒约 85 帧，对新连接无意义、只会把别的有用帧挤出窗口；进行态改由
+// replay_begin 的 compacting 名单恢复）。
+// 跳过不算截断、不触发 gap；带 Last-Event-ID 的续传回放不动。
+describe("新连接回放丢弃 compaction_progress（2026-12 压缩界面）", () => {
+  test("进度帧不占窗口、不算截断：窗口里只剩必放帧，无 gap", async () => {
+    const { bus, app } = makeApp()
+    for (let i = 1; i <= N + 50; i++) {
+      bus.publish(PROJ, { type: "compaction_progress", sessionId: "rpc-1", delta: "x", seq: i } as never)
+    }
+    bus.publish(PROJ, entryAppended("s1", 1) as never)
+    const res = await app.request("/api/events")
+    const blocks = await readSseBlocks(res.body!, 3)
+    expect(parseBlock(blocks[0]).event).toBe("replay_begin")
+    expect(JSON.parse(parseBlock(blocks[0]).data!)).toEqual({ after: 0, buffered: 1 })
+    expect(parseBlock(blocks[1]).event).toBe("entry_appended")
+    expect(parseBlock(blocks[2]).event).toBe("replay_done")
+    await res.body!.cancel()
+  })
+
+  test("带 Last-Event-ID 的续传回放不丢进度帧", async () => {
+    const { bus, app } = makeApp()
+    bus.publish(PROJ, { type: "compaction_progress", sessionId: "rpc-1", delta: "x" } as never)
+    bus.publish(PROJ, entryAppended("s1", 1) as never)
+    const res = await app.request("/api/events", { headers: { "Last-Event-ID": "0" } })
+    const blocks = await readSseBlocks(res.body!, 4)
+    expect(parseBlock(blocks[0]).event).toBe("replay_begin")
+    expect(parseBlock(blocks[1]).event).toBe("compaction_progress")
+    expect(parseBlock(blocks[2]).event).toBe("entry_appended")
+    expect(parseBlock(blocks[3]).event).toBe("replay_done")
+    await res.body!.cancel()
+  })
+})

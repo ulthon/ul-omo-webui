@@ -101,6 +101,8 @@ describe("store 锚点槽（#26）", () => {
           streamingEntryId: null,
           toolRuns: {},
           compacting: false,
+          compactionReason: null,
+          compactionProgress: "",
           sessionEvents: [],
           errors: [],
           receiptModel: null,

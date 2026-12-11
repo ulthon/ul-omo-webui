@@ -127,14 +127,14 @@ describe("stale_progress_bar 防线：end 帧丢失超时兜底", () => {
 });
 
 describe("⑥ 自动压缩轻提示（reason != manual）", () => {
-  test("threshold / overflow / reason 缺失 → info toast；manual 不弹", () => {
+  test("threshold / overflow 各出对应文案的 info toast；manual 不弹（文案与进行行同源）", () => {
     frame({ type: "compaction_start", reason: "threshold" }, 1);
-    expect(useUiStore.getState().toasts.at(-1)?.text).toBe(zh.chat.compact.autoStarted);
+    expect(useUiStore.getState().toasts.at(-1)?.text).toBe(zh.chat.compact.ongoingThreshold);
     expect(useUiStore.getState().toasts.at(-1)?.kind).toBe("info");
 
     useUiStore.setState({ toasts: [] });
     frame({ type: "compaction_start", reason: "overflow" }, 2);
-    expect(useUiStore.getState().toasts.at(-1)?.text).toBe(zh.chat.compact.autoStarted);
+    expect(useUiStore.getState().toasts.at(-1)?.text).toBe(zh.chat.compact.ongoingOverflow);
 
     useUiStore.setState({ toasts: [] });
     frame({ type: "compaction_start", reason: "manual" }, 3);

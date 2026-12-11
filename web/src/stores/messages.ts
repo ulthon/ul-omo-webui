@@ -98,9 +98,16 @@ export interface SessionMessages {
   /** 工具执行生命周期（事件驱动，todo 17 卡片消费） */
   toolRuns: Record<string, ToolRun>;
   /** 压缩进行中（docs08-r6 任务 18 ①：compaction_start/progress 置位、compaction_end
-   *  消除；消息流顶部进行条与水位环区消费。end 帧丢失时由 COMPACTING_FALLBACK_MS
-   *  超时兑底回落，进行条不永挂） */
+   *  消除；消息流尾部的压缩进行行消费。end 帧丢失时由 COMPACTING_FALLBACK_MS
+   *  超时兑底回落，进行行不永挂） */
   compacting: boolean;
+  /** 压缩触发原因（compaction_start 的 reason：overflow / threshold / pre_prompt /
+   *  manual / extension），进行行按原因出文案；未知或缺席为 null 走通用文案 */
+  compactionReason: string | null;
+  /** 压缩进度文字（compaction_progress 帧携带：引擎在压缩摘要生成期间流式回传，
+   *  扩展压缩与核心压缩都有，命令行版同口径：text 整替、delta 追加），进行行折叠展示；
+   *  不压缩恒空串 */
+  compactionProgress: string;
   /** 会话级事件行（r10 todo 7）：排队交接/压缩完成/模型切换回执三类 wire 事件的流内
    *  回看行，event-dispatch 转译追加；独立于 entries（服务端真相不可写，引擎 JSONL 无
    *  客户端写入口），最近一段整替的 setEntries 不冲掉——切页回来可见，非 toast 瞬态 UI。
@@ -271,11 +278,15 @@ interface MessagesState {
   beginReplayRecovery(): void;
   endReplayRecovery(): void;
   /** 压缩进行位置位/消除（docs08-r6 任务 18 ①，event-dispatch 由 compaction_* 帧转译）；
-   *  true 布防超时兑底（end 帧丢失自愈），false/会话清理拆防 */
-  setCompacting(sessionId: string, compacting: boolean): void;
+   *  true 布防超时兑底（end 帧丢失自愈），false/会话清理拆防。置位时写入触发原因并
+   *  清空进度文字，消除时两者一并清空 */
+  setCompacting(sessionId: string, compacting: boolean, reason?: string): void;
+  /** 压缩进度文字累积（progress 帧）：replace 为真整替（帧带 text），
+   *  否则追加（帧带 delta）；未在压缩中时 no-op */
+  appendCompactionProgress(sessionId: string, text: string, replace: boolean): void;
   /** 会话级事件行追加（r10 todo 7，event-dispatch 由三类 wire 事件转译）：锚点入列
    *  （事件行锚点化批：记当时消息流末条 entry id，渲染层插在锚后随流上移），重放窗口
-   *  重复帧由调用侧守卫（与 autoStarted toast 同守卫） */
+   *  重复帧由调用侧守卫（与压缩开始轻提示同守卫） */
   appendSessionEvent(
     sessionId: string,
     summary: SessionEventLine["summary"],
@@ -452,6 +463,8 @@ function emptySessionMessages(): SessionMessages {
     streamingEntryId: null,
     toolRuns: {},
     compacting: false,
+    compactionReason: null,
+    compactionProgress: "",
     sessionEvents: [],
     errors: [],
     receiptModel: null,
@@ -541,10 +554,11 @@ export function resolveRealEntryId(entries: ReadonlyArray<WireEntry>, startId: s
 }
 
 /** 压缩进行态兑底时长（docs08-r6 任务 18 ①，stale_progress_bar 防线）：end 帧丢失
- *  （连接断后重连重放不保证回放事件、服务重启等）时进行条不永挂——置位后该时长
- *  无 end 帧即自动回落。取值需覆盖同步 RPC 期限（server COMPACT_HTTP_TIMEOUT_MS 10s）
- *  + 引擎后台压缩完成的事件延迟（一次 LLM summarization 可达分钟级），取 90s。 */
-export const COMPACTING_FALLBACK_MS = 90_000;
+ *  （连接断后重连重放不保证回放事件、服务重启等）时进行行不永挂——置位后该时长
+ *  无 end 帧即自动回落。取值需覆盖一次 LLM summarization 的时长：大会话的溢出压缩
+ *  实测可达分钟级，90s 会在压缩真实进行中提前撤掉进行行；结束帧只在引擎进程死亡时
+ *  才会丢（服务端另有按会话清名单），故取 5 分钟。 */
+export const COMPACTING_FALLBACK_MS = 300_000;
 
 /** 409 校准重试链兜底时长（task-10 缺陷 F）：recalibrate 取数与重试 navigate 的有界
  *  等待下限；超时（取数悬挂/引擎无响应等）拆防 + errors.staleLeaf 常驻错误卡——切换
@@ -911,7 +925,7 @@ export const useMessagesStore = create<MessagesState>()((set, get) => {
       set({ replayRecovering: false });
     },
 
-    setCompacting: (sessionId, compacting) => {
+    setCompacting: (sessionId, compacting, reason) => {
       // 兑底布防/拆防先于 set：false 路径下 timer 里的 setCompacting(false) 不可重入
       if (compacting) {
         armCompactingFallback(sessionId);
@@ -920,8 +934,27 @@ export const useMessagesStore = create<MessagesState>()((set, get) => {
       }
       set((s) => {
         const cur = s.bySession[sessionId] ?? emptySessionMessages();
-        if (cur.compacting === compacting) return s;
-        return { bySession: { ...s.bySession, [sessionId]: { ...cur, compacting } } };
+        if (cur.compacting === compacting) {
+          // 已在压缩中又收到带原因的开始帧（如刷新恢复后回放窗口重播）：只补原因
+          if (!compacting || reason === undefined || cur.compactionReason === reason) return s;
+          return { bySession: { ...s.bySession, [sessionId]: { ...cur, compactionReason: reason } } };
+        }
+        return {
+          bySession: {
+            ...s.bySession,
+            [sessionId]: { ...cur, compacting, compactionReason: compacting ? (reason ?? null) : null, compactionProgress: "" },
+          },
+        };
+      });
+    },
+
+    appendCompactionProgress: (sessionId, text, replace) => {
+      set((s) => {
+        const cur = s.bySession[sessionId];
+        if (!cur || !cur.compacting) return s;
+        const next = replace ? text : cur.compactionProgress + text;
+        if (next === cur.compactionProgress) return s;
+        return { bySession: { ...s.bySession, [sessionId]: { ...cur, compactionProgress: next } } };
       });
     },
 
@@ -929,7 +962,7 @@ export const useMessagesStore = create<MessagesState>()((set, get) => {
       // 锚点入列（事件行锚点化批 2026-11-18）：事件发生时刻的消息流末条 entry id 记为
       // 锚（与提问卡 lastStreamEntryId 同口径）——渲染层插在锚条目后随消息流上移，不再
       // 恒钉列表底部（用户反馈：模型已切换提示应像 CLI 一样随消息上移）；id 单调递增
-      // 作流内 key。重放窗口重复帧由调用侧守卫（与 autoStarted toast 同守卫），此处
+      // 作流内 key。重放窗口重复帧由调用侧守卫（与压缩开始轻提示同守卫），此处
       // 不再按内容去重。
       const entries = useMessagesStore.getState().bySession[sessionId]?.entries ?? [];
       let anchorEntryId: string | null = null;

@@ -358,15 +358,20 @@ export const chat = {
     empty: "（暂无内容）",
   },
   // compact-run.ts 压缩成功 toast（终验 F2：本地拼装文案入域，{key, vars} 渲染）。
-  // 任务 18（压缩过程感）：ongoing=进行条（event-dispatch compaction_start/progress）；
-  // marker=流内摘要标记块（message-items compactionMarkerOf 派生，{summary}=首行）；
-  // autoStarted=自动压缩轻提示（reason!=manual 的 start 帧 toast）
+  // 任务 18（压缩过程感）：ongoing 系列=进行中文案（按触发原因区分，列表尾部的进行行与
+  // 自动压缩轻提示共用，见 compact-run.ts compactingTextKey）；
+  // marker=流内摘要标记块（message-items compactionMarkerOf 派生，{summary}=首行）
   compact: {
     done: "上下文已压缩：{before} → {after} tokens",
     doneBefore: "上下文已压缩（压缩前 {before} tokens）",
     ongoing: "正在压缩上下文…",
+    // 进行行按触发原因区分（compaction_start 的 reason；manual 与 extension 及未知走 ongoing）
+    ongoingOverflow: "上下文已超出上限，正在压缩…",
+    ongoingThreshold: "上下文接近上限，自动压缩中…",
+    ongoingPrePrompt: "下一条消息前先压缩上下文…",
+    progressExpand: "展开进度",
+    progressCollapse: "收起进度",
     marker: "上下文已压缩：{summary}",
-    autoStarted: "上下文接近上限，正在自动压缩…",
   },
   // 会话级事件行（r10 todo 7）：流内系统行（event-dispatch 转译，messages store
   // sessionEvents 持有）；queued 的 {text} 为首行截断片段（送达即撤）；压缩完成行

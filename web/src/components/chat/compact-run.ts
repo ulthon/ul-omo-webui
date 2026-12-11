@@ -26,6 +26,23 @@ export function broadcastUsageRefresh(): void {
   for (const listener of usageListeners) listener();
 }
 
+/** 压缩进行中文案键（2026-12 压缩界面）：按 compaction_start 的 reason 区分，与命令行版
+ *  CompactionStatusIndicator 的分工一致——overflow / pre_prompt / threshold 各有说法，
+ *  manual 与 extension 共用通用说法；未知或缺席回落通用文案。列表尾部的进行行与自动压缩
+ *  轻提示共用，同屏不会出现两种说法。 */
+export function compactingTextKey(reason: string | null): MessageKey {
+  switch (reason) {
+    case "overflow":
+      return "chat.compact.ongoingOverflow";
+    case "threshold":
+      return "chat.compact.ongoingThreshold";
+    case "pre_prompt":
+      return "chat.compact.ongoingPrePrompt";
+    default:
+      return "chat.compact.ongoing";
+  }
+}
+
 /**
  * 执行压缩并刷新消息/usage。消息刷新走游标增量（compaction 条目非 message 形态，
  * 渲染层过滤后列表视觉零变化；条目集与引擎状态保持一致）；usage 广播给订阅面

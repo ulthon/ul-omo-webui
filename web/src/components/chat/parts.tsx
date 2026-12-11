@@ -111,6 +111,18 @@ function UnsupportedCountLine({ count }: { count: number }) {
   );
 }
 
+/** 中断行（2026-12 压缩界面）：正文为空且 stopReason=aborted 的 assistant 条目（引擎压缩前
+ *  掐断在途消息的落盘形态）此前落入「N 个未支持内容块」兜底。文案复用气泡头部的「已中断」
+ *  （chat.messageBubble.interrupted）；头部徽标正在显示时调用方不传 aborted，同屏只留一个。 */
+function AbortedLine() {
+  const t = useT();
+  return (
+    <div data-testid="aborted-line" className="my-1 text-xs text-muted-foreground">
+      {t("chat.messageBubble.interrupted")}
+    </div>
+  );
+}
+
 /** 单个 part 分发；未知类型渲染占位 chip（docs08-r6 任务 10 ①） */
 export function PartView({
   part,
@@ -196,6 +208,7 @@ export function PartsView({
   live,
   entryId,
   suppressErrorText,
+  aborted,
 }: {
   parts?: WirePart[];
   sessionId: string;
@@ -204,7 +217,12 @@ export function PartsView({
   entryId?: string;
   /** 消息级 errorMessage：透传 PartView 去重 */
   suppressErrorText?: string;
+  /** 消息被中止且头部没有中断徽标时为真：正文无可见内容块改渲染「已中断」行 */
+  aborted?: boolean;
 }) {
+  if (aborted && (!parts || parts.length === 0 || parts.every((p) => !isRenderablePart(p)))) {
+    return <AbortedLine />;
+  }
   if (!parts || parts.length === 0) return null;
   if (parts.every((p) => !isRenderablePart(p))) {
     return <UnsupportedCountLine count={parts.length} />;

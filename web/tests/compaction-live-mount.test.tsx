@@ -5,8 +5,10 @@
  * {entry:{type:"compaction",id,summary,...}}），不用预置 store 状态。
  *
  * 修复面（19g）：
- * - 进行条 banner：start/progress 置位 → MessageList 挂载 data-testid=compacting-banner；
- *   end 消除。帧丢失由 COMPACTING_FALLBACK_MS 兑底（既有用例覆盖）。
+ * - 进行行：start/progress 置位 → MessageList 列表尾部挂载进行行（2026-12 压缩界面起
+ *   是真实列表条目、不再是顶部悬浮胶囊；happy-dom 无布局、虚拟列表不画行，以跟随锚点键
+ *   代理断言「进行行是合并结果的末项」）；end 消除。帧丢失由 COMPACTING_FALLBACK_MS
+ *   兜底（既有用例覆盖）。
  * - 摘要标记：entry_appended 白名单放行顶层 type:"compaction" 条目入列（修复前被
  *   isMemoryAppendedEntry 白名单丢弃——进行中页面永不出现标记块，仅刷新后才见）；
  *   compaction_end（status!=declined）补拉 GET messages 对账（帧丢失场景标记收敛）。
@@ -72,7 +74,7 @@ async function mountList(): Promise<void> {
 
 beforeEach(() => {
   resetDispatchState();
-  useMessagesStore.setState({ bySession: {} });
+  useMessagesStore.setState({ bySession: {}, followAnchors: {} });
   container = document.createElement("div");
   document.body.appendChild(container);
 });
@@ -87,16 +89,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("进行条 banner（19g 面一）：真实帧 → dispatch → 挂载", () => {
-  test("start/progress 置位挂载 banner；end 消除", async () => {
+describe("进行行（19g 面一延续）：真实帧 → dispatch → 挂载", () => {
+  test("start/progress 置位 → 进行行成为列表末项；end 消除", async () => {
+    useMessagesStore.getState().appendEntries(SID, [messageEntry("u1", "user")] as never);
     frame({ type: "compaction_start", reason: "manual", runId: "op-1" }, 1);
     frame({ type: "compaction_progress", runId: "op-1" }, 2);
     await mountList();
-    expect(document.querySelector('[data-testid="compacting-banner"]')).not.toBeNull();
+    expect(useMessagesStore.getState().followAnchors[SID]).toBe("__compacting");
 
     frame({ type: "compaction_end", reason: "manual", status: "completed", entryId: "bff18e87" }, 3);
     await act(async () => {});
-    expect(document.querySelector('[data-testid="compacting-banner"]')).toBeNull();
+    expect(useMessagesStore.getState().followAnchors[SID]).toBe("u1");
   });
 
   test("start 先于会话槽存在到达（槽缺席场景）同样置位并挂载", async () => {
@@ -104,7 +107,7 @@ describe("进行条 banner（19g 面一）：真实帧 → dispatch → 挂载",
     frame({ type: "compaction_start", reason: "threshold" }, 1);
     expect(useMessagesStore.getState().bySession[SID]?.compacting).toBe(true);
     await mountList();
-    expect(document.querySelector('[data-testid="compacting-banner"]')).not.toBeNull();
+    expect(useMessagesStore.getState().followAnchors[SID]).toBe("__compacting");
   });
 });
 

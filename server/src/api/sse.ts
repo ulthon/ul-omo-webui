@@ -24,8 +24,10 @@
  *     `replay_begin` / `replay_done`（data 为纯元数据非 {projectPath,event} 信封，
  *     id 取重放帧流水），客户端据其界定"单次恢复窗口"，窗口内抑制已落库段的
  *     无 id message_start 重播重建（配合 entry_appended 真实 id 消费收敛孪生）。
- *     实时扇出路径零改动，空重放不发标记，旧客户端未注册该事件类型时浏览器
- *     不派发、零影响；
+ *     实时扇出路径零改动；旧客户端未注册该事件类型时浏览器不派发、零影响。
+ *     2026-12 压缩界面起，replay_begin 的 data 可选携带 `compacting`（建连时刻仍在
+ *     压缩的会话名单，见下方「压缩进行中会话登记」）：名单非空时即使回放序列为空
+ *     （带游标的续传连接游标已追平）也发包夹标记，id 取当前游标；
  *   - 游标越界（早于服务端环形缓冲起点，或服务端重启后客户端游标超前）：
  *     先发一条 `event: gap`（data `{from, to}`，id = 当前续发基点）再从最旧
  *     可用事件续发——客户端收到 gap 必须对活动会话做全量重取（todo 14）；
@@ -139,6 +141,13 @@ export function setEventBus(bus: EventBus, options?: SseOptions): void {
     clearInterval(heartbeatTimer)
     heartbeatTimer = null
   }
+  // 压缩进行中登记：只对本总线上的帧有意义，换总线先退订旧监听并清空
+  if (detachCompactionTrack !== null) {
+    detachCompactionTrack()
+    detachCompactionTrack = null
+  }
+  compactingByProject.clear()
+  detachCompactionTrack = bus.subscribe(trackCompactionFrame)
   runtime = {
     bus,
     heartbeatMs: options?.heartbeatMs ?? 15000,
@@ -154,6 +163,91 @@ export function setEventBus(bus: EventBus, options?: SseOptions): void {
 
 let runtime: SseRuntime | null = null
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null
+
+/** 压缩进行中会话登记（2026-12 压缩界面）：前端的压缩进行态此前只靠回放里的
+ *  compaction_start 恢复；刷新是带游标的续传连接（?afterId=），开始帧在游标之前不会
+ *  回放，无游标首访又受 REPLAY_TAIL_WINDOW 挤占——进行态在服务端自己记下来，建连时
+ *  随 replay_begin 元数据下发（见 /events 处理器）。
+ *  - 登记：compaction_start 帧；划掉：compaction_end 帧；组合根在引擎进程死亡/回收/
+ *    停止时按会话调 forgetCompacting（每会话一个引擎进程，项目级墓碑会误清兄弟会话）；
+ *  - 兜底：登记超过 COMPACTION_TRACK_TTL_MS 的条目读取时丢弃（结束帧丢失且无死亡信号
+ *    的表项腐化）；
+ *  - 换总线即清空（setEventBus）：登记只对本总线上的帧有意义。 */
+interface CompactingEntry {
+  /** wire sessionId（routing handle），建连时经 durableLookup 解析成前端会话键 */
+  handle: string
+  sessionPath: string | undefined
+  reason: string
+  since: number
+}
+const compactingByProject = new Map<string, Map<string, CompactingEntry>>()
+const COMPACTION_TRACK_TTL_MS = 10 * 60_000
+let detachCompactionTrack: (() => void) | null = null
+
+function compactionTrackKey(sessionPath: string | undefined, handle: string | undefined): string {
+  return typeof sessionPath === "string" && sessionPath !== "" ? sessionPath : (handle ?? "")
+}
+
+/** 观察总线上的压缩起止帧，维护登记表（订阅者异常由总线吞掉，不阻断扇出）。 */
+function trackCompactionFrame(e: BridgeEvent): void {
+  const wire = e.event as { type?: unknown; reason?: unknown }
+  if (wire.type !== "compaction_start" && wire.type !== "compaction_end") return
+  const handle = wireSessionId(e)
+  const key = compactionTrackKey(e.sessionPath, handle)
+  if (key === "") return
+  let byKey = compactingByProject.get(e.projectPath)
+  if (wire.type === "compaction_end") {
+    if (byKey?.delete(key) === true) {
+      if (byKey.size === 0) compactingByProject.delete(e.projectPath)
+      log.info("compact", "track", { op: "end", proj: e.projectPath, sp: e.sessionPath, wire: handle })
+    }
+    return
+  }
+  if (byKey === undefined) {
+    byKey = new Map()
+    compactingByProject.set(e.projectPath, byKey)
+  }
+  byKey.set(key, {
+    handle: handle ?? "",
+    sessionPath: e.sessionPath,
+    reason: typeof wire.reason === "string" ? wire.reason : "",
+    since: Date.now(),
+  })
+  log.info("compact", "track", { op: "start", proj: e.projectPath, sp: e.sessionPath, wire: handle })
+}
+
+/** 组合根在引擎进程死亡/回收/停止时调用：按会话划掉登记（进程内的压缩态随进程消失）。 */
+export function forgetCompacting(projectPath: string, sessionPath: string | undefined): void {
+  const key = compactionTrackKey(sessionPath, undefined)
+  if (key === "") return
+  const byKey = compactingByProject.get(projectPath)
+  if (byKey === undefined) return
+  if (byKey.delete(key)) {
+    if (byKey.size === 0) compactingByProject.delete(projectPath)
+    log.info("compact", "track", { op: "forget", proj: projectPath, sp: sessionPath })
+  }
+}
+
+/** 建连时刻仍在压缩的会话名单：解析成前端会话键（durable id）。过期条目顺手清除；
+ *  身份解析不出的条目不下发（前端无从归属）。 */
+function compactingSnapshot(durableLookup: SseRuntime["durableLookup"]): Array<{ id: string; reason: string }> {
+  if (compactingByProject.size === 0) return []
+  const now = Date.now()
+  const out: Array<{ id: string; reason: string }> = []
+  for (const [projectPath, byKey] of compactingByProject) {
+    for (const [key, entry] of byKey) {
+      if (now - entry.since > COMPACTION_TRACK_TTL_MS) {
+        byKey.delete(key)
+        continue
+      }
+      const id = durableLookup?.(projectPath, entry.handle, entry.sessionPath)
+      if (id === undefined) continue
+      out.push({ id, reason: entry.reason })
+    }
+    if (byKey.size === 0) compactingByProject.delete(projectPath)
+  }
+  return out
+}
 
 /** 每个 SSE 连接独立的待发队列与游标位：慢消费者不影响其他连接，
  * 队列内顺序 = 游标顺序（publish 同步扇出入队；初始 gap/replay 帧先入队，
@@ -414,6 +508,9 @@ function filterStaleUiRequests(
  * 「可跳」类——终态由 entry_appended/message_end 表达，REST 尾窗可恢复已落库段）。
  * 只因窗口上限截断（循环未扫到头部）才报 truncated=true —— 中间帧主动跳过
  * 不算截断，不触发 gap（无恢复需求）。仅作用于无 Last-Event-ID 的新连接。
+ * 2026-12 压缩界面：compaction_progress 帧同样跳过（引擎在压缩摘要生成期间流式回传，
+ *  扩展压缩每秒约 85 帧、核心压缩收尾阶段也有成批帧，对新连接无意义、只会把别的有用帧
+ *  挤出窗口；进行态改由 replay_begin 的 compacting 名单恢复）。
  */
 function replayTailWindow(
   events: BridgeEvent[],
@@ -424,7 +521,9 @@ function replayTailWindow(
   let i = events.length - 1
   for (; i >= 0 && kept.length < limit; i--) {
     const e = events[i]
-    if ((e.event as { type?: unknown }).type === "message_update") {
+    const type = (e.event as { type?: unknown }).type
+    if (type === "compaction_progress") continue
+    if (type === "message_update") {
       const key = rawKey(e.projectPath, wireSessionId(e) ?? "")
       if (streamingSnapshots.has(key)) continue
       streamingSnapshots.add(key)
@@ -625,27 +724,38 @@ sseRoutes.get("/events", (c) => {
       )
       // docs08-r5 任务 5：单次恢复窗口界定标记。重放序列首尾各一条桥级帧，客户端在
       // 窗口内对"已落库段的无 id message_start 重播"抑制流式重建（身份收敛由前端
-      // entry_appended 真实 id 消费承担，见 messages store）。窗口只包夹实际重放的帧：
-      // 空 replay 不发标记；订阅后发布的实时帧恒在 done 之后（队列尾追加顺序保证），
-      // 实时扇出路径零改动。marker id 取重放帧流水（首/末条），Last-Event-ID 单调性
-      // 与 gap 语义不变；无会话身份，不过 matchesFilter（连接级帧，同 gap 口径）。
-      if (replayEvents.length > 0) {
+      // entry_appended 真实 id 消费承担，见 messages store）。订阅后发布的实时帧恒在
+      // done 之后（队列尾追加顺序保证），实时扇出路径零改动。marker id 取重放帧流水
+      // （首/末条），Last-Event-ID 单调性与 gap 语义不变；无会话身份，不过 matchesFilter
+      // （连接级帧，同 gap 口径）。
+      // 2026-12 压缩界面：建连时刻仍在压缩的会话名单随 begin 下发（字段仅在非空时携带，
+      // 加法兼容）；名单非空时即使重放序列为空（带游标的续传连接游标已追平）也发包夹
+      // 标记，id 取当前游标——名单先于回放帧生效，回放里更晚的结束帧会把它正确清掉。
+      const compactingNow = compactingSnapshot(durableLookup).filter(
+        (c) => sessionFilter === undefined || c.id === sessionFilter,
+      )
+      const sendMarkers = replayEvents.length > 0 || compactingNow.length > 0
+      if (sendMarkers) {
         conn.queue.push({
           kind: "marker",
           marker: "replay_begin",
-          id: replayEvents[0].id,
-          data: JSON.stringify({ after: afterId, buffered: replayEvents.length }),
+          id: replayEvents.length > 0 ? replayEvents[0].id : bus.latestId,
+          data: JSON.stringify({
+            after: afterId,
+            buffered: replayEvents.length,
+            ...(compactingNow.length > 0 ? { compacting: compactingNow } : {}),
+          }),
         })
       }
       for (const e of replayEvents) {
         if (!matchesFilter(e)) continue
         conn.queue.push({ kind: "event", event: e })
       }
-      if (replayEvents.length > 0) {
+      if (sendMarkers) {
         conn.queue.push({
           kind: "marker",
           marker: "replay_done",
-          id: replayEvents[replayEvents.length - 1].id,
+          id: replayEvents.length > 0 ? replayEvents[replayEvents.length - 1].id : bus.latestId,
           data: JSON.stringify({ count: replayEvents.length }),
         })
       }

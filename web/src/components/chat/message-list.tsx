@@ -18,7 +18,8 @@ import type { MemoryMarker, MemoryMarkerKind } from "@/lib/memory-entries";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/i18n/i18n";
-import { mergeMemoryItems, mergeQuestionCards, mergeSessionEventLines, mergeStreamErrors, isAnchorCoveredByRange, shouldShowStickyUser, stickyCandidateAboveViewport, ERROR_KIND_KEYS, type ChatListItem, type CompactionMarker, type ReflectionParkedNotice, type SessionEventLine, type StreamErrorItem, detectProjectionSwap } from "./message-items";
+import { mergeMemoryItems, mergeQuestionCards, mergeSessionEventLines, mergeStreamErrors, isAnchorCoveredByRange, shouldShowStickyUser, stickyCandidateAboveViewport, ERROR_KIND_KEYS, withCompactingRow, type ChatListItem, type CompactionMarker, type ReflectionParkedNotice, type SessionEventLine, type StreamErrorItem, detectProjectionSwap } from "./message-items";
+import { compactingTextKey } from "./compact-run";
 import type { SiblingPosition } from "./branch-path-data";
 import { classifyScrollSource, createRecordingScrollTo, decideFollowOnScroll, isUserDisengageKey, recordScrollWrite, type ScrollSource } from "./scroll-follow";
 import { CustomMessageBubble, EntryBubble, LoopGuardGroupBubble, RestoreDigestLine, StreamingBubble } from "./message-bubble";
@@ -67,6 +68,39 @@ export const MemoryMarkerBlock = memo(function MemoryMarkerBlock({ marker }: { m
       {open && marker.detail !== "" && (
         <div className="mt-0.5 max-h-48 overflow-y-auto rounded-md border bg-muted/30 px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap break-words text-muted-foreground">
           {marker.detail}
+        </div>
+      )}
+    </div>
+  );
+});
+
+/** 压缩进行行（2026-12 压缩界面，替代消息流顶部的悬浮胶囊）：列表尾部的真实条目，
+ *  跟随逻辑钉在它上面，刷新恢复后从页面加载起就在。转圈 + 按原因区分的灰字（命令行版
+ *  CompactionStatusIndicator 同分工）；进度文字（引擎流式生成压缩摘要时回传）默认折叠
+ *  三行、点击展开（收起态行高稳定，不扰动虚拟列表测量）。压缩结束行消失，compaction
+ *  标记条目接替同一位置。样式与 CompactionMarkerBlock 同族（weak 弱标记）。 */
+export const CompactingRow = memo(function CompactingRow({ reason, progress }: { reason: string | null; progress: string }) {
+  const [open, setOpen] = useState(false);
+  const t = useT();
+  return (
+    <div data-testid="compacting-row" className="my-0.5">
+      <div className="flex min-h-9 items-center gap-1.5 px-1.5 text-xs text-muted-foreground lg:min-h-0">
+        <Loader2 className="size-3.5 shrink-0 animate-spin text-primary" aria-hidden />
+        <span className="truncate">{t(compactingTextKey(reason))}</span>
+      </div>
+      {progress !== "" && (
+        <div className="px-1.5">
+          <div data-progress className={`whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground ${open ? "" : "line-clamp-3"}`}>
+            {progress}
+          </div>
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            aria-expanded={open}
+            className="mt-0.5 min-h-9 text-xs text-muted-foreground underline-offset-2 hover:underline lg:min-h-0"
+          >
+            {t(open ? "chat.compact.progressCollapse" : "chat.compact.progressExpand")}
+          </button>
         </div>
       )}
     </div>
@@ -285,6 +319,7 @@ const Row = memo(function Row({
   switchDisabled?: boolean;
 }) {
   if (item.kind === "streaming") return <StreamingBubble sessionId={sessionId} />;
+  if (item.kind === "compacting") return <CompactingRow reason={item.reason} progress={item.progress} />;
   if (item.kind === "memoryMarker") return <MemoryMarkerBlock marker={item.marker} />;
   if (item.kind === "customMessage") return <CustomMessageBubble sessionId={sessionId} entryId={item.entryId} />;
   if (item.kind === "restoreDigest") return <RestoreDigestLine digest={item.digest} />;
@@ -453,6 +488,16 @@ export function MessageList({
   // 流内错误卡（发送失败入流）：store 每会话错误尾部并入（重取不冲、带关闭钮），
   // 无错误时原样返回不建数组（mergeStreamErrors 内部口径）
   const streamErrors = useMessagesStore((s) => s.bySession[sessionId]?.errors);
+  // 压缩进行态（docs08-r6 任务 18 ①）：compaction_start/progress 置位、end 消除（帧丢失由
+  // store 兜底回落）。三个原始值分别订阅（对象选择器每次返回新引用会触发重渲）；
+  // 2026-12 压缩界面起由列表尾部的压缩进行行呈现，不再用顶部悬浮胶囊
+  const compacting = useMessagesStore((s) => s.bySession[sessionId]?.compacting ?? false);
+  const compactionReason = useMessagesStore((s) =>
+    s.bySession[sessionId]?.compacting ? (s.bySession[sessionId]?.compactionReason ?? null) : null,
+  );
+  const compactionProgress = useMessagesStore((s) =>
+    s.bySession[sessionId]?.compacting ? (s.bySession[sessionId]?.compactionProgress ?? "") : "",
+  );
   const mergedItems = useMemo(() => {
     // 耗时打点（2026-11-25 排查批）：整条合并链单次耗时，超帧预算时记入诊断日志
     const t0 = performance.now();
@@ -465,11 +510,8 @@ export function MessageList({
       streamErrors ?? [],
     );
     logSlowMergeTiming(performance.now() - t0, entries?.length ?? 0, out.length);
-    return out;
-  }, [items, entries, sessionEvents, pendingQuestions, resolvedSummaries, streamErrors]);
-  // 压缩进行态（docs08-r6 任务 18 ①）：compaction_start/progress 置位、end 消除
-  // （帧丢失由 store 兑底回落），消息流顶部浮条呈现
-  const compacting = useMessagesStore((s) => s.bySession[sessionId]?.compacting ?? false);
+    return withCompactingRow(out, compacting ? { reason: compactionReason, progress: compactionProgress } : null);
+  }, [items, entries, sessionEvents, pendingQuestions, resolvedSummaries, streamErrors, compacting, compactionReason, compactionProgress]);
 
   // 粘性用户条（docs08-r7 任务 11 建；r9 wave1 改视口锚定）：虚拟化行绝对定位，纯 CSS
   // sticky 不可行；判定复用既有 scroll 通道（不新增监听），几何用 TanStack 测量缓存
@@ -1038,22 +1080,13 @@ export function MessageList({
         fetchPage={(opts) => api.listMessages(sessionId, opts)}
       />
 
-      {/* 矮于视口时在途状态由顶部按钮承担（禁用 + 转圈），不再叠「同步历史…」浮条 */}
-      {((syncing && !shortOfViewport) || compacting) && (
+      {/* 矮于视口时在途状态由顶部按钮承担（禁用 + 转圈），不再叠「同步历史…」浮条。
+          压缩进行态不再在此悬浮：2026-12 压缩界面起是列表尾部的真实条目（CompactingRow） */}
+      {syncing && !shortOfViewport && (
         <div className={`pointer-events-none absolute left-1/2 flex -translate-x-1/2 flex-col items-center gap-1 ${stickyUser ? "top-10" : "top-2"}`}>
-          {compacting && (
-            <div
-              data-testid="compacting-banner"
-              className="rounded-full border bg-background px-3 py-1 text-xs text-muted-foreground shadow-sm"
-            >
-              {t("chat.compact.ongoing")}
-            </div>
-          )}
-          {syncing && (
-            <div className="rounded-full border bg-background px-3 py-1 text-xs text-muted-foreground shadow-sm">
-              {t("chat.messageList.syncing")}
-            </div>
-          )}
+          <div className="rounded-full border bg-background px-3 py-1 text-xs text-muted-foreground shadow-sm">
+            {t("chat.messageList.syncing")}
+          </div>
         </div>
       )}
 

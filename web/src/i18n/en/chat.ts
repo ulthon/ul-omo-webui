@@ -358,16 +358,22 @@ export const chat = {
     empty: "(no content)",
   },
   // compact-run.ts compact success toast (final-wave F2: locally assembled copy).
-  // Task 18 (compaction progress feel): ongoing = banner (event-dispatch
-  // compaction_start/progress); marker = in-stream summary block (message-items
-  // compactionMarkerOf, {summary} = first line); autoStarted = auto-compaction
-  // toast (start frame with reason != manual)
+  // Task 18 (compaction progress feel): ongoing* = in-progress wording (by trigger
+  // reason; shared by the in-list row and the auto-compaction toast, see compact-run.ts
+  // compactingTextKey); marker = in-stream summary block (message-items
+  // compactionMarkerOf, {summary} = first line)
   compact: {
     done: "Context compacted: {before} → {after} tokens",
     doneBefore: "Context compacted ({before} tokens before)",
     ongoing: "Compacting context…",
+    // In-progress row wording by trigger reason (compaction_start reason; manual, extension
+    // and unknown fall back to ongoing)
+    ongoingOverflow: "Context limit exceeded, compacting…",
+    ongoingThreshold: "Context nearing its limit, auto-compacting…",
+    ongoingPrePrompt: "Compacting context before the next message…",
+    progressExpand: "Show progress",
+    progressCollapse: "Hide progress",
     marker: "Context compacted: {summary}",
-    autoStarted: "Context nearing its limit; auto-compaction in progress…",
   },
   // Session-level event lines (r10 todo 7): in-stream system lines
   // (translated in event-dispatch, held in messages store sessionEvents);
