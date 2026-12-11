@@ -10,7 +10,7 @@
 //
 // attempted Set 为进程内存态：失败不重试；服务重启后同会话可能再试一次，
 // 属可接受上界（决策 9b，不加持久列）。
-import { readFileSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { join } from "node:path";
 import type { MetaDb } from "./db/meta";
 
@@ -105,53 +105,114 @@ function extractEntryText(content: unknown): string {
   return parts.join("\n").trim();
 }
 
-/** 逐行解析会话 jsonl，取 header durable id + 首条 user/assistant 消息文本；
- * 缺 header（未落盘/损坏）返回 null。 */
-export function parseSessionHead(content: string): SessionHeadMessages | null {
-  let durableId: string | null = null;
-  let userText: string | null = null;
-  let assistantText: string | null = null;
-  let hasAssistant = false;
-  for (const line of content.split("\n")) {
-    if (!line.trim()) continue;
+/** 首部解析的逐行折叠（parseSessionHead 与分块读取共用同一口径）：header durable id +
+ *  首条 user 文本 + 首条带文本的 assistant 消息。pushLine 返回 true = 三样已找齐。 */
+class SessionHeadFold {
+  durableId: string | null = null;
+  userText: string | null = null;
+  assistantText: string | null = null;
+  hasAssistant = false;
+
+  pushLine(line: string): boolean {
+    if (!line.trim()) return false;
     let entry: Record<string, unknown>;
     try {
       entry = JSON.parse(line) as Record<string, unknown>;
     } catch {
-      continue; // 尾部半行/损坏行跳过
+      return false; // 尾部半行/损坏行跳过
     }
     if (entry.type === "session") {
-      if (typeof entry.id === "string" && entry.id) durableId = entry.id;
-      continue;
+      if (typeof entry.id === "string" && entry.id) this.durableId = entry.id;
+      return false;
     }
-    if (entry.type !== "message") continue;
+    if (entry.type !== "message") return false;
     const message = entry.message as { role?: unknown; content?: unknown } | undefined;
-    if (!message || typeof message.role !== "string") continue;
-    if (message.role === "user" && userText === null) {
-      userText = extractEntryText(message.content);
+    if (!message || typeof message.role !== "string") return false;
+    if (message.role === "user" && this.userText === null) {
+      this.userText = extractEntryText(message.content);
     } else if (message.role === "assistant") {
-      hasAssistant = true;
+      this.hasAssistant = true;
       // 首条 assistant 常为 toolCall 无文本：取首条含文本的（标题素材更有效）
-      if (assistantText === null) {
+      if (this.assistantText === null) {
         const text = extractEntryText(message.content);
-        if (text) assistantText = text;
+        if (text) this.assistantText = text;
       }
     }
-    if (userText !== null && hasAssistant && assistantText !== null) break;
+    return this.userText !== null && this.hasAssistant && this.assistantText !== null;
   }
-  if (!durableId) return null;
-  return { durableId, userText, assistantText, hasAssistant };
+
+  result(): SessionHeadMessages | null {
+    if (!this.durableId) return null;
+    return { durableId: this.durableId, userText: this.userText, assistantText: this.assistantText, hasAssistant: this.hasAssistant };
+  }
 }
 
-/** 会话文件直读（缺失/不可读返回 null，不抛） */
+/** 逐行解析会话 jsonl，取 header durable id + 首条 user/assistant 消息文本；
+ * 缺 header（未落盘/损坏）返回 null。 */
+export function parseSessionHead(content: string): SessionHeadMessages | null {
+  const fold = new SessionHeadFold();
+  for (const line of content.split("\n")) {
+    if (fold.pushLine(line)) break;
+  }
+  return fold.result();
+}
+
+/** 首部读取的字节上限：首条 user 文本与首条带文本的 assistant 消息几乎总在文件开头，
+ *  超过上限还没找齐就按已找到的算（2026-12-11 之前每个回合落定都整读会话文件，读完才判断
+ *  要不要生成标题，255MB 的会话每个回合结束白卡 1–2 秒） */
+export const SESSION_HEAD_BYTES = 1024 * 1024;
+/** 首部分块读取的块大小 */
+const HEAD_READ_CHUNK_BYTES = 64 * 1024;
+
+/** 定长读取：读不满（文件比预期短）返回已读部分 */
+function readBytes(fd: number, position: number, length: number): Buffer {
+  const buf = Buffer.allocUnsafe(length);
+  let filled = 0;
+  while (filled < length) {
+    const n = readSync(fd, buf, filled, length - filled, position + filled);
+    if (n <= 0) break;
+    filled += n;
+  }
+  return filled === length ? buf : buf.subarray(0, filled);
+}
+
+/** 会话文件首部直读：从文件开头按块读取，三样找齐即停，最多读到 SESSION_HEAD_BYTES；
+ * 文件末尾无换行的最后一行与整读同样参与解析。缺失/不可读返回 null，不抛。 */
 export function readSessionHead(sessionPath: string): SessionHeadMessages | null {
-  let content: string;
+  let fd: number;
   try {
-    content = readFileSync(sessionPath, "utf8");
+    fd = openSync(sessionPath, "r");
   } catch {
     return null;
   }
-  return parseSessionHead(content);
+  try {
+    const fold = new SessionHeadFold();
+    const buf = Buffer.allocUnsafe(HEAD_READ_CHUNK_BYTES);
+    let pending = Buffer.alloc(0);
+    let pos = 0;
+    for (;;) {
+      const n = readSync(fd, buf, 0, buf.length, pos);
+      if (n <= 0) break;
+      pos += n;
+      const chunk = buf.subarray(0, n);
+      const seen = pending.length === 0 ? chunk : Buffer.concat([pending, chunk]);
+      let start = 0;
+      for (;;) {
+        const nl = seen.indexOf(0x0a, start);
+        if (nl === -1) break;
+        if (fold.pushLine(seen.toString("utf8", start, nl))) return fold.result();
+        start = nl + 1;
+      }
+      pending = Buffer.from(seen.subarray(start));
+      if (pos >= SESSION_HEAD_BYTES) return fold.result();
+    }
+    if (pending.length > 0) fold.pushLine(pending.toString("utf8"));
+    return fold.result();
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** 尾部读取字节上限（约 2000 tokens，计划 todo 2 钦定）：取会话内容末段做标题素材 */
@@ -203,15 +264,36 @@ export function parseSessionTail(content: string): SessionTailMessages | null {
   return { durableId, userText, assistantText };
 }
 
-/** 会话文件尾部直读（缺失/不可读返回 null，不抛） */
+/** 尾部读取的字节数：标题素材取末尾 SESSION_TAIL_CHARS 个字符，UTF-8 每字符最多 4 字节，
+ *  这一段一定包含它们 */
+const SESSION_TAIL_BYTES = SESSION_TAIL_CHARS * 4;
+/** 文件头（session header 行）读取上限：真实会话头一行最长约 3KB（含项目路径与会话名），留足余量 */
+const SESSION_HEADER_BYTES = 64 * 1024;
+
+/** 会话文件尾部直读：文件头读开头一段取 durable id，标题素材读末尾一段，拼起来交
+ * parseSessionTail（解析口径不变：末尾 8000 字符与整读一致）。缺失/不可读返回 null，不抛。 */
 export function readSessionTail(sessionPath: string): SessionTailMessages | null {
-  let content: string;
+  let fd: number;
   try {
-    content = readFileSync(sessionPath, "utf8");
+    fd = openSync(sessionPath, "r");
   } catch {
     return null;
   }
-  return parseSessionTail(content);
+  try {
+    const { size } = fstatSync(fd);
+    const tailLen = Math.min(size, SESSION_TAIL_BYTES);
+    const tail = tailLen > 0 ? readBytes(fd, size - tailLen, tailLen) : Buffer.alloc(0);
+    // 小文件时末尾段已是整个文件，不必再拼文件头
+    const content =
+      tailLen >= size
+        ? tail.toString("utf8")
+        : `${readBytes(fd, 0, Math.min(size, SESSION_HEADER_BYTES)).toString("utf8")}\n${tail.toString("utf8")}`;
+    return parseSessionTail(content);
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 // ---------------------------------------------------------------- prompt 与 HTTP
