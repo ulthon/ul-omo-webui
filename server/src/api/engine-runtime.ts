@@ -52,6 +52,7 @@ import {
 import { SenpiAdapter, encodeCwdToSessionDirName, isPromptWaitTimeoutError, isSessionReopenableError, type SenpiRpcClient } from "../adapter/senpi-adapter";
 import { STARTUP_PATIENCE_MS, type EngineManagerEvent, type EngineProcessManager } from "../engine/process-manager";
 import { ApiError } from "./http";
+import { followSessionLines, parseTailLine, readAllSessionLines, type SessionFollowState } from "./session-follow";
 import { THINKING_LEVEL_VALUES, type PreferredThinkingLevel } from "../conf/config-store";
 import { debugPerfOn } from "../conf/diagnostics-flags";
 import { logPerfSpan, projHash8, type PerfSpan } from "./perf";
@@ -474,32 +475,87 @@ export function mergeUpstreamIds(rows: EngineModelInfo[], agentDir: string): Eng
   });
 }
 
+/** 思考档跟随缓存项（2026-12-11）：level 为已提交到 state.offset 的结论（不含残行）；
+ *  文件变大只解析新增的完整行，不再整读——此前每次 ensureForSession 都整读会话文件，
+ *  255MB 会话一次 1–2 秒且无缓存。 */
+interface ThinkingLevelFollow {
+  mtimeMs: number;
+  size: number;
+  level: EngineThinkingLevel | undefined;
+  state: SessionFollowState;
+}
+
+/** 缓存条数上限（LRU，命中重插到队尾）；逐出只让该会话下次整读重建 */
+export const THINKING_LEVEL_CACHE_CAPACITY = 512;
+
+const sessionThinkingLevelCache = new Map<string, ThinkingLevelFollow>();
+
+/** 已解析条目 → 落定档（仅 type==="thinking_level_change" 且档名合法；其余 → undefined） */
+function thinkingLevelFromEntry(entry: unknown): EngineThinkingLevel | undefined {
+  const parsed = entry as { type?: unknown; thinkingLevel?: unknown } | null;
+  return parsed?.type === "thinking_level_change" &&
+    typeof parsed.thinkingLevel === "string" &&
+    (THINKING_LEVEL_VALUES as readonly string[]).includes(parsed.thinkingLevel)
+    ? (parsed.thinkingLevel as EngineThinkingLevel)
+    : undefined;
+}
+
+/** 单行 → 落定档（损坏行跳过，同 session-preview 容错口径） */
+function thinkingLevelFromLine(line: string): EngineThinkingLevel | undefined {
+  if (!line.includes("thinking_level_change")) return undefined;
+  try {
+    return thinkingLevelFromEntry(JSON.parse(line));
+  } catch {
+    return undefined;
+  }
+}
+
 /** 会话 jsonl 落定思考档直读（思考档三链 A）：取最后一条 thinking_level_change 条目
  *  的 level（合法档 ∈ THINKING_LEVEL_VALUES）；文件缺失/无记录/损坏返回 undefined。
  *  导出供单测。 */
 export function readSessionThinkingLevel(sessionPath: string): EngineThinkingLevel | undefined {
   try {
     if (!existsSync(sessionPath)) return undefined;
-    let level: EngineThinkingLevel | undefined;
-    for (const line of readFileSync(sessionPath, "utf8").split("\n")) {
-      if (!line.includes("thinking_level_change")) continue;
-      try {
-        const parsed = JSON.parse(line) as { type?: unknown; thinkingLevel?: unknown };
-        if (
-          parsed?.type === "thinking_level_change" &&
-          typeof parsed.thinkingLevel === "string" &&
-          (THINKING_LEVEL_VALUES as readonly string[]).includes(parsed.thinkingLevel)
-        ) {
-          level = parsed.thinkingLevel as EngineThinkingLevel;
-        }
-      } catch {
-        // 损坏行跳过（同 session-preview 容错口径）
-      }
+    const st = statSync(sessionPath);
+    const hit = sessionThinkingLevelCache.get(sessionPath);
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+      sessionThinkingLevelCache.delete(sessionPath); // LRU 触碰
+      sessionThinkingLevelCache.set(sessionPath, hit);
+      return hit.level;
     }
-    return level;
+    let level: EngineThinkingLevel | undefined;
+    let state: SessionFollowState;
+    const grown = hit ? followSessionLines(sessionPath, st, hit.state) : null;
+    if (hit && grown) {
+      level = hit.level;
+      for (const line of grown.lines) level = thinkingLevelFromLine(line) ?? level;
+      state = grown.state;
+    } else {
+      // 首次 / 文件被替换、原地重写、变小、短读：整读重建
+      const all = readAllSessionLines(sessionPath, st);
+      if (!all) return undefined;
+      for (const line of all.lines) level = thinkingLevelFromLine(line) ?? level;
+      state = all.state;
+    }
+    // 残行试探：末行暂无换行但已是完整条目时按它计（与此前整读处理无换行末行同口径）；
+    // 缓存里的 level 不含残行，残行换行后照常入账
+    const value = thinkingLevelFromEntry(parseTailLine(state.tail)) ?? level;
+    sessionThinkingLevelCache.delete(sessionPath);
+    sessionThinkingLevelCache.set(sessionPath, { mtimeMs: st.mtimeMs, size: st.size, level, state });
+    while (sessionThinkingLevelCache.size > THINKING_LEVEL_CACHE_CAPACITY) {
+      const oldest = sessionThinkingLevelCache.keys().next().value;
+      if (oldest === undefined) break;
+      sessionThinkingLevelCache.delete(oldest);
+    }
+    return value;
   } catch {
     return undefined;
   }
+}
+
+/** 清空思考档跟随缓存（单测隔离用） */
+export function clearSessionThinkingLevelCache(): void {
+  sessionThinkingLevelCache.clear();
 }
 
 /** CLI 收藏条目（思考档三链 C）：模型归一 "provider/model" + 收藏时的思考档（无后缀

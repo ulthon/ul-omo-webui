@@ -5,7 +5,7 @@
 //   idle；(c) 「服务重启」（清磁盘缓存重读 jsonl）后状态恢复——第四态纯磁盘派生不依赖内存；
 // - running/waiting 不被后台态覆盖（三态既有语义不动）。
 import { describe, expect, test, afterEach } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
@@ -13,7 +13,13 @@ import type { EngineGateway, ServerSessionRunState } from "../src/api/engine-run
 import { createSessionRoutes } from "../src/api/routes-session";
 import { openMetaDb } from "../src/db/meta";
 import type { EngineSessionSummary } from "../src/adapter/engine-adapter";
-import { clearBackgroundStateCache, hasRunningBackgroundTask } from "../src/api/background-tasks";
+import {
+  BACKGROUND_STATE_CACHE_CAPACITY,
+  clearBackgroundStateCache,
+  hasRunningBackgroundTask,
+  invalidateBackgroundStateOnEngineDeath,
+  sessionBackgroundRunning,
+} from "../src/api/background-tasks";
 
 // ---------------------------------------------------------------- 纯函数
 
@@ -217,5 +223,143 @@ describe("GET /api/sessions 第四态派生", () => {
     engines.runStateMap = new Map([[path, "running"]]);
     const body2 = await (await app.request(`/api/sessions?project=${encodeURIComponent(dir)}`)).json();
     expect(body2.sessions[0].runState).toBe("running");
+  });
+});
+
+// ---------------------------------------------------------------- 增量读（2026-12-11）
+
+/** 本进程累计读取字节数（/proc/self/io，仅 Linux）；读不到返回 null，断言跳过 */
+function rchar(): number | null {
+  try {
+    const m = /^rchar: (\d+)/m.exec(readFileSync("/proc/self/io", "utf8"));
+    return m ? Number(m[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 约 200KB 的无关对话条目行 */
+function fillerLine(): string {
+  return JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "x".repeat(200_000) }] } });
+}
+
+function bigSession(dir: string, tailLines: string[]): { path: string; size: number } {
+  const path = join(dir, "big.jsonl");
+  writeFileSync(path, [...Array.from({ length: 40 }, fillerLine), ...tailLines].join("\n") + "\n");
+  return { path, size: statSync(path).size };
+}
+
+const runningReceipt = (callId: string, taskId: string) =>
+  toolResultLine(callId, { run_in_background: true, status: "running", task_id: taskId });
+
+describe("sessionBackgroundRunning 增量读（2026-12-11，UA3 发消息卡顿修复）", () => {
+  test("追加后只读新增部分（读取量远小于文件大小），结论随新增回执更新", () => {
+    const dir = mkdtempSync(join(tmpdir(), "bg-incremental-"));
+    cleanup.push(dir);
+    const { path, size } = bigSession(dir, [runningReceipt("call_1", "st_1")]);
+    expect(sessionBackgroundRunning(path)).toBe(true);
+
+    const before = rchar();
+    appendFileSync(path, toolResultLine("call_2", { run_in_background: true, status: "pending", task_id: "st_2" }) + "\n");
+    expect(sessionBackgroundRunning(path)).toBe(true);
+    appendFileSync(path, completionStructuredLine("st_1") + "\n");
+    expect(sessionBackgroundRunning(path)).toBe(true); // st_2 仍在途
+    appendFileSync(path, completionStructuredLine("st_2") + "\n");
+    expect(sessionBackgroundRunning(path)).toBe(false);
+    const after = rchar();
+
+    if (before !== null && after !== null) {
+      // 三次追加共几百字节：只读文件头指纹、锚点与新增字节；整读一遍是 size 字节
+      expect(after - before).toBeLessThan(size / 10);
+    }
+  });
+
+  test("撕裂写入：半条回执不生效，补齐未换行即生效，每一步与整读纯函数结论一致", () => {
+    const dir = mkdtempSync(join(tmpdir(), "bg-torn-"));
+    cleanup.push(dir);
+    const path = join(dir, "torn.jsonl");
+    writeFileSync(path, toolResultLine("call_0", { run_in_background: false, status: "completed", task_id: "st_0" }) + "\n");
+    expect(sessionBackgroundRunning(path)).toBe(false);
+
+    const spawn = runningReceipt("call_1", "st_1");
+    const cut = Math.floor(spawn.length / 2);
+    appendFileSync(path, spawn.slice(0, cut));
+    expect(sessionBackgroundRunning(path)).toBe(false);
+    expect(hasRunningBackgroundTask(readFileSync(path, "utf8"))).toBe(false);
+
+    appendFileSync(path, spawn.slice(cut)); // 条目完整但还没换行
+    expect(sessionBackgroundRunning(path)).toBe(true);
+    expect(hasRunningBackgroundTask(readFileSync(path, "utf8"))).toBe(true);
+
+    appendFileSync(path, "\n");
+    expect(sessionBackgroundRunning(path)).toBe(true);
+
+    const done = completionTextLine("st_1");
+    appendFileSync(path, done.slice(0, done.length - 5) + "\n"); // 撕裂的完成通知 → 垃圾行跳过
+    expect(sessionBackgroundRunning(path)).toBe(true);
+    expect(hasRunningBackgroundTask(readFileSync(path, "utf8"))).toBe(true);
+
+    appendFileSync(path, done + "\n");
+    expect(sessionBackgroundRunning(path)).toBe(false);
+    // 后到的终态回执覆盖启动态（duplicated-terminal）
+    appendFileSync(path, toolResultLine("call_1", { run_in_background: true, status: "completed", task_id: "st_1" }) + "\n");
+    expect(sessionBackgroundRunning(path)).toBe(false);
+  });
+
+  test("文件被同开头的另一文件替换（rename）→ 整读重建，结论以新文件为准", () => {
+    const dir = mkdtempSync(join(tmpdir(), "bg-replaced-"));
+    cleanup.push(dir);
+    const head = JSON.stringify({ type: "session", id: "s1" }) + "\n";
+    const path = join(dir, "s.jsonl");
+    writeFileSync(path, head + runningReceipt("call_1", "st_1") + "\n");
+    expect(sessionBackgroundRunning(path)).toBe(true);
+
+    const other = join(dir, "other.jsonl");
+    writeFileSync(other, head + JSON.stringify({ type: "message", message: { role: "user", content: [] } }) + "\n");
+    renameSync(other, path);
+    expect(sessionBackgroundRunning(path)).toBe(false);
+  });
+
+  test("清缓存与引擎死亡失效都丢弃增量状态：下一次整读重建，结论不变", () => {
+    const dir = mkdtempSync(join(tmpdir(), "bg-rebuild-"));
+    cleanup.push(dir);
+    const { path, size } = bigSession(dir, [runningReceipt("call_1", "st_1")]);
+    expect(sessionBackgroundRunning(path)).toBe(true);
+
+    const beforeClear = rchar();
+    clearBackgroundStateCache();
+    expect(sessionBackgroundRunning(path)).toBe(true);
+    const afterClear = rchar();
+    if (beforeClear !== null && afterClear !== null) expect(afterClear - beforeClear).toBeGreaterThanOrEqual(size);
+
+    // 引擎死亡冻结：指纹未变 → false；文件追加新回执后解除抑制并整读重建
+    invalidateBackgroundStateOnEngineDeath([path]);
+    expect(sessionBackgroundRunning(path)).toBe(false);
+    const beforeDeath = rchar();
+    appendFileSync(path, runningReceipt("call_2", "st_2") + "\n");
+    expect(sessionBackgroundRunning(path)).toBe(true);
+    const afterDeath = rchar();
+    if (beforeDeath !== null && afterDeath !== null) expect(afterDeath - beforeDeath).toBeGreaterThanOrEqual(size);
+  });
+
+  test("缓存上限：超过上限逐出最久未用的条目，再次访问时整读重建", () => {
+    const dir = mkdtempSync(join(tmpdir(), "bg-lru-"));
+    cleanup.push(dir);
+    const { path, size } = bigSession(dir, [runningReceipt("call_1", "st_1")]);
+    expect(sessionBackgroundRunning(path)).toBe(true);
+
+    for (let i = 0; i < BACKGROUND_STATE_CACHE_CAPACITY; i++) {
+      const tiny = join(dir, `t${i}.jsonl`);
+      writeFileSync(tiny, '{"a":1}\n');
+      expect(sessionBackgroundRunning(tiny)).toBe(false);
+    }
+
+    const before = rchar();
+    expect(sessionBackgroundRunning(path)).toBe(true);
+    const after = rchar();
+    if (before !== null && after !== null) {
+      // 被逐出后无增量状态：整读重建（未被逐出则命中缓存零读取）
+      expect(after - before).toBeGreaterThanOrEqual(size);
+    }
   });
 });

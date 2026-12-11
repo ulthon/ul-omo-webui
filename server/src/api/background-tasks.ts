@@ -12,7 +12,13 @@
 // - 完成通知任意到达即终局化（web 不校验通知 status 词表，覆盖回执启动态）；
 // - 启动态判定宁漏勿错：details 缺失 / task_id 缺失 / 字段类型不符一律不计入
 //   （web 同款字段级窄化），畸形行（非 JSON / 非 Message entry）静默跳过。
-import { existsSync, readFileSync, statSync } from "node:fs";
+//
+// 2026-12-11（UA3 发消息卡 9–12 秒定因）：sessionBackgroundRunning 原先文件一变就整读
+// 整解析（255MB 会话每遍 1–2 秒），而空闲回收判定每条引擎 wire 事件都会调它、回合中
+// 引擎持续追加，mtime+size 缓存几乎每次失效。现改为按字节偏移只解析新增的完整行
+// （session-follow.ts），逐行口径抽成 BackgroundTaskFold 供纯函数与增量读共用。
+import { existsSync, statSync } from "node:fs";
+import { followSessionLines, parseTailLine, readAllSessionLines, type SessionFollowState } from "./session-follow";
 
 /** 启动态回执的合法 status 词表（与 web subagent-data dispatched 判定一致） */
 const STARTUP_STATUSES = new Set(["running", "pending"]);
@@ -59,66 +65,114 @@ function completionTaskId(entry: Record<string, unknown>): string | undefined {
 }
 
 /**
- * 会话 jsonl 文本 → 是否存在未终局的后台任务（纯函数，逐行容错）。
- * 口径：任一 toolResult 回执启动态（run_in_background===true 且 status∈{running,pending}
- * 且 task_id 非空）且无同 task_id 完成通知 → true。同 toolCallId 后到回执覆盖先到
- * （重复回执 / 后到的真终态回执都按最后一条计，duplicated-terminal 对抗类）。
+ * 后台任务折叠状态（2026-12-11 起纯函数与增量读共用同一份逐行归约——两条路径的
+ * 结论必须一致，口径只此一处）。pushLine 收原始行（未 trim），pushEntry 收已解析条目。
  */
-export function hasRunningBackgroundTask(jsonlText: string): boolean {
+class BackgroundTaskFold {
   // toolCallId → 启动态回执的 taskId（后到覆盖；非启动态回执覆盖即清除）
-  const startupByCall = new Map<string, string>();
-  const completions = new Set<string>();
-  for (const line of jsonlText.split("\n")) {
-    const trimmed = line.trim();
-    if (trimmed === "") continue;
+  private readonly startupByCall = new Map<string, string>();
+  private readonly completions = new Set<string>();
+
+  pushLine(rawLine: string): void {
+    const trimmed = rawLine.trim();
+    if (trimmed === "") return;
     let entry: unknown;
     try {
       entry = JSON.parse(trimmed);
     } catch {
-      continue; // 垃圾行 / 撕裂尾行：与 web entries 消费同款静默容错
+      return; // 垃圾行 / 撕裂尾行：与 web entries 消费同款静默容错
     }
+    this.pushEntry(entry);
+  }
+
+  pushEntry(entry: unknown): void {
     const e = obj(entry);
-    if (!e) continue;
+    if (!e) return;
     if (e.customType === "omo-senpi:wake") {
       const content = typeof e.content === "string" ? e.content : "";
-      if (!content.startsWith("task completion")) continue;
+      if (!content.startsWith("task completion")) return;
       const taskId = completionTaskId(e);
-      if (taskId) completions.add(taskId);
-      continue;
+      if (taskId) this.completions.add(taskId);
+      return;
     }
     const msg = obj(e.message);
     if (!msg || msg.role !== "toolResult" || typeof msg.toolCallId !== "string" || msg.toolCallId === "") {
-      continue;
+      return;
     }
     const details = obj(msg.details);
     if (!details) {
-      startupByCall.delete(msg.toolCallId);
-      continue;
+      this.startupByCall.delete(msg.toolCallId);
+      return;
     }
     const bg = details.run_in_background === true;
     const status = str(details.status);
     const taskId = str(details.task_id);
     if (bg && status != null && STARTUP_STATUSES.has(status) && taskId != null) {
-      startupByCall.set(msg.toolCallId, taskId);
+      this.startupByCall.set(msg.toolCallId, taskId);
     } else {
-      startupByCall.delete(msg.toolCallId);
+      this.startupByCall.delete(msg.toolCallId);
     }
   }
-  for (const taskId of startupByCall.values()) {
-    if (!completions.has(taskId)) return true;
+
+  get running(): boolean {
+    for (const taskId of this.startupByCall.values()) {
+      if (!this.completions.has(taskId)) return true;
+    }
+    return false;
   }
-  return false;
+
+  /** 残行试探：残行此刻若已是完整 JSON 条目，按「它成立」给出结论（与整读把无换行末行
+   *  一并处理同口径）。试探不改已提交状态；残行真正换行后仍会正常入账（幂等）。 */
+  runningWithTail(tail: Buffer): boolean {
+    if (tail.length === 0) return this.running;
+    const parsed = parseTailLine(tail);
+    if (parsed === undefined) return this.running;
+    const probe = new BackgroundTaskFold();
+    for (const [call, taskId] of this.startupByCall) probe.startupByCall.set(call, taskId);
+    for (const taskId of this.completions) probe.completions.add(taskId);
+    probe.pushEntry(parsed);
+    return probe.running;
+  }
+}
+
+/**
+ * 会话 jsonl 文本 → 是否存在未终局的后台任务（纯函数，逐行容错；增量读的对照基准）。
+ * 口径：任一 toolResult 回执启动态（run_in_background===true 且 status∈{running,pending}
+ * 且 task_id 非空）且无同 task_id 完成通知 → true。同 toolCallId 后到回执覆盖先到
+ * （重复回执 / 后到的真终态回执都按最后一条计，duplicated-terminal 对抗类）。
+ */
+export function hasRunningBackgroundTask(jsonlText: string): boolean {
+  const fold = new BackgroundTaskFold();
+  for (const line of jsonlText.split("\n")) fold.pushLine(line);
+  return fold.running;
 }
 
 /** 磁盘缓存项：mtime+size 未变不重读（列表每次刷新都过一遍所有会话行，jsonl 全量
- *  解析代价须摊销；服务重启后缓存为空自然重读——第四态恢复不依赖内存态）。 */
+ *  解析代价须摊销；服务重启后缓存为空自然重读——第四态恢复不依赖内存态）。
+ *  2026-12-11 起缓存项自带增量跟随状态：文件变大只解析新增的完整行（fold 为已提交的
+ *  折叠状态，不含残行），不再整读。跟随状态缺席时下一次变化走整读重建。 */
 interface CacheEntry {
   mtimeMs: number;
   size: number;
   value: boolean;
+  follow?: { state: SessionFollowState; fold: BackgroundTaskFold };
 }
 
+/** 缓存条数上限（LRU，命中重插到队尾）：会话列表每次刷新都会过一遍全部会话行，
+ *  逐出只是让该会话下次整读重建，不影响正确性。 */
+export const BACKGROUND_STATE_CACHE_CAPACITY = 512;
+
 const cache = new Map<string, CacheEntry>();
+
+function cachePut(path: string, entry: CacheEntry): void {
+  cache.delete(path);
+  cache.set(path, entry);
+  while (cache.size > BACKGROUND_STATE_CACHE_CAPACITY) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
 
 /** 单会话 jsonl → 是否后台运行中（文件缺失/读失败/超时外的任何异常 → false，绝不炸列表）。 */
 export function sessionBackgroundRunning(sessionPath: string): boolean {
@@ -128,9 +182,27 @@ export function sessionBackgroundRunning(sessionPath: string): boolean {
     // 引擎死亡冻结：死亡时刻指纹未变 → 该回执对应的任务子会话可证明已死（spike §4）
     if (frozenByEngineDeath(sessionPath, st)) return false;
     const hit = cache.get(sessionPath);
-    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.value;
-    const value = hasRunningBackgroundTask(readFileSync(sessionPath, "utf8"));
-    cache.set(sessionPath, { mtimeMs: st.mtimeMs, size: st.size, value });
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+      cachePut(sessionPath, hit); // LRU 触碰
+      return hit.value;
+    }
+    let fold: BackgroundTaskFold;
+    let state: SessionFollowState;
+    const grown = hit?.follow ? followSessionLines(sessionPath, st, hit.follow.state) : null;
+    if (hit?.follow && grown) {
+      for (const line of grown.lines) hit.follow.fold.pushLine(line);
+      fold = hit.follow.fold;
+      state = grown.state;
+    } else {
+      // 首次 / 无跟随状态 / 文件被替换、原地重写、变小、短读（followSessionLines 返回 null）：整读重建
+      const all = readAllSessionLines(sessionPath, st);
+      if (!all) return false;
+      fold = new BackgroundTaskFold();
+      for (const line of all.lines) fold.pushLine(line);
+      state = all.state;
+    }
+    const value = fold.runningWithTail(state.tail);
+    cachePut(sessionPath, { mtimeMs: st.mtimeMs, size: st.size, value, follow: { state, fold } });
     return value;
   } catch {
     return false;
