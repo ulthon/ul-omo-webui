@@ -37,6 +37,7 @@ import {
 } from "./api/background-task-ledger";
 import { sessionBackgroundRunning } from "./api/background-tasks";
 import { sseRoutes, setEventBus, sseConnectionCount } from "./api/sse";
+import { responseCompression } from "./api/response-compression";
 import { createDiagnosticsRoutes } from "./api/routes-diagnostics";
 import { buildEngineAdminRows, createEngineAdminRoutes, type EngineAdminRow } from "./api/routes-engines";
 import {
@@ -341,6 +342,11 @@ app.get("/api/health", (c) => c.json({ ok: true }));
 // 请求级流量计量（docs08 批次任务 28）：实例已在事件桥装配前创建（见上方），
 // 此处挂中间件
 app.use("/api/*", trafficMiddleware(trafficMeter));
+
+// 响应压缩（2026-12-11 弱网排查）：接口 JSON 与静态资源按浏览器声明压 gzip/deflate；实时
+// 事件流与字节流下载不压（见 responseCompression）。挂在计量之后：计量的是压缩后实际写出
+// 的字节；业务路由与静态资源都在它之后注册，全部经过它
+app.use("*", responseCompression());
 
 // 业务路由（todo 9）。SSE 事件桥（todo 10）由后续任务统一收口挂载。
 // configs（todo 4）：全局目录取 UL_OMO_WEBUI_CONFIG_DIR / ~/.config/ul-omo-webui/；
