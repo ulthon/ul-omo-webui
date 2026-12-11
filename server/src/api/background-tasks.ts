@@ -195,7 +195,7 @@ export function sessionBackgroundRunning(sessionPath: string): boolean {
       state = grown.state;
     } else {
       // 首次 / 无跟随状态 / 文件被替换、原地重写、变小、短读（followSessionLines 返回 null）：整读重建
-      const all = readAllSessionLines(sessionPath, st);
+      const all = readAllSessionLines(sessionPath, st, "background");
       if (!all) return false;
       fold = new BackgroundTaskFold();
       for (const line of all.lines) fold.pushLine(line);

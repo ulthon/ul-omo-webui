@@ -24,6 +24,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, r
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { SessionManager } from "@code-yeongyu/senpi";
 import { encodeCwdToSessionDirName } from "../adapter/senpi-adapter";
+import { logWholeSessionRead } from "../obs/session-io";
 import { agentDir as defaultAgentDir } from "../config";
 import { ApiError, parseJsonBody, route } from "./http";
 import { validateProjectInput } from "./paths";
@@ -56,7 +57,10 @@ interface SessionHeaderLine {
 }
 
 function readHeaderLine(sessionFile: string): SessionHeaderLine {
+  const startedAt = Date.now();
   const content = readFileSync(sessionFile, "utf-8");
+  // 重绑要把整个文件搬到新位置，整读是必要的；留痕让「还有谁在整读」查得到
+  logWholeSessionRead("rebind", sessionFile, Buffer.byteLength(content), Date.now() - startedAt);
   const newline = content.indexOf("\n");
   const firstLine = newline === -1 ? content : content.slice(0, newline);
   let parsed: unknown;

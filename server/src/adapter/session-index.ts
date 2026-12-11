@@ -40,6 +40,7 @@ import {
   reasoningTokensOf,
 } from "./session-line";
 import type { CompactionScan, CompactionSummaryRow } from "./session-line";
+import { logWholeSessionRead } from "../obs/session-io";
 
 /** 索引里的一行：条目身份与字节区间，外加树投影/压缩扫描要用的派生字段 */
 export interface IndexedEntry {
@@ -266,10 +267,12 @@ async function loadIndex(path: string): Promise<SessionIndex> {
       }
     }
     if (!idx) {
+      const startedAt = Date.now();
       idx = newIndex(path);
       idx.size = await indexRange(fh, idx, 0, st.size);
       idx.builtAt = Date.now();
       stats.builds++;
+      logWholeSessionRead("index", path, st.size, Date.now() - startedAt);
     } else if (st.size > idx.size) {
       idx.size = await indexRange(fh, idx, idx.size, st.size);
       stats.updates++;

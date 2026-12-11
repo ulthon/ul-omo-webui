@@ -216,6 +216,26 @@ function countSseEvents(chunk: Uint8Array): number {
   return n;
 }
 
+/** 历史窗口读取留痕（2026-12-11 弱网排查面）：GET /api/sessions/:id/messages 成功时记一行，
+ *  与 [messages] full 同族、互补——整份请求那行已带 entries/bytes/ms，这里补窗口读取的
+ *  字节数与服务端耗时，配合浏览器上报的 [fe.perf] messages（端到端耗时）即可分清
+ *  「服务端慢」还是「传输慢」。kind 取自查询参数：before=向更早翻页，cursor=增量，无参=尾窗。
+ *  ms = 路由处理耗时。响应没有 content-length 时字节数要到流结束才知道，此时多记 wireMs
+ *  （最后一个字节刚交给连接的时刻）；本服务的 JSON 响应到这一步都还没有长度，实际都会带 wireMs。 */
+function logMessagesWindow(c: Context, res: Response, bytes: number, ms: number, streamed: boolean, wireMs: number): void {
+  if (c.req.query("full") !== undefined) return; // full=1 已有 [messages] full 行
+  const kind = c.req.query("before") !== undefined ? "before" : c.req.query("cursor") !== undefined ? "cursor" : "tail";
+  const session = c.req.path.split("/")[3] ?? "";
+  log.info("messages", "window", {
+    session: session.slice(0, 8),
+    kind,
+    bytes,
+    ms,
+    ...(streamed ? { wireMs } : {}),
+    enc: res.headers.get("content-encoding") ?? "-",
+  });
+}
+
 /** 请求级计量中间件：挂在 /api/* 鉴权之后、业务路由之前 */
 export function trafficMiddleware(meter: TrafficMeter): MiddlewareHandler {
   return async (c, next) => {
@@ -225,6 +245,8 @@ export function trafficMiddleware(meter: TrafficMeter): MiddlewareHandler {
     const endpoint = endpointKeyOf(c);
     const reqBytes = Number(c.req.header("content-length") ?? 0) || 0;
     const isSse = (res.headers.get("content-type") ?? "").includes("text/event-stream");
+    const handledMs = Date.now() - startedAt;
+    const isWindow = endpoint === "/api/sessions/:id/messages" && res.status === 200 && !isSse;
     const contentLength = res.headers.get("content-length");
     if (contentLength !== null) {
       const resBytes = Number(contentLength) || 0;
@@ -232,6 +254,7 @@ export function trafficMiddleware(meter: TrafficMeter): MiddlewareHandler {
         meter.recordSse(endpoint, resBytes, 0, Date.now() - startedAt);
       } else {
         meter.record(endpoint, reqBytes, resBytes);
+        if (isWindow) logMessagesWindow(c, res, resBytes, handledMs, false, handledMs);
       }
       return;
     }
@@ -246,6 +269,7 @@ export function trafficMiddleware(meter: TrafficMeter): MiddlewareHandler {
         meter.recordSse(endpoint, bytes, events, Date.now() - startedAt);
       } else {
         meter.record(endpoint, reqBytes, bytes);
+        if (isWindow) logMessagesWindow(c, res, bytes, handledMs, true, Date.now() - startedAt);
       }
     }, isSse ? (bytes, events) => meter.noteSseChunk(bytes, events) : undefined), res);
   };

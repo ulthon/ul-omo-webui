@@ -12,6 +12,7 @@
 //   试探，口径与整读纯函数把无换行末行一并处理一致。
 import { closeSync, openSync, readFileSync, readSync } from "node:fs";
 import type { Stats } from "node:fs";
+import { logWholeSessionRead } from "../obs/session-io";
 
 /** 文件头指纹字节数（原始字节比对） */
 const HEAD_BYTES = 256;
@@ -73,14 +74,21 @@ function anchorBefore(anchor: Buffer, seen: Buffer): Buffer {
 }
 
 /** 整读建立基线：返回当前全部完整行与初始状态（残行留在 state.tail，不进 lines）。读失败 → null。
+ *  读完整文件后留痕（source 标明是哪一处首见，排查「还有谁在整读」用）。
  *  状态里的缓冲一律拷贝切出：subarray 共享底层内存，会让整读的大缓冲随缓存常驻。 */
-export function readAllSessionLines(path: string, st: Stats): SessionLines | null {
+export function readAllSessionLines(
+  path: string,
+  st: Stats,
+  source: "background" | "thinking-level",
+): SessionLines | null {
   let buffer: Buffer;
+  const startedAt = Date.now();
   try {
     buffer = readFileSync(path);
   } catch {
     return null;
   }
+  logWholeSessionRead(source, path, buffer.length, Date.now() - startedAt);
   const { lines, restFrom } = splitCompleteLines(buffer);
   return {
     lines,

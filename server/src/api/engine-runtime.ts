@@ -532,7 +532,7 @@ export function readSessionThinkingLevel(sessionPath: string): EngineThinkingLev
       state = grown.state;
     } else {
       // 首次 / 文件被替换、原地重写、变小、短读：整读重建
-      const all = readAllSessionLines(sessionPath, st);
+      const all = readAllSessionLines(sessionPath, st, "thinking-level");
       if (!all) return undefined;
       for (const line of all.lines) level = thinkingLevelFromLine(line) ?? level;
       state = all.state;

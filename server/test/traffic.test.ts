@@ -2,7 +2,7 @@
 // 计量累计 / SSE 单列 / 跨零点重置 / 响应体零改动 / 并发计数 / vnstat 解析
 // （正常 fixture、缺 eth0、空接口、非法 JSON）与路由降级（vnstat 缺失 available=false）。
 import { describe, expect, test } from "vitest";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import {
   TrafficMeter,
@@ -278,5 +278,62 @@ describe("分钟流量账", () => {
     const afterStop = minuteLines().length;
     await new Promise((r) => setTimeout(r, 60));
     expect(minuteLines().length).toBe(afterStop);
+  });
+});
+
+// 历史窗口读取留痕（2026-12-11 弱网排查面）：服务端补上每次窗口读取的字节数与耗时，
+// 与浏览器上报的端到端耗时对照即可分清「服务端慢」还是「传输慢」。
+describe("历史窗口读取留痕", () => {
+  const PAGE = { entries: ["x".repeat(2048)] };
+  const PAGE_BYTES = Buffer.byteLength(JSON.stringify(PAGE));
+  const windowLines = () => log.entries().filter((e) => e.mod === "messages" && e.ev === "window");
+
+  function buildWindowApp(handler: (c: Context) => Response): Hono {
+    const app = new Hono();
+    app.use("/api/*", trafficMiddleware(new TrafficMeter()));
+    app.get("/api/sessions/:id/messages", handler);
+    return app;
+  }
+  // 带 Content-Length 的常规响应
+  const withLength = (c: Context) => c.body(JSON.stringify(PAGE), { headers: { "content-type": "application/json", "content-length": String(PAGE_BYTES) } });
+
+  test("尾窗、翻页、增量各记一行：会话前 8 位、类型、字节数、服务端耗时", async () => {
+    const app = buildWindowApp(withLength);
+    const before = windowLines().length;
+    const id = "01a24362-2b57-7000-8000-000000000000";
+    await (await app.request(`/api/sessions/${id}/messages`)).text();
+    await (await app.request(`/api/sessions/${id}/messages?before=abc`)).text();
+    await (await app.request(`/api/sessions/${id}/messages?cursor=abc`)).text();
+    const rows = windowLines().slice(before).map((e) => e.f ?? {});
+    expect(rows.map((f) => f.kind)).toEqual(["tail", "before", "cursor"]);
+    for (const f of rows) {
+      expect(f.session).toBe("01a24362");
+      expect(f.bytes).toBe(PAGE_BYTES);
+      expect(typeof f.ms).toBe("number");
+      expect(f.enc).toBe("-");
+      expect(f).not.toHaveProperty("wireMs");
+    }
+  });
+
+  test("响应没有 content-length（压缩后分块产出）时等流结束再记，带 wireMs 与编码", async () => {
+    const app = buildWindowApp((c) =>
+      c.body(new ReadableStream<Uint8Array>({ start: (controller) => { controller.enqueue(new TextEncoder().encode(JSON.stringify(PAGE))); controller.close(); } }), {
+        headers: { "content-type": "application/json", "content-encoding": "gzip" },
+      }),
+    );
+    const before = windowLines().length;
+    await (await app.request("/api/sessions/01a2ffff-0000-7000-8000-000000000000/messages")).text();
+    const rows = windowLines().slice(before).map((e) => e.f ?? {});
+    expect(rows.length).toBe(1);
+    expect(rows[0]).toMatchObject({ session: "01a2ffff", kind: "tail", bytes: PAGE_BYTES, enc: "gzip" });
+    expect(typeof rows[0].wireMs).toBe("number");
+  });
+
+  test("full=1 与非 200 不记（整份请求已有 [messages] full 行）", async () => {
+    const app = buildWindowApp((c) => (c.req.query("full") !== undefined ? c.json({ entries: [] }) : c.json({ error: "nope" }, 500)));
+    const before = windowLines().length;
+    await (await app.request("/api/sessions/01a2eeee-0000-7000-8000-000000000000/messages?full=1")).text();
+    await (await app.request("/api/sessions/01a2eeee-0000-7000-8000-000000000000/messages")).text();
+    expect(windowLines().length).toBe(before);
   });
 });

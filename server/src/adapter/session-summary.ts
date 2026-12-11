@@ -29,6 +29,7 @@ import { SessionManager } from "@code-yeongyu/senpi";
 import { followSessionLines, parseTailLine, type SessionFollowState } from "../api/session-follow";
 import { DATA_DIR } from "../config";
 import { log } from "../obs/logger";
+import { logWholeSessionRead } from "../obs/session-io";
 
 /** 首见整解析的分块大小与让出事件循环的节拍 */
 const CHUNK_BYTES = 1024 * 1024;
@@ -183,6 +184,7 @@ async function readBaseline(
   onLine: (line: string) => void,
 ): Promise<{ state: SessionFollowState; size: number; mtimeMs: number } | null> {
   let handle: Awaited<ReturnType<typeof open>>;
+  const startedAt = Date.now();
   try {
     handle = await open(path, "r");
   } catch {
@@ -219,6 +221,7 @@ async function readBaseline(
         await new Promise<void>((resolveYield) => setImmediate(resolveYield));
       }
     }
+    logWholeSessionRead("summary", path, pos, Date.now() - startedAt);
     return {
       state: { dev: st.dev, ino: st.ino, offset: pos - pending.length, head: Buffer.from(head), anchor: Buffer.from(anchor), tail: pending },
       size: st.size,
