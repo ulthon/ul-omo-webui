@@ -101,7 +101,8 @@ export interface EngineManagerOptions {
   readyProbeIntervalMs?: number
   /** 健康检查轮询上限（默认 40 次）。 */
   readyProbeMaxAttempts?: number
-  /** 健康守卫 ping 超时（默认 3s，短有界：挂死引擎快速判死走重拉）。 */
+  /** 健康守卫 ping 超时（默认 3s，短有界：挂死引擎快速判死走重拉）。ping 未过时先看这扇窗内
+   *  引擎进程 CPU 时间有没有涨（HEALTH_PROGRESS_TICKS）：在涨 = 忙而不卡，照常复用不杀。 */
   healthPingTimeoutMs?: number
   /** 优雅关停宽限（默认 3s）。 */
   stopGraceMs?: number
@@ -270,6 +271,10 @@ export const STARTUP_PATIENCE_UNMEASURED_MS = 150_000;
  *  （时钟滴答，用户态 100 滴答/秒 → 500ms）。冷启动加载 36 个组件约 3-4s CPU，正常
  *  轮转的宿主远高于此；卡在无人应答的确认上时趋近 0。 */
 export const STARTUP_STALL_TICKS = 50;
+/** 健康守卫看进展的阈值（时钟滴答，1 滴答 = 10ms）：ping 窗（healthPingTimeoutMs，默认 3s）内
+ *  引擎进程 CPU 时间增长达到此值即「忙而不卡」，不杀。取下限 1——3 秒里正常干活的宿主远不止
+ *  10ms，真卡死（等一个没人应答的确认）为 0；再高只会把偶尔应慢的忙引擎重新划回误杀。 */
+const HEALTH_PROGRESS_TICKS = 1;
 /** 进展未断时的重发间隔上限：立即重发即可，留 1s 余量防宿主事件队列堆积。 */
 const STARTUP_RETRY_MS = 1_000;
 
@@ -346,8 +351,8 @@ interface ProjectEngine {
   unsubExit: (() => void) | null
   /** P1a：最近一次 exit 事件携带的死因（code/signal/uptime）；轮询检测路径无此信息 */
   lastExit: { code: number | null; signal: NodeJS.Signals | null; uptimeMs: number } | null
-  /** 连续卡死的启动次数（看进展判失败才累加，其它结果清零；达 maxStalledStarts 转
-   *  unavailable）。 */
+  /** 连续卡死的启动失败次数（启动真失败且属卡死形态才累加；启动成功——包括重试后才
+   *  成功——与其它结果都清零；达 maxStalledStarts 转 unavailable）。 */
   stalledStarts: number
   /** 最近一次启动的分段耗时与重发次数（就绪/失败日志的数据源）。 */
   startupPhases: EngineStartupPhases
@@ -686,7 +691,26 @@ export class EngineProcessManager {
       // （不重拉、不搅动注册表）；ping 失败/超时或 pid 已死按崩溃处理（杀残留
       // 进程、清注册表行）后走下方 doStart 重拉。ping 一次 get_protocol_info 是
       // 本地子进程单往返，量级远小于 spawn+握手，换取挂死引擎的快速自愈。
+      const cpuStart = this.cpuTicksOf(engine)
       if (engine.client && (await this.pingBounded(engine))) {
+        return this.snapshot(engine)
+      }
+      // 2026-12-11（UA3 健康守卫误杀定因）：ping 未过不直接判死，先看 ping 窗内引擎进程 CPU
+      // 时间有没有涨——大会话的引擎主线程忙着处理唤醒/写会话文件时 3s 应不上 ping 是常态
+      // （ai-chuangzuo 230MB 会话 7 天 12 次全被误杀，后台任务随引擎连根杀）。CPU 在涨 = 忙而
+      // 不卡，照常复用；不涨才是卡死，按崩溃处理重拉。读不到 CPU 时间（无 /proc 的平台）
+      // 无从区分忙与卡，维持原行为（判失败）。代价：空转卡死（CPU 在涨但事件循环已 wedged）
+      // 的引擎不再被这里自动杀。
+      const cpuEnd = this.cpuTicksOf(engine)
+      const busy = cpuStart !== undefined && cpuEnd !== undefined && cpuEnd - cpuStart >= HEALTH_PROGRESS_TICKS
+      if (busy && engine.client && engine.pid !== undefined && this.probe.alive(engine.pid)) {
+        log.warn("engine", "health_busy", {
+          proj: engine.projectPath,
+          sess: engine.sessionPath,
+          pid: engine.pid,
+          pingMs: this.opts.healthPingTimeoutMs,
+          cpuMs: (cpuEnd - cpuStart) * 10,
+        })
         return this.snapshot(engine)
       }
       const deadPid = engine.pid
@@ -905,7 +929,11 @@ export class EngineProcessManager {
       const held = bindMsg.startsWith("[session_held]")
       const refusedAfterTimeout = bindMsg.includes("session_path_in_use") || bindMsg.includes("retirement_store_unavailable")
       const doomed = bind.stalled || held || (bind.retries > 0 && refusedAfterTimeout)
-      engine.stalledStarts = doomed ? engine.stalledStarts + 1 : 0
+      // 2026-12-11：只有启动真失败的卡死形态才累计。重试后最终成功的启动（超时后被拒
+      // session_path_in_use、随后自己上次的打开完成）不是卡死——原先照计且成功不清零，
+      // 大会话每次启动都要重试几次，计数只增不减，之后任何一次崩溃（含健康守卫误杀）
+      // 都直接转 unavailable（UA3 01a212ac 实录）。
+      engine.stalledStarts = !bind.ok && doomed ? engine.stalledStarts + 1 : 0
       if (!bind.ok) {
         if (bindError instanceof Error && bindError.message.startsWith("[probe_gate_failed]")) {
           this.emit({

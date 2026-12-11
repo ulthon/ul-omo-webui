@@ -936,6 +936,43 @@ describe("warmup 钩子", () => {
   })
 })
 
+/** 健康守卫专用夹具：短有界 ping（50ms），挂死引擎快速判死。 */
+function makePingHarness(): {
+  m: EngineProcessManager
+  fakes: FakeRpcClient[]
+  probe: MemProbe
+  events: EngineManagerEvent[]
+  cleanup: () => Promise<void>
+} {
+  const registryPath = `/tmp/opencode/w2-pm-test/registry-${Math.random().toString(36).slice(2)}.json`
+  const fakes: FakeRpcClient[] = []
+  const probe = new MemProbe()
+  const events: EngineManagerEvent[] = []
+  const m = new EngineProcessManager({
+    registryPath,
+    readyProbeIntervalMs: 5,
+    readyProbeMaxAttempts: 10,
+    healthPingTimeoutMs: 50, // 短有界：挂死引擎快速判死
+    probe,
+    clientFactory: (o) => {
+      const fake = new FakeRpcClient(o)
+      fakes.push(fake)
+      return wireProbe(fake, probe)
+    },
+  })
+  m.onEvent((e) => events.push(e))
+  return {
+    m,
+    fakes,
+    probe,
+    events,
+    cleanup: async () => {
+      await m.stopAll().catch(() => {})
+      rmSync(registryPath, { force: true })
+    },
+  }
+}
+
 describe("健康守卫（任务 5：换引擎前 ping，健康不重拉）", () => {
   test("分支 1：现有引擎 ping 健康 → 复用，不重 spawn，注册表行不变", async () => {
     const h = makeHarness()
@@ -995,21 +1032,8 @@ describe("健康守卫（任务 5：换引擎前 ping，健康不重拉）", () 
   })
 
   test("分支 3：ping 超时（send 挂死不落定）→ 按失败处理重拉", async () => {
-    const registryPath = `/tmp/opencode/w2-pm-test/registry-${Math.random().toString(36).slice(2)}.json`
-    const fakes: FakeRpcClient[] = []
-    const probe = new MemProbe()
-    const m = new EngineProcessManager({
-      registryPath,
-      readyProbeIntervalMs: 5,
-      readyProbeMaxAttempts: 10,
-      healthPingTimeoutMs: 50, // 短有界：挂死引擎快速判死
-      probe,
-      clientFactory: (o) => {
-        const fake = new FakeRpcClient(o)
-        fakes.push(fake)
-        return wireProbe(fake, probe)
-      },
-    })
+    // 探针没有 CPU 时间读数（模拟无 /proc 的平台）：无从区分忙与卡，维持原行为
+    const { m, fakes, probe, cleanup } = makePingHarness()
     try {
       await m.ensureRunning(SESS_A1, PROJ)
       const pid1 = fakes[0].pid
@@ -1022,8 +1046,55 @@ describe("健康守卫（任务 5：换引擎前 ping，健康不重拉）", () 
       // 挂死旧进程被兑底强杀（进程表已摘除）
       expect(probe.procs.has(pid1)).toBe(false)
     } finally {
-      await m.stopAll().catch(() => {})
-      rmSync(registryPath, { force: true })
+      await cleanup()
+    }
+  })
+
+  test("分支 3b：ping 超时但 ping 窗内引擎 CPU 时间在涨（忙而不卡）→ 不杀不重拉，照常复用（2026-12-11）", async () => {
+    const warnSpy = vi.spyOn(log, "warn")
+    const h = makePingHarness()
+    try {
+      await h.m.ensureRunning(SESS_A1, PROJ)
+      const pid1 = h.fakes[0].pid
+      h.probe.cpuTicksByPid.set(pid1, 1_000)
+      h.fakes[0].probeHang = true // ping 永不应答（主线程忙）
+      const orig = h.fakes[0].send.bind(h.fakes[0])
+      h.fakes[0].send = async (message) => {
+        if ((message as { type?: string }).type === "get_protocol_info") {
+          h.probe.cpuTicksByPid.set(pid1, 1_300) // ping 窗内 CPU 时间涨了 3 秒
+        }
+        return orig(message)
+      }
+      const snap = await h.m.ensureRunning(SESS_A1, PROJ)
+      expect(snap.state).toBe("ready")
+      expect(snap.pid).toBe(pid1) // 同一引擎照常复用
+      expect(h.fakes.length).toBe(1) // 没有重拉
+      expect(h.probe.procs.has(pid1)).toBe(true) // 进程没被杀
+      expect(h.fakes[0].stopCount).toBe(0)
+      expect(h.events.some((e) => e.type === "process_crashed")).toBe(false)
+      expect(warnSpy.mock.calls.some((c) => c[0] === "engine" && c[1] === "health_busy")).toBe(true)
+    } finally {
+      await h.cleanup()
+      warnSpy.mockRestore()
+    }
+  })
+
+  test("分支 3c：ping 超时且 ping 窗内引擎 CPU 时间不涨（有读数、真卡死）→ 仍按崩溃处理重拉（2026-12-11）", async () => {
+    const h = makePingHarness()
+    try {
+      await h.m.ensureRunning(SESS_A1, PROJ)
+      const pid1 = h.fakes[0].pid
+      h.probe.cpuTicksByPid.set(pid1, 5_000) // 恒定：ping 窗内零增长
+      h.fakes[0].probeHang = true
+      const snap = await h.m.ensureRunning(SESS_A1, PROJ)
+      expect(snap.state).toBe("ready")
+      expect(h.fakes.length).toBe(2)
+      expect(snap.pid).toBe(h.fakes[1].pid)
+      expect(snap.pid).not.toBe(pid1)
+      expect(h.probe.procs.has(pid1)).toBe(false) // 卡死旧进程被兑底强杀
+      expect(h.events.some((e) => e.type === "process_crashed" && e.pid === pid1)).toBe(true)
+    } finally {
+      await h.cleanup()
     }
   })
 })
@@ -1780,6 +1851,39 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7；2026-11-27 
       } finally {
         await cleanupGate(h)
         warnSpy.mockRestore()
+      }
+    })
+
+    test("(i4) 重试后才成功的启动不计连续卡死：两次这样的成功启动之后一次崩溃仍退避重拉，不直接 unavailable（2026-12-11）", async () => {
+      const h = makeGateHarness({
+        startupPatienceMs: 60_000,
+        inUseOpenWaitMs: 2_000,
+        fakeSetup: (fake, _n, probe) => {
+          fake.boundOpenReplyTimeouts = 1
+          fake.bindInUseAfterTimeout = 1 // 被拒 1 次后迟到的打开完成
+          const orig = fake.send.bind(fake)
+          fake.send = async (message) => {
+            if ((message as { type?: string }).type === "open_session") {
+              probe.cpuTicksByPid.set(fake.pid, (probe.cpuTicksByPid.get(fake.pid) ?? 0) + 1500)
+            }
+            return orig(message)
+          }
+        },
+      })
+      try {
+        // 第一次：首发未应答 → 被拒 session_path_in_use 一次 → 成功
+        expect((await h.m.ensureRunning(h.sess, PROJ)).state).toBe("ready")
+        await h.m.stop(h.sess)
+        // 第二次：同样重试后才成功
+        expect((await h.m.ensureRunning(h.sess, PROJ)).state).toBe("ready")
+        expect(h.fakes).toHaveLength(2)
+        expect(h.events.some((e) => e.type === "engine_unavailable")).toBe(false)
+        // 之后一次普通崩溃（进程消失）：应退避自动重拉回 ready，而不是凭累计的卡死计数直接转 unavailable
+        h.fakes[1].crash()
+        await waitFor(() => h.m.getStatus(h.sess)?.state === "ready" && h.fakes.length === 3)
+        expect(h.events.some((e) => e.type === "engine_unavailable")).toBe(false)
+      } finally {
+        await cleanupGate(h)
       }
     })
 
