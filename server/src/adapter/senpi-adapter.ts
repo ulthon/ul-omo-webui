@@ -25,8 +25,7 @@ import { isCompiledBinary, releaseRoot } from "../runtime-paths"
 import { resolveEnginePaths } from "../engine/process-manager"
 import { RPC_CLIENT_CAPABILITIES_ENV, RPC_CLIENT_CAPABILITY_LIST } from "../engine/rpc-capabilities"
 import { ApiError } from "../api/http"
-import { RpcClient, SessionManager } from "@code-yeongyu/senpi"
-import type { SessionInfo } from "@code-yeongyu/senpi"
+import { RpcClient } from "@code-yeongyu/senpi"
 import {
   EngineAdapterError,
   type EngineAdapter,
@@ -56,6 +55,7 @@ import {
   type EngineUsageStats,
 } from "./engine-adapter"
 import { log } from "../obs/logger"
+import { listSessionSummaries, type SessionSummaryRow } from "./session-summary"
 import { readEntriesBefore, readTailEntries } from "./session-file"
 
 /** 宿主仓库根（源码形态 server/src/adapter -> 上三级，realpath 解析符号链接）；
@@ -193,8 +193,8 @@ export function encodeCwdToSessionDirName(cwd: string): string {
   return `--${cwd.replace(/^\//, "").replaceAll("/", "-")}--`
 }
 
-/** SDK 行 -> 会话摘要（字段如实映射；parentSessionPath 仅 fork 场景有值） */
-export function mapSessionSummary(row: SessionInfo): EngineSessionSummary {
+/** 会话行 -> 会话摘要（字段如实映射；parentSessionPath 仅 fork 场景有值） */
+export function mapSessionSummary(row: SessionSummaryRow): EngineSessionSummary {
   const s: EngineSessionSummary = {
     path: row.path,
     id: row.id,
@@ -205,7 +205,8 @@ export function mapSessionSummary(row: SessionInfo): EngineSessionSummary {
     firstMessage: row.firstMessage,
   }
   if (row.name !== undefined) s.name = row.name
-  if (row.parentSessionPath !== undefined) s.parentSessionPath = row.parentSessionPath
+  // 文件头原样透传（SDK 类型标 string；非字符串的畸形文件头此前也是这样流到调用方）
+  if (row.parentSessionPath !== undefined) s.parentSessionPath = row.parentSessionPath as string
   return s
 }
 
@@ -590,9 +591,11 @@ export class SenpiAdapter implements EngineAdapter {
   }
 
   async sessionsList(projectDir: string): Promise<EngineSessionSummary[]> {
-    // 必须显式传 sessionDir：不传按裸包默认 agentDir 解析，读不到 omo 品牌目录（05 P1-1）
+    // 必须显式传 sessionDir：不传按裸包默认 agentDir 解析，读不到 omo 品牌目录（05 P1-1）。
+    // 2026-12-11 起不再调 SDK SessionManager.list：它只在大小与修改时间都没变时复用摘要，
+    // 一变就整读整个会话文件（计划 webui-session-list-summary）；改用按字节增量的自有摘要。
     const sessionsDir = join(this.options.agentDir, "sessions", encodeCwdToSessionDirName(projectDir))
-    const rows = await SessionManager.list(projectDir, sessionsDir)
+    const rows = await listSessionSummaries(projectDir, sessionsDir)
     return rows.map(mapSessionSummary)
   }
 
