@@ -53,6 +53,8 @@ export const login = {
       planAllDone: "All complete",
       planPause: "Pause",
       planResume: "Resume",
+      planPausePromptUndelivered: "Pause prompt not delivered: a turn is still running and subagents may still be active. Send \"pause\" again later.",
+      planResumePromptUndelivered: "Resume prompt not delivered: a turn is still running; the plan resumes when it ends.",
       tasksTitle: "Tasks",
       notesTitle: "Notes",
       statsTitle: "Stats",

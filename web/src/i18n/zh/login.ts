@@ -55,6 +55,8 @@ export const login = {
       planAllDone: "已全部完成",
       planPause: "暂停执行",
       planResume: "恢复执行",
+      planPausePromptUndelivered: "收尾提示词未送达：会话回合仍在进行，子代理可能还在运行，稍后可手动再发一句「暂停」",
+      planResumePromptUndelivered: "恢复提示词未送达：回合仍在进行，计划会在本回合结束后自动续跑",
       tasksTitle: "任务",
       notesTitle: "笔记",
       statsTitle: "统计",

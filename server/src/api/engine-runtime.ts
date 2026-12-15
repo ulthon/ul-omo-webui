@@ -142,6 +142,12 @@ export interface EngineGateway {
   /** 整队清空（引擎无单条撤单协议面，单条撤销由前端清空后重排实现），返回被撤项 */
   queueClear(sessionId: string): Promise<EngineQueueSnapshot>;
   abort(sessionId: string): Promise<void>;
+  /**
+   * 等目标会话回合结束（计划暂停收尾提示词投递前置，2026-12-15）：回合行清位即 true
+   *（单驱动约束下 prompt 抛 409 的判据与之一致）；期限内仍在途 false；本就无回合立即
+   * true。不触发 spawn。可选面：测试 fake 可省略（路由层不等直接投递）。
+   */
+  waitTurnEnd?(sessionId: string, timeoutMs: number): Promise<boolean>;
   permissionRespond(sessionId: string, requestId: string, reply: EnginePermissionReply): Promise<void>;
   /** 未决提问对账快照（q1；get_state.pendingQuestions 注入会话 id 后返回） */
   questionsList(sessionId: string): Promise<EngineQuestionFrame[]>;
@@ -810,6 +816,10 @@ interface QueuedStartupPrompt {
  *  干活却永远起不来」；真卡死由管理器按无进展判失败，连续两次转不可用，届时排队消息
  *  立即转失败通知），排队上限取它加车道等待：正常慢启动不会在这里超时。 */
 export const QUEUED_STARTUP_PROMPT_TIMEOUT_MS = STARTUP_PATIENCE_MS + 15_000;
+
+/** waitTurnEnd 探询间隔：回合行清位由 agent_settled 事件驱动，这里只做有界兜底探询，
+ *  仅在一次控制面操作（计划暂停）内运行。 */
+const TURN_END_POLL_MS = 100;
 
 /** 单项目运行时（multi-session-parallel T3）：项目内全部会话引擎绑定态挂管 + 每会话
  * 回合表。引擎即会话（T1 键迁移），驾驶操作经 ensureForSession 解析目标会话专属引擎
@@ -2642,6 +2652,17 @@ class ProjectRuntime {
     const paths = await this.activeSessionPaths();
     return paths !== null && paths.includes(sessionPath);
   }
+
+  /** 等目标会话回合结束：只读回合表（不碰其生命周期），清位即 true；期限内仍在途 false。 */
+  async waitTurnEnd(sessionId: string, timeoutMs: number): Promise<boolean> {
+    const row = await this.resolveSession(sessionId);
+    const deadline = Date.now() + timeoutMs;
+    while (this.runningTurns.has(row.path)) {
+      if (Date.now() >= deadline) return false;
+      await new Promise((resolve) => setTimeout(resolve, TURN_END_POLL_MS));
+    }
+    return true;
+  }
 }
 
 /** 引擎网关：路由层唯一入口。按项目懒加载运行时，会话 id 全局反查。 */
@@ -2776,6 +2797,11 @@ export class EngineRuntimeRegistry implements EngineGateway {
   async abort(sessionId: string): Promise<void> {
     const rt = await this.resolveRuntime(sessionId);
     return rt.abort(sessionId);
+  }
+
+  async waitTurnEnd(sessionId: string, timeoutMs: number): Promise<boolean> {
+    const rt = await this.resolveRuntime(sessionId);
+    return rt.waitTurnEnd(sessionId, timeoutMs);
   }
 
   async permissionRespond(sessionId: string, requestId: string, reply: EnginePermissionReply): Promise<void> {

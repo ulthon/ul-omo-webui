@@ -31,6 +31,9 @@ export function OverviewPlan({ sessionId }: { sessionId: string | null }) {
   const [snap, setSnap] = useState<PlanProgressSnapshot | null>(null);
   // 控制面操作中：禁用按钮防重复提交（同一请求面唯一状态）
   const [pending, setPending] = useState(false);
+  // 控制面提示词未送达的提示（暂停/恢复各一句）：按会话 id 记，换会话自然不显示，
+  //  下次操作时清
+  const [notice, setNotice] = useState<{ sid: string; kind: "pause" | "resume" } | null>(null);
   const entries = useMessagesStore((s) => (sessionId ? s.bySession[sessionId]?.entries : undefined));
   // 挂载首跑不算「消息活动」：entries 引用未变（含 undefined）时不调度去抖重拉
   const prevEntries = useRef(entries);
@@ -90,12 +93,17 @@ export function OverviewPlan({ sessionId }: { sessionId: string | null }) {
   const paused = snap.status === "user_paused";
   const onToggle = (): void => {
     setPending(true);
+    setNotice(null);
     const done = (): void => {
       setPending(false);
       refetch(sessionId);
     };
     (paused ? api.resumePlan(sessionId) : api.pausePlan(sessionId))
-      .then(done)
+      .then((r) => {
+        // 落盘已成（状态已翻），提示词没送进去要在页面上说，不静默
+        if (!r.prompt.delivered) setNotice({ sid: sessionId, kind: paused ? "resume" : "pause" });
+        done();
+      })
       .catch(() => done()); // 失败也复位按钮；状态以后续轮询/重拉为准
   };
 
@@ -113,6 +121,15 @@ export function OverviewPlan({ sessionId }: { sessionId: string | null }) {
           {t(paused ? "login.rightRail.overview.planResume" : "login.rightRail.overview.planPause")}
         </button>
       </div>
+      {notice && notice.sid === sessionId && (
+        <p data-testid="overview-plan-notice" className="mt-1 text-xs leading-relaxed text-destructive">
+          {t(
+            notice.kind === "pause"
+              ? "login.rightRail.overview.planPausePromptUndelivered"
+              : "login.rightRail.overview.planResumePromptUndelivered",
+          )}
+        </p>
+      )}
       <div className={OVERVIEW_BODY_CLASS}>
         <p className="flex items-baseline justify-between gap-2 text-sm">
           <span className="min-w-0 truncate text-foreground" title={snap.planName}>

@@ -2,14 +2,18 @@
 // fixture：plan-r10-excerpt.md 是真实 r10 计划的逐字摘录（未勾选/已勾选/缩进续行/
 // 非数字 F 行全覆盖）；boulder 形状取自真实 .omo/boulder.json。
 // 路由面全走 mkdtemp 隔离目录（boulder.json + plans 落临时盘），不触碰真实 agent 目录。
-import { afterAll, afterEach, describe, expect, test } from "vitest";
+import { afterAll, afterEach, describe, expect, test, vi } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { Hono } from "hono";
 import { clearBoulderCacheForTest } from "../src/api/boulder-store";
+import { ApiError } from "../src/api/http";
+import { log } from "../src/obs/logger";
 import {
+  PAUSE_PROMPT,
+  RESUME_PROMPT,
   createPlansRoutes,
   loadPlanProgress,
   matchBoundWork,
@@ -204,16 +208,21 @@ interface Harness {
   setCwd: (cwd: string | null) => void;
   calls: RecordedEngineCall[];
   /** 覆写引擎行为（默认无旁路副作用直接成功） */
-  engines: { abortImpl?: () => Promise<void>; promptImpl?: () => Promise<unknown> };
+  engines: {
+    abortImpl?: () => Promise<void>;
+    promptImpl?: () => Promise<unknown>;
+    /** waitTurnEnd 结果（缺省 true：回合已落定） */
+    waitTurnEndResult?: boolean;
+  };
 }
 
-function makeHarness(cwd: string): Harness {
+/** withWaitTurnEnd=false：模拟不带 waitTurnEnd 面的网关（旧 fake / 可选面缺席） */
+function makeHarness(cwd: string, opts: { withWaitTurnEnd?: boolean } = {}): Harness {
   let current: string | null = cwd;
   const calls: RecordedEngineCall[] = [];
   const engines: Harness["engines"] = {};
-  const app = createPlansRoutes({
-    engines: {
-      resolveSessionRow: async (id: string) =>
+  const gateway: Record<string, unknown> = {
+    resolveSessionRow: async (id: string) =>
         current && (id === BOUND_ID || id === OTHER_ID)
           ? {
               path: join(current, "sessions", `${id}.jsonl`),
@@ -234,13 +243,20 @@ function makeHarness(cwd: string): Harness {
         if (engines.promptImpl) return engines.promptImpl();
         return { disposition: "new" };
       },
-    } as never,
-  });
+  };
+  if (opts.withWaitTurnEnd !== false) {
+    gateway.waitTurnEnd = async (id: string, timeoutMs: number) => {
+      calls.push({ method: "waitTurnEnd", sessionId: id, input: timeoutMs });
+      return engines.waitTurnEndResult ?? true;
+    };
+  }
+  const app = createPlansRoutes({ engines: gateway as never });
   return { app, cwd, setCwd: (next) => { current = next; }, calls, engines };
 }
 
 afterEach(() => {
   clearBoulderCacheForTest();
+  vi.restoreAllMocks();
 });
 
 describe("loadPlanProgress：项目 .omo 存储（临时盘）", () => {
@@ -351,8 +367,8 @@ function readBoulderRaw(dir: string): any {
   return JSON.parse(readFileSync(join(dir, ".omo", "boulder.json"), "utf8"));
 }
 
-describe("POST plan-pause / plan-resume（控制面）", () => {
-  test("pause：先写 status=user_paused，再调 abort，响应回 workId/status", async () => {
+describe("POST plan-pause / plan-resume（控制面，2026-12-15 改版）", () => {
+  test("pause：写 status=user_paused → abort → 等回合落定 → 发收尾提示词，回执带 turnEnded 与投递结果", async () => {
     const dir = makeProject();
     writeProjectStore(dir, boundBoulder());
     const h = makeHarness(dir);
@@ -363,15 +379,39 @@ describe("POST plan-pause / plan-resume（控制面）", () => {
     };
     const res = await h.app.request(`/api/sessions/${BOUND_ID}/plan-pause`, { method: "POST" });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, workId: "w", status: "user_paused" });
+    expect(await res.json()).toEqual({
+      ok: true,
+      workId: "w",
+      status: "user_paused",
+      turnEnded: true,
+      prompt: { delivered: true, disposition: "new" },
+    });
     expect(order).toEqual(["user_paused"]);
-    expect(h.calls).toEqual([{ method: "abort", sessionId: BOUND_ID }]);
-    expect((readBoulderRaw(dir).works as Record<string, { status: string }>).w.status).toBe("user_paused");
+    expect(h.calls.map((c) => c.method)).toEqual(["abort", "waitTurnEnd", "prompt"]);
+    expect(h.calls[2].input).toEqual({ text: PAUSE_PROMPT });
+    // 提示词开头点明页面操作：会话文件/日志与用户手打的「暂停计划」可区分
+    expect(PAUSE_PROMPT.startsWith("用户通过页面点击了「暂停执行」")).toBe(true);
+    expect((readBoulderRaw(dir).works.w as Record<string, unknown>).status).toBe("user_paused");
     // 其余字段原样保留（只改 status 的写面收敛）
     expect(readBoulderRaw(dir).active_work_id).toBe("w");
   });
 
-  test("resume：写回 active + 清 stale_since + 刷 updated_at，并发固定唤醒 prompt", async () => {
+  test("pause 落一行 [plan] pause 日志：会话、work、前状态、turnEnded、投递结果", async () => {
+    const dir = makeProject();
+    writeProjectStore(dir, boundBoulder());
+    const h = makeHarness(dir);
+    const info = vi.spyOn(log, "info");
+    const warn = vi.spyOn(log, "warn");
+    await h.app.request(`/api/sessions/${BOUND_ID}/plan-pause`, { method: "POST" });
+    expect(info).toHaveBeenCalledWith(
+      "plan",
+      "pause",
+      expect.objectContaining({ session: BOUND_ID, work: "w", before: null, turnEnded: true, promptDelivered: true, promptDisposition: "new" }),
+    );
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  test("resume：写回 active + 清 stale_since + 刷 updated_at，发恢复提示词并落 [plan] resume 日志", async () => {
     const dir = makeProject();
     const boulder = boundBoulder() as { works: Record<string, Record<string, unknown>> };
     boulder.works.w.status = "user_paused";
@@ -379,20 +419,30 @@ describe("POST plan-pause / plan-resume（控制面）", () => {
     boulder.works.w.updated_at = "2026-10-29T00:00:00.000Z";
     writeProjectStore(dir, boulder);
     const h = makeHarness(dir);
+    const info = vi.spyOn(log, "info");
     const res = await h.app.request(`/api/sessions/${BOUND_ID}/plan-resume`, { method: "POST" });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, workId: "w", status: "active" });
-    expect(h.calls).toHaveLength(1);
-    expect(h.calls[0].method).toBe("prompt");
-    expect(h.calls[0].sessionId).toBe(BOUND_ID);
-    expect((h.calls[0].input as { text: string }).text).toBe("恢复执行当前计划");
+    expect(await res.json()).toEqual({
+      ok: true,
+      workId: "w",
+      status: "active",
+      prompt: { delivered: true, disposition: "new" },
+    });
+    expect(h.calls.map((c) => c.method)).toEqual(["prompt"]);
+    expect(h.calls[0].input).toEqual({ text: RESUME_PROMPT });
+    expect(RESUME_PROMPT.startsWith("用户通过页面点击了「恢复执行」")).toBe(true);
     const work = (readBoulderRaw(dir).works as Record<string, Record<string, unknown>>).w;
     expect(work.status).toBe("active");
     expect("stale_since" in work).toBe(false);
     expect(work.updated_at).not.toBe("2026-10-29T00:00:00.000Z");
+    expect(info).toHaveBeenCalledWith(
+      "plan",
+      "resume",
+      expect.objectContaining({ session: BOUND_ID, work: "w", before: "user_paused", promptDelivered: true }),
+    );
   });
 
-  test("pause 幂等：user_paused 态可重复暂停（abort 照发，状态不变）", async () => {
+  test("pause 幂等：user_paused 态可重复暂停（abort 与提示词照发，状态不变）", async () => {
     const dir = makeProject();
     const boulder = boundBoulder() as { works: Record<string, { status: string }> };
     boulder.works.w.status = "user_paused";
@@ -400,19 +450,77 @@ describe("POST plan-pause / plan-resume（控制面）", () => {
     const h = makeHarness(dir);
     const res = await h.app.request(`/api/sessions/${BOUND_ID}/plan-pause`, { method: "POST" });
     expect(res.status).toBe(200);
-    expect(h.calls).toEqual([{ method: "abort", sessionId: BOUND_ID }]);
+    expect(h.calls.map((c) => c.method)).toEqual(["abort", "waitTurnEnd", "prompt"]);
   });
 
-  test("abort 失败不回滚：盘上 user_paused 已保证持久暂停，响应仍 200", async () => {
+  test("abort 失败不回滚：盘上 user_paused 已保证持久暂停；不等回合、提示词照发，回执 turnEnded=false 且日志降级 warn", async () => {
     const dir = makeProject();
     writeProjectStore(dir, boundBoulder());
     const h = makeHarness(dir);
     h.engines.abortImpl = async () => {
       throw new Error("engine gone");
     };
+    const warn = vi.spyOn(log, "warn");
     const res = await h.app.request(`/api/sessions/${BOUND_ID}/plan-pause`, { method: "POST" });
     expect(res.status).toBe(200);
-    expect((readBoulderRaw(dir).works as Record<string, { status: string }>).w.status).toBe("user_paused");
+    expect(await res.json()).toMatchObject({ status: "user_paused", turnEnded: false, prompt: { delivered: true } });
+    expect(h.calls.map((c) => c.method)).toEqual(["abort", "prompt"]);
+    expect((readBoulderRaw(dir).works.w as Record<string, unknown>).status).toBe("user_paused");
+    expect(warn).toHaveBeenCalledWith("plan", "pause", expect.objectContaining({ abortError: "engine gone", turnEnded: false }));
+  });
+
+  test("回合未在期限内结束（waitTurnEnd=false）：提示词仍投递，回执 turnEnded=false", async () => {
+    const dir = makeProject();
+    writeProjectStore(dir, boundBoulder());
+    const h = makeHarness(dir);
+    h.engines.waitTurnEndResult = false;
+    const res = await h.app.request(`/api/sessions/${BOUND_ID}/plan-pause`, { method: "POST" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ turnEnded: false, prompt: { delivered: true } });
+    expect(h.calls.map((c) => c.method)).toEqual(["abort", "waitTurnEnd", "prompt"]);
+  });
+
+  test("收尾提示词 409：不抛，回执 prompt.delivered=false 带错误码，状态仍 user_paused，日志 warn", async () => {
+    const dir = makeProject();
+    writeProjectStore(dir, boundBoulder());
+    const h = makeHarness(dir);
+    h.engines.promptImpl = async () => {
+      throw new ApiError(409, "already_processing", "该会话已有进行中的回合");
+    };
+    const warn = vi.spyOn(log, "warn");
+    const res = await h.app.request(`/api/sessions/${BOUND_ID}/plan-pause`, { method: "POST" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      status: "user_paused",
+      prompt: { delivered: false, code: "already_processing" },
+    });
+    expect((readBoulderRaw(dir).works.w as Record<string, unknown>).status).toBe("user_paused");
+    expect(warn).toHaveBeenCalledWith("plan", "pause", expect.objectContaining({ promptDelivered: false, promptError: "already_processing" }));
+  });
+
+  test("网关无 waitTurnEnd 面：不等直接投递，turnEnded=true", async () => {
+    const dir = makeProject();
+    writeProjectStore(dir, boundBoulder());
+    const h = makeHarness(dir, { withWaitTurnEnd: false });
+    const res = await h.app.request(`/api/sessions/${BOUND_ID}/plan-pause`, { method: "POST" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ turnEnded: true, prompt: { delivered: true } });
+    expect(h.calls.map((c) => c.method)).toEqual(["abort", "prompt"]);
+  });
+
+  test("resume 遇回合进行中：status 已落盘，200 且 prompt.delivered=false，日志 warn（此前 409 上抛被前端吞掉）", async () => {
+    const dir = makeProject();
+    writeProjectStore(dir, boundBoulder());
+    const h = makeHarness(dir);
+    h.engines.promptImpl = async () => {
+      throw new ApiError(409, "already_processing", "该会话已有进行中的回合");
+    };
+    const warn = vi.spyOn(log, "warn");
+    const res = await h.app.request(`/api/sessions/${BOUND_ID}/plan-resume`, { method: "POST" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ status: "active", prompt: { delivered: false, code: "already_processing" } });
+    expect((readBoulderRaw(dir).works.w as Record<string, unknown>).status).toBe("active");
+    expect(warn).toHaveBeenCalledWith("plan", "resume", expect.objectContaining({ promptDelivered: false, promptError: "already_processing" }));
   });
 
   test("错误映射：未知会话 404 session_not_found；未绑定 409 plan_not_bound 且零副作用", async () => {
@@ -430,19 +538,7 @@ describe("POST plan-pause / plan-resume（控制面）", () => {
     expect(unboundResume.status).toBe(409);
     expect(h.calls).toEqual([]); // 未绑定不触发 abort/prompt
     // 未绑定不写盘
-    expect((readBoulderRaw(dir).works as Record<string, { status?: string }>).w.status).toBeUndefined();
-  });
-
-  test("resume 遇回合进行中：409 already_processing 原样透传（status 已落盘）", async () => {
-    const dir = makeProject();
-    writeProjectStore(dir, boundBoulder());
-    const h = makeHarness(dir);
-    h.engines.promptImpl = async () => {
-      throw new Error("ApiError: already_processing");
-    };
-    const res = await h.app.request(`/api/sessions/${BOUND_ID}/plan-resume`, { method: "POST" });
-    expect(res.status).toBe(500); // fake 抛普通 Error → 500 兜底；真实网关抛 ApiError(409)
-    expect((readBoulderRaw(dir).works as Record<string, { status: string }>).w.status).toBe("active");
+    expect((readBoulderRaw(dir).works.w as Record<string, { status?: string }>).status).toBeUndefined();
   });
 
   test("boulder 损坏时 pause/resume → 409 plan_not_bound（与引擎视为无 boulder 同语义）", async () => {

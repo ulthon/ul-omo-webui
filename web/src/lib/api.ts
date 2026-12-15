@@ -98,6 +98,20 @@ export interface PlanProgressSnapshot {
   status?: string | null;
 }
 
+/** 计划控制面回执（暂停/恢复，2026-12-15）：落盘必成（ok），提示词投递是尽力而为，
+ *  delivered=false 时前端给提示（暂停时回合未停、子代理可能还在跑；恢复时回合结束后
+ *  续跑钩子会自动接上）。 */
+export interface PlanControlReceipt {
+  ok: boolean;
+  workId: string;
+  status: string;
+  /** 仅暂停：发提示词前回合是否已落定 */
+  turnEnded?: boolean;
+  prompt:
+    | { delivered: true; disposition: string }
+    | { delivered: false; code: string; error?: string };
+}
+
 /** wire 原样条目（jsonl entry：{type:"message",id,parentId,timestamp,message} 等），渲染层自行甄别 */
 export interface WireEntry {
   type: string;
@@ -1031,13 +1045,14 @@ export const api = {
   async getPlanProgress(sessionId: string): Promise<PlanProgressSnapshot> {
     return request(`/api/sessions/${encodeURIComponent(sessionId)}/plan-progress`);
   },
-  /** 暂停计划执行（方案 b）：写绑定 work status=user_paused + abort 当回合。
+  /** 暂停计划执行（2026-12-15 改版）：写绑定 work status=user_paused → abort 当回合 →
+   *  等回合落定 → 发收尾提示词让主代理自己停子代理、核对勾选、留暂停说明。
    *  未绑定 409 plan_not_bound；未知会话 404 session_not_found。 */
-  async pausePlan(sessionId: string): Promise<{ ok: boolean; workId: string; status: string }> {
+  async pausePlan(sessionId: string): Promise<PlanControlReceipt> {
     return request(`/api/sessions/${encodeURIComponent(sessionId)}/plan-pause`, jsonInit("POST", {}));
   },
-  /** 恢复计划执行（方案 b）：写回 active + 服务端发固定唤醒 prompt。 */
-  async resumePlan(sessionId: string): Promise<{ ok: boolean; workId: string; status: string }> {
+  /** 恢复计划执行：写回 active + 服务端发恢复提示词（先对账暂停说明再续跑）。 */
+  async resumePlan(sessionId: string): Promise<PlanControlReceipt> {
     return request(`/api/sessions/${encodeURIComponent(sessionId)}/plan-resume`, jsonInit("POST", {}));
   },
 

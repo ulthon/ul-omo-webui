@@ -1,6 +1,7 @@
-// 计划执行进度路由（r10 todo 12）+ 暂停/恢复控制面（2026-10-31 方案 b）：
+// 计划执行进度路由（r10 todo 12）+ 暂停/恢复控制面（2026-10-31 方案 b；2026-12-15 改版）：
 // 会话绑定的 goal 计划 todo 勾选态速览 + 对绑定 work 的暂停（写 status=user_paused
-// + abort 当回合）/ 恢复（写回 active + 固定 prompt 唤醒）。
+// + abort 当回合 + 等回合落定 + 收尾提示词让主代理自己停子代理）/ 恢复（写回 active
+// + 恢复提示词先对账暂停说明再续跑）。每次暂停/恢复落一行 [plan] 日志。
 // 直读项目 .omo 存储两件套——boulder.json（会话→work 绑定）+ plans/*.md（todo 行）。
 // 写路径收敛为单文件单字段（boulder.json 绑定 work 的 status），读写机制见
 // boulder-store.ts 头注释（tmp+rename 原子写、引擎状态门语义）。
@@ -24,6 +25,7 @@ import { resolve as resolvePath, sep } from "node:path";
 import { ACTIVE_STATUS, USER_PAUSED_STATUS, getBoundWork, setBoundWorkStatus } from "./boulder-store";
 import { Hono } from "hono";
 import { ApiError, requireParam, route } from "./http";
+import { log, type LogVal } from "../obs/logger";
 import type { EngineGateway } from "./engine-runtime";
 import type { EngineSessionSummary } from "../adapter/engine-adapter";
 
@@ -159,45 +161,139 @@ export interface PlansRouteDeps {
   engines: SessionRowGateway;
 }
 
-/** 恢复唤醒固定 prompt：回合结束后 agent_settled → 续跑钩子状态门放行 → 自动续跑链恢复 */
-const RESUME_PROMPT = "恢复执行当前计划";
+/** 暂停收尾提示词（2026-12-15 改版）：页面先写 user_paused、打断当前回合，再把这段话
+ *  作为用户消息发给主代理，由它自己停子代理、核对勾选、留暂停说明。措辞依据
+ *  ul-disk-workspace 会话五次手动暂停的实证：第一次它翻技能找「怎么暂停」约 1 分钟；
+ *  让子代理「收尾再停」它们又跑十几分钟且每完成一个就唤醒主代理，第二次起它自己改成
+ *  立即 task_cancel；耗时大头是台账/记忆登记。开头一句点明是页面操作，便于会话文件
+ *  与日志对账（用户手打的「暂停计划」与之可区分）。 */
+export const PAUSE_PROMPT = [
+  "用户通过页面点击了「暂停执行」，当前计划已暂停。.omo/boulder.json 的状态已由页面置为 user_paused，不要改它。立即收尾，不要开始任何新工作：",
+  "1. 不再派发子代理、后台任务或长命令。",
+  "2. 列出所有在飞的子代理和后台任务，立即逐个 task_cancel（后台会话用 kill_bash，团队成员用 shutdown_request），不等它们跑完。",
+  "3. 核对 todo 与计划文件的勾选和实际进度一致。",
+  "4. 写一份简短的暂停说明到 .omo/ulw-execute/ 下：进度、被取消任务当时的落点、未提交改动的位置、恢复时从哪里接。不写台账，不写记忆。",
+  "5. 用几行汇报后停止，等待用户指示。之后收到子代理结束通知只登记，不做新事。",
+].join("\n");
+
+/** 恢复提示词：先读暂停说明对账现场再续跑（会话压缩后只剩那份说明文件可依赖） */
+export const RESUME_PROMPT =
+  "用户通过页面点击了「恢复执行」，当前计划已恢复。先读 .omo/ulw-execute/ 下最近一份暂停说明和计划文件，核对现场与说明一致，然后从第一个未完成项继续执行。";
+
+/** 暂停时等回合落定的上限：abort 后回合通常 1–2 秒内落定；卡在工具里的回合给 15 秒，
+ *  超时仍投递提示词（prompt 的 409 如实进回执与日志，不静默）。 */
+const PAUSE_TURN_END_WAIT_MS = 15_000;
+
+/** 控制面提示词投递结果（不抛：落盘已成功，唤醒/收尾是尽力而为，成败进回执与日志） */
+export type PlanPromptReceipt =
+  | { delivered: true; disposition: string }
+  | { delivered: false; code: string; error?: string };
+
+function errText(err: unknown): string {
+  return (err instanceof Error ? err.message : String(err)).slice(0, 200);
+}
+
+async function deliverPlanPrompt(
+  engines: PlansRouteDeps["engines"],
+  sessionId: string,
+  text: string,
+): Promise<PlanPromptReceipt> {
+  try {
+    const r = await engines.prompt(sessionId, { text });
+    return { delivered: true, disposition: r.disposition };
+  } catch (err) {
+    if (err instanceof ApiError) return { delivered: false, code: err.code, error: err.message.slice(0, 200) };
+    return { delivered: false, code: "unknown", error: errText(err) };
+  }
+}
+
+/** 控制面留痕（每次暂停/恢复一行；此前零痕迹，12 月上半月日志里一条都查不到）：
+ *  全部成功 info，abort 失败或提示词未送达 warn。 */
+function logPlanControl(
+  action: "pause" | "resume",
+  fields: Record<string, LogVal>,
+  prompt: PlanPromptReceipt,
+): void {
+  const promptFields: Record<string, LogVal> = prompt.delivered
+    ? { promptDisposition: prompt.disposition }
+    : { promptError: prompt.code, promptErrorDetail: prompt.error };
+  const degraded = "abortError" in fields || !prompt.delivered;
+  const line = { ...fields, promptDelivered: prompt.delivered, ...promptFields };
+  if (degraded) log.warn("plan", action, line);
+  else log.info("plan", action, line);
+}
 
 export function createPlansRoutes(deps: PlansRouteDeps): Hono {
   const app = new Hono();
 
-  /** 解析会话行 + 定位绑定 work；未注册会话 404 / 未绑定 409（控制面共用前置） */
-  const requireBoundWork = async (sessionId: string): Promise<{ cwd: string; workId: string }> => {
+  /** 解析会话行 + 定位绑定 work；未注册会话 404 / 未绑定 409（控制面共用前置）。
+   *  status 为写盘前的状态（留痕用）。 */
+  const requireBoundWork = async (
+    sessionId: string,
+  ): Promise<{ cwd: string; workId: string; status: string | null }> => {
     const row = await deps.engines.resolveSessionRow?.(sessionId);
     if (!row) throw new ApiError(404, "session_not_found", `会话不存在：${sessionId}`);
     const bound = await getBoundWork(row.cwd, sessionId);
     if (!bound) throw new ApiError(409, "plan_not_bound", `会话未绑定任何执行中计划：${sessionId}`);
-    return { cwd: row.cwd, workId: bound.workId };
+    return { cwd: row.cwd, workId: bound.workId, status: bound.status };
   };
 
-  // 暂停：先写盘（status=user_paused）后 abort——abort 引发的 settle 会立刻走续跑
-  // 钩子，此时状态已是 user_paused，钩子判定 not-continuable，双保险。abort 失败
-  // 不回滚：盘上状态已保证持久暂停，当回合最多多跑到自然结束。
+  // 暂停（2026-12-15 改版）：写盘 status=user_paused → abort 当回合 → 等回合落定 →
+  // 发收尾提示词让主代理自己停子代理、核对勾选、留暂停说明。写盘先于 abort：abort 引发
+  // 的 settle 立刻走续跑钩子，此时状态已是 user_paused，钩子判 not-continuable，双保险。
+  // abort 失败不回滚：盘上状态已保证持久暂停。回合未在期限内结束仍投递提示词，409
+  // 如实进回执（prompt.delivered=false）与日志，前端据此提示用户。
   app.post(
     "/api/sessions/:id/plan-pause",
     route(async (c) => {
       const sessionId = requireParam(c, "id");
-      const { cwd, workId } = await requireBoundWork(sessionId);
+      const startedAt = Date.now();
+      const { cwd, workId, status: before } = await requireBoundWork(sessionId);
       await setBoundWorkStatus(cwd, sessionId, USER_PAUSED_STATUS);
-      await deps.engines.abort(sessionId).catch(() => undefined);
-      return c.json({ ok: true, workId, status: USER_PAUSED_STATUS });
+      let abortError: string | undefined;
+      try {
+        await deps.engines.abort(sessionId);
+      } catch (err) {
+        abortError = errText(err);
+      }
+      const turnEnded =
+        abortError === undefined &&
+        (deps.engines.waitTurnEnd
+          ? await deps.engines.waitTurnEnd(sessionId, PAUSE_TURN_END_WAIT_MS)
+          : true);
+      const prompt = await deliverPlanPrompt(deps.engines, sessionId, PAUSE_PROMPT);
+      logPlanControl(
+        "pause",
+        {
+          session: sessionId,
+          work: workId,
+          before,
+          turnEnded,
+          ms: Date.now() - startedAt,
+          ...(abortError ? { abortError } : {}),
+        },
+        prompt,
+      );
+      return c.json({ ok: true, workId, status: USER_PAUSED_STATUS, turnEnded, prompt });
     }),
   );
 
-  // 恢复：改回 active + 发固定 prompt 唤醒。回合进行中 prompt 抛 409 already_processing
-  // 原样透传（errors 词典已映射）；status 已落盘，唤醒可由下一次会话活动自然补上。
+  // 恢复：改回 active + 发恢复提示词。回合进行中 prompt 的 409 不再上抛：status 已落盘，
+  // 续跑钩子会在本回合结束后接上；回执 prompt.delivered=false 如实体现，前端据此提示。
   app.post(
     "/api/sessions/:id/plan-resume",
     route(async (c) => {
       const sessionId = requireParam(c, "id");
-      const { cwd, workId } = await requireBoundWork(sessionId);
+      const startedAt = Date.now();
+      const { cwd, workId, status: before } = await requireBoundWork(sessionId);
       await setBoundWorkStatus(cwd, sessionId, ACTIVE_STATUS);
-      await deps.engines.prompt(sessionId, { text: RESUME_PROMPT });
-      return c.json({ ok: true, workId, status: ACTIVE_STATUS });
+      const prompt = await deliverPlanPrompt(deps.engines, sessionId, RESUME_PROMPT);
+      logPlanControl(
+        "resume",
+        { session: sessionId, work: workId, before, ms: Date.now() - startedAt },
+        prompt,
+      );
+      return c.json({ ok: true, workId, status: ACTIVE_STATUS, prompt });
     }),
   );
   app.get(

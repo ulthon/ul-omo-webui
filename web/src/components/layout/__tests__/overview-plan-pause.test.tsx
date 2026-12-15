@@ -21,7 +21,21 @@ const SID = "qa-plan-pause";
 const apiState = {
   snapshot: { bound: false } as Record<string, unknown>,
   calls: [] as { method: string; args: unknown[] }[],
+  /** 控制面回执里提示词是否送达（2026-12-15 改版：落盘必成，提示词尽力而为） */
+  promptDelivered: true,
 };
+
+function planReceipt(status: string): unknown {
+  return {
+    ok: true,
+    workId: "w",
+    status,
+    ...(status === "user_paused" ? { turnEnded: apiState.promptDelivered } : {}),
+    prompt: apiState.promptDelivered
+      ? { delivered: true, disposition: "new" }
+      : { delivered: false, code: "already_processing" },
+  };
+}
 
 vi.mock("@/lib/api", () => ({
   api: {
@@ -33,12 +47,12 @@ vi.mock("@/lib/api", () => ({
       apiState.calls.push({ method: "pausePlan", args: [sessionId] });
       // 真实端点改盘后快照翻成 user_paused（这里直接翻快照模拟回读）
       apiState.snapshot = { ...apiState.snapshot, status: "user_paused" };
-      return Promise.resolve({ ok: true, workId: "w", status: "user_paused" });
+      return Promise.resolve(planReceipt("user_paused"));
     },
     resumePlan: (sessionId: string) => {
       apiState.calls.push({ method: "resumePlan", args: [sessionId] });
       apiState.snapshot = { ...apiState.snapshot, status: "active" };
-      return Promise.resolve({ ok: true, workId: "w", status: "active" });
+      return Promise.resolve(planReceipt("active"));
     },
   },
 }));
@@ -66,6 +80,7 @@ afterEach(() => {
   useMessagesStore.getState().clearSession(SID);
   apiState.snapshot = { bound: false };
   apiState.calls = [];
+  apiState.promptDelivered = true;
 });
 
 function boundSnap(status: string | null): Record<string, unknown> {
@@ -129,5 +144,54 @@ describe("OverviewPlan 控制面按钮三态", () => {
     });
     expect(apiState.calls.some((c) => c.method === "resumePlan")).toBe(true);
     expect(el.querySelector('[data-testid="overview-plan-pause"]')).not.toBeNull();
+  });
+
+  test("暂停：收尾提示词未送达 → 按钮仍翻成恢复（落盘已成），页面给未送达提示", async () => {
+    apiState.snapshot = boundSnap("active");
+    apiState.promptDelivered = false;
+    const el = await renderInto(SID);
+    mounted.push(el);
+    expect(el.querySelector('[data-testid="overview-plan-notice"]')).toBeNull();
+    const btn = el.querySelector<HTMLButtonElement>('[data-testid="overview-plan-pause"]');
+    await act(async () => {
+      btn!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(el.querySelector('[data-testid="overview-plan-resume"]')).not.toBeNull();
+    const notice = el.querySelector('[data-testid="overview-plan-notice"]');
+    expect(notice?.textContent).toContain("收尾提示词未送达");
+  });
+
+  test("恢复：提示词未送达 → 按钮翻回暂停，页面给恢复提示；再次操作时提示清掉", async () => {
+    apiState.snapshot = boundSnap("user_paused");
+    apiState.promptDelivered = false;
+    const el = await renderInto(SID);
+    mounted.push(el);
+    const resume = el.querySelector<HTMLButtonElement>('[data-testid="overview-plan-resume"]');
+    await act(async () => {
+      resume!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(el.querySelector('[data-testid="overview-plan-notice"]')?.textContent).toContain("恢复提示词未送达");
+    // 再点一次（这次送达）：提示消失
+    apiState.promptDelivered = true;
+    const pause = el.querySelector<HTMLButtonElement>('[data-testid="overview-plan-pause"]');
+    await act(async () => {
+      pause!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(el.querySelector('[data-testid="overview-plan-notice"]')).toBeNull();
+  });
+
+  test("送达时不出提示", async () => {
+    apiState.snapshot = boundSnap("active");
+    const el = await renderInto(SID);
+    mounted.push(el);
+    const btn = el.querySelector<HTMLButtonElement>('[data-testid="overview-plan-pause"]');
+    await act(async () => {
+      btn!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(el.querySelector('[data-testid="overview-plan-notice"]')).toBeNull();
   });
 });
