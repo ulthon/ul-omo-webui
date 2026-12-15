@@ -364,6 +364,10 @@ export const chat = {
   compact: {
     done: "上下文已压缩：{before} → {after} tokens",
     doneBefore: "上下文已压缩（压缩前 {before} tokens）",
+    donePlain: "上下文已压缩",
+    // 结束帧状态不是 completed（压缩中途失败或被拒）：failed 带引擎给的错误，notCompleted 兜底
+    failed: "压缩未完成：{error}",
+    notCompleted: "压缩未完成，请重试",
     ongoing: "正在压缩上下文…",
     // 进行行按触发原因区分（compaction_start 的 reason；manual 与 extension 及未知走 ongoing）
     ongoingOverflow: "上下文已超出上限，正在压缩…",

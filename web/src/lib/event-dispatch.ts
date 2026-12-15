@@ -24,7 +24,7 @@ import { api, ApiError, type MessagesPage } from "@/lib/api";
 import { diag, sendTrace } from "@/lib/diag";
 import { sseDebugEnabled } from "@/lib/events";
 import { t } from "@/i18n/i18n";
-import { broadcastUsageRefresh, compactingTextKey } from "@/components/chat/compact-run";
+import { broadcastUsageRefresh, compactingTextKey, noteCompactionFrame } from "@/components/chat/compact-run";
 import { useMessagesStore, resolveRealEntryId, type WireEvent } from "@/stores/messages";
 import { useEnginesStore } from "@/stores/engines";
 import { usePermissionsStore, type PermissionMethod, type PermissionRequest } from "@/stores/permissions";
@@ -1195,6 +1195,7 @@ export function dispatchSseEvent(eventType: string, data: string, cursor: number
     const reason =
       wire.type === "compaction_start" && typeof wire.reason === "string" ? wire.reason : undefined;
     useMessagesStore.getState().setCompacting(sessionId, true, reason);
+    if (wire.type === "compaction_start") noteCompactionFrame(sessionId, "start", wire);
     if (wire.type === "compaction_progress") {
       queueCompactionProgress(sessionId, wire.text, wire.delta);
     }
@@ -1208,6 +1209,7 @@ export function dispatchSseEvent(eventType: string, data: string, cursor: number
   } else if (wire.type === "compaction_end") {
     // 尾部未落笔的进度文字作废：不串进下一次压缩
     compactionProgressPending.delete(sessionId);
+    noteCompactionFrame(sessionId, "end", wire);
     useMessagesStore.getState().setCompacting(sessionId, false);
     if (wire.status !== "declined") {
       broadcastUsageRefresh();

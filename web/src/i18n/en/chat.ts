@@ -365,6 +365,9 @@ export const chat = {
   compact: {
     done: "Context compacted: {before} → {after} tokens",
     doneBefore: "Context compacted ({before} tokens before)",
+    donePlain: "Context compacted",
+    failed: "Compaction did not finish: {error}",
+    notCompleted: "Compaction did not finish; try again",
     ongoing: "Compacting context…",
     // In-progress row wording by trigger reason (compaction_start reason; manual, extension
     // and unknown fall back to ongoing)

@@ -105,6 +105,33 @@ describe("压缩生命周期帧转译", () => {
     emit({ type: "compaction_start", reason: "threshold" });
     expect(compaction()).toEqual({ compacting: true, reason: "threshold", progress: "已有进度" });
   });
+
+  // 2026-12-14 手动压缩交互：起止帧各登记一笔，接口 10 秒到期的 runCompact 靠它等自己
+  // 那次压缩的结束帧（等法本身由 compact-run-wait 测试覆盖）
+  test("起止帧经分发登记进 compact-run：接口到期的 runCompact 靠这两帧收尾", async () => {
+    const { runCompact } = await import("@/components/chat/compact-run");
+    const { ApiError } = await import("@/lib/api");
+    const original = api.compactSession;
+    api.compactSession = async () => {
+      throw new ApiError(504, "compact_timeout", "timeout");
+    };
+    try {
+      let settled = false;
+      const pending = runCompact(SID).then((value) => {
+        settled = true;
+        return value;
+      });
+      for (let i = 0; i < 30; i++) await Promise.resolve();
+      emit({ type: "compaction_start", reason: "manual" });
+      emit({ type: "compaction_end", status: "completed", entryId: "cp-1" });
+      const outcome = await pending;
+      expect(settled).toBe(true);
+      expect(outcome).not.toBeNull();
+      expect(compaction().compacting).toBe(false); // 登记不影响进行态照常清除
+    } finally {
+      api.compactSession = original;
+    }
+  });
 });
 
 // 2026-12 压缩界面：刷新是带游标的续传连接，开始帧在游标之前不会回放；建连时刻仍在压缩的

@@ -189,7 +189,15 @@ export function Composer({
     };
   });
 
-  const [sending, setSending] = useState(false);
+  // 请求在途（本地态）。锁面 sending 另并入「本会话正有一次手动压缩在跑」：状态仓按开始/
+  // 结束帧维护，刷新后由 replay_begin 名单恢复，锁不随刷新丢失；自动压缩不并入——用户
+  // 没在等它，照旧可打字、发送排队（2026-12-14）
+  const [posting, setPosting] = useState(false);
+  const manualCompacting = useMessagesStore((s) => {
+    const slot = s.bySession[sessionId];
+    return slot !== undefined && slot.compacting && slot.compactionReason === "manual";
+  });
+  const sending = posting || manualCompacting;
   const [error, setError] = useState<string | null>(null);
   // 图片 / 大段文本 / 文件三类 chip（2026-12-03）：按会话分槽常驻 composer-chips store
   //（切会话时 ChatView 以 key 重挂本组件，组件自有状态会丢；在途上传完成后也只能写回
@@ -538,31 +546,38 @@ export function Composer({
       if (!trimmed && !opts.clearInputs) return;
       // /compact 精确解析（docs08-r5 任务 8）：裸命令直调压缩端点后返回——不追加本地
       // 用户气泡、不写输入历史、绝不落入 api.prompt（无此拦截则翻案后的放行命令会被
-      // 模型当普通消息伪执行已压缩）；带参数行内明示拒绝（引擎 compact 无参数面）；
-      // 失败保留输入（不 clearDraft），错误行内展示。
+      // 模型当普通消息伪执行已压缩）；带参数行内明示拒绝（引擎 compact 无参数面）。
+      // 命令一经发出即离开输入框（2026-12-14），被明确拒绝（回合进行中、没有可压缩
+      // 内容、网络错误、压缩中途失败）才退回原文、错误行内展示；runCompact 压完才
+      // 返回，期间 sending 一直锁着（接口 10 秒到期不算失败，见 compact-run.ts）。
       const compactParsed = parseSlashCommand(trimmed);
       if (compactParsed?.name === "compact") {
         if (compactParsed.args !== "") {
           setError(t("composer.compactNoArgs"));
           return;
         }
-        setSending(true);
+        setPosting(true);
         setError(null);
+        clearDraft();
+        setHistory(null);
         try {
-          const receipt = await runCompact(sessionId);
-          clearDraft();
-          setHistory(null);
-          const toast = compactToastText(receipt);
-          showToast(t(toast.key, toast.vars), "info");
+          const outcome = await runCompact(sessionId);
+          if (outcome) {
+            const toast = compactToastText(outcome);
+            showToast(t(toast.key, toast.vars), "info");
+          }
           onSent();
         } catch (err) {
+          applyText(trimmed);
+          // 退回的是原样的斜杠命令：候选下拉不重弹（同外点关闭语义），用户改动后才再出
+          closeSlashHints();
           setError(err instanceof Error ? err.message : String(err));
         } finally {
-          setSending(false);
+          setPosting(false);
         }
         return;
       }
-      setSending(true);
+      setPosting(true);
       setError(null);
       try {
         const outgoingImages =
@@ -682,10 +697,10 @@ export function Composer({
           useMessagesStore.getState().pushError(sessionId, apiErrorMessage(err, "chat.streamError.sendFailed"));
         }
       } finally {
-        setSending(false);
+        setPosting(false);
       }
     },
-    [permissionLocked, hydrationLocked, sending, sessionId, project, clearDraft, readSlot, clearSlot, clearDeliveredChips, onSent, showToast, t],
+    [permissionLocked, hydrationLocked, sending, sessionId, project, clearDraft, applyText, closeSlashHints, readSlot, clearSlot, clearDeliveredChips, onSent, showToast, t],
   );
 
   const send = useCallback(() => sendText(textRef.current, { clearInputs: true }), [sendText, textRef]);
