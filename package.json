@@ -1,7 +1,29 @@
 {
   "name": "@ulthon/ul-omo-webui",
   "version": "0.14.4",
-  "description": "senpi/omo 引擎的 web 工作台：自托管单用户，功能集对标 opencode v1 TUI，兼容手机浏览器",
+  "description": "The web UI for OmO Native: self-hosted, sessions run on the server, desktop and mobile ready. · 基于 OmO Native 的 Web 端",
+  "keywords": [
+    "omo",
+    "omo-native",
+    "senpi",
+    "web",
+    "webui",
+    "web-ui",
+    "ai-agent",
+    "agent-ui",
+    "chat-ui",
+    "self-hosted",
+    "react",
+    "hono",
+    "sse"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ulthon/ul-omo-webui.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ulthon/ul-omo-webui/issues"
+  },
   "license": "Apache-2.0",
   "type": "module",
   "workspaces": [

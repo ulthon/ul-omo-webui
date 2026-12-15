@@ -1,12 +1,27 @@
 # ul-omo-webui
 
-omo native 的网页版——电脑、手机浏览器开箱即用。
+**OmO Native** 的自托管网页工作台——电脑、手机浏览器开箱即用。
+
+[![npm](https://img.shields.io/npm/v/@ulthon/ul-omo-webui?style=flat-square&logo=npm)](https://www.npmjs.com/package/@ulthon/ul-omo-webui)
+[![License](https://img.shields.io/badge/license-Apache--2.0-2f81f7?style=flat-square)](LICENSE)
+[![Node](https://img.shields.io/badge/node-%3E%3D24-339933?style=flat-square&logo=nodedotjs)](https://www.npmjs.com/package/@ulthon/ul-omo-webui)
 
 [English](README.md)
+
+<img src="docs/screenshots/zh-CN/desktop-session.png" alt="桌面端（1920x1080）：会话列表、带工具卡片的对话流、右栏任务/笔记/统计" width="880">
 
 ## 项目是什么
 
 这是一个跑在引擎旁边的 Web 客户端：Hono Node 服务器托管一个 React 19 + Vite 构建的 SPA，通过 REST 上行、SSE 下行与引擎通信。会话在服务端运行，手机锁屏或杀掉浏览器都不影响执行，回来刷新即见结果。
+
+| 一眼看点 | |
+| --- | --- |
+| **会话在服务端运行** | 关掉浏览器回合照样跑；引擎按项目托管（spawn、重启、空闲回收） |
+| **文件就在面板里** | 文件树、只读预览、上传/下载/编辑，@引用进对话 |
+| **Git 只读视图** | 未提交变更总览与 diff 渲染 |
+| **回合全渲染** | 工具卡、diff、thinking 折叠、todo、子代理、问题卡、权限卡（允许/拒绝/总是允许）、记忆与统计面板 |
+| **为长会话而生** | SSE 增量渲染、虚拟列表、窗口化历史，200MB+ 会话文件依旧可用 |
+| **桌面手机一体** | 一次安装两种布局，权限卡与问题卡触控友好 |
 
 主要功能：
 
@@ -90,7 +105,7 @@ sudo "$(which ul-omo-webui)" startup disable --system
 ## 目录结构
 
 ```
-senpi-webui/
+ul-omo-webui/
 ├── server/            # Hono Node 服务器
 │   ├── src/           # 入口 cli.ts/index.ts、config.ts、engine/（子进程管理）、api/（REST+SSE 路由）、auth/、db/、obs/
 │   ├── test/          # vitest 测试套件

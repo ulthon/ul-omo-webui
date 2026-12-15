@@ -1,12 +1,27 @@
 # ul-omo-webui
 
-The web UI for omo native — works out of the box on desktop and mobile browsers.
+The self-hosted web workbench for **OmO Native** — works out of the box on desktop and mobile browsers.
+
+[![npm](https://img.shields.io/npm/v/@ulthon/ul-omo-webui?style=flat-square&logo=npm)](https://www.npmjs.com/package/@ulthon/ul-omo-webui)
+[![License](https://img.shields.io/badge/license-Apache--2.0-2f81f7?style=flat-square)](LICENSE)
+[![Node](https://img.shields.io/badge/node-%3E%3D24-339933?style=flat-square&logo=nodedotjs)](https://www.npmjs.com/package/@ulthon/ul-omo-webui)
 
 [中文版](README.zh-CN.md)
+
+<img src="docs/screenshots/en/desktop-session.png" alt="Desktop (1920x1080): session list, chat stream with tool cards, right rail with tasks, notes and stats" width="880">
 
 ## What it is
 
 A web client that runs next to the engine: a Hono Node server serving a React 19 + Vite SPA. REST for upstream actions, SSE for the downstream event stream. Sessions run on the server, so locking your phone or killing the browser never interrupts an agent run; refresh and pick up where you left off.
+
+| At a glance | |
+| --- | --- |
+| **Server-run sessions** | Turns keep running without a browser; engines are managed per project (spawn, restart, idle reclaim) |
+| **Files in the panel** | File tree, read-only preview, upload/download/edit, @-mention files into chat |
+| **Read-only Git view** | Uncommitted-changes overview with diff rendering |
+| **Every turn rendered** | Tool cards, diffs, thinking blocks, todos, subagents, question and permission cards (allow/deny/always), memory and stats panels |
+| **Built for long sessions** | Incremental SSE rendering, virtualized list, windowed history keeps 200 MB+ session files usable |
+| **Desktop and mobile** | One install, both layouts; touch-friendly cards |
 
 Key features:
 
@@ -90,7 +105,7 @@ Also: `XDG_DATA_HOME` (Linux) and `APPDATA` (Windows) indirectly affect data dir
 ## Directory layout
 
 ```
-senpi-webui/
+ul-omo-webui/
 ├── server/            # Hono Node server
 │   ├── src/           # entry cli.ts/index.ts, config.ts, engine/ (process manager), api/ (REST+SSE routes), auth/, db/, obs/
 │   ├── test/          # vitest suites
