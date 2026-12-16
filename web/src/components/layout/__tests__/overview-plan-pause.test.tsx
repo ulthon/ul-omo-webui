@@ -111,6 +111,41 @@ describe("OverviewPlan 控制面按钮三态", () => {
     expect(el.querySelector('[data-testid="overview-plan-pause"]')).not.toBeNull();
   });
 
+  test("status completed（ulw-execute 已收尾）：块仍渲染并显示已全部完成，暂停/恢复钮都不出现", async () => {
+    apiState.snapshot = { ...boundSnap("completed"), done: 9, total: 9, currentTitle: null };
+    const el = await renderInto(SID);
+    mounted.push(el);
+    expect(el.querySelector('[data-testid="overview-plan"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="overview-plan-pause"]')).toBeNull();
+    expect(el.querySelector('[data-testid="overview-plan-resume"]')).toBeNull();
+    expect(el.querySelector('[data-testid="overview-plan-all-done"]')?.textContent).toBe("已全部完成");
+  });
+
+  test("status 从 completed 回到 active（会话绑定新计划）→ 暂停钮重新出现", async () => {
+    apiState.snapshot = { ...boundSnap("completed"), done: 9, total: 9, currentTitle: null };
+    const el = await renderInto(SID);
+    mounted.push(el);
+    expect(el.querySelector('[data-testid="overview-plan-pause"]')).toBeNull();
+    // 消息活动触发的尾沿去抖重拉（1500ms）拿到新计划的快照：假时钟推进去抖，不真等
+    apiState.snapshot = boundSnap("active");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await act(async () => {
+        useMessagesStore.setState((s) => ({
+          bySession: { ...s.bySession, [SID]: { ...s.bySession[SID], entries: [{ id: "e1" }] as never } },
+        }));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(el.querySelector('[data-testid="overview-plan-pause"]')).not.toBeNull();
+  });
+
   test("未绑定 → 整块不渲染", async () => {
     apiState.snapshot = { bound: false };
     const el = await renderInto(SID);

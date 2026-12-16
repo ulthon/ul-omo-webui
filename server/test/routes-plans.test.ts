@@ -541,6 +541,28 @@ describe("POST plan-pause / plan-resume（控制面，2026-12-15 改版）", () 
     expect((readBoulderRaw(dir).works.w as Record<string, { status?: string }>).status).toBeUndefined();
   });
 
+  test("pause/resume 遇已完成的工作（ulw-execute 标 completed）→ 409 plan_completed，零副作用（旧页面点一下不得盖掉 completed）", async () => {
+    const dir = makeProject();
+    const boulder = boundBoulder() as { works: Record<string, Record<string, unknown>> };
+    boulder.works.w.status = "completed";
+    boulder.works.w.completed_at = "2026-12-14T20:56:44.899Z";
+    writeProjectStore(dir, boulder);
+    const h = makeHarness(dir);
+    const pause = await h.app.request(`/api/sessions/${BOUND_ID}/plan-pause`, { method: "POST" });
+    expect(pause.status).toBe(409);
+    expect(await pause.json()).toMatchObject({ error: { code: "plan_completed" } });
+    const resume = await h.app.request(`/api/sessions/${BOUND_ID}/plan-resume`, { method: "POST" });
+    expect(resume.status).toBe(409);
+    expect(await resume.json()).toMatchObject({ error: { code: "plan_completed" } });
+    expect(h.calls).toEqual([]);
+    const work = (readBoulderRaw(dir).works.w as Record<string, unknown>);
+    expect(work.status).toBe("completed");
+    expect(work.completed_at).toBe("2026-12-14T20:56:44.899Z");
+    // 只读快照照常回传 completed（前端据此隐藏按钮）
+    const snap = await loadPlanProgress(dir, BOUND_ID);
+    expect(snap).toMatchObject({ bound: true, status: "completed" });
+  });
+
   test("boulder 损坏时 pause/resume → 409 plan_not_bound（与引擎视为无 boulder 同语义）", async () => {
     const dir = makeProject();
     writeProjectStore(dir, "{not json");

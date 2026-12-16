@@ -94,6 +94,7 @@ export const ERROR_CODE_KEYS: Record<string, MessageKey> = {
   old_store_not_found: "errors.oldStoreNotFound",
   path_escape: "errors.pathEscape",
   plan_not_bound: "errors.planNotBound",
+  plan_completed: "errors.planCompleted",
   // 会话小夹心批次（session-polish 任务 1：prompt 等待超时映射新增 1 码）
   prompt_timeout: "errors.promptTimeout",
   project_not_found: "errors.projectNotFound",

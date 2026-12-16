@@ -89,8 +89,11 @@ export function OverviewPlan({ sessionId }: { sessionId: string | null }) {
   // 隐藏规则：无数据 / 未绑定 / 无 todo 行 → 整块不渲染
   if (!sessionId || !snap?.bound || (snap.total ?? 0) === 0) return null;
 
-  // 控制面三态：user_paused → 恢复钮；其余绑定态（active/引擎 paused/未知）→ 暂停钮
+  // 控制面三态：user_paused → 恢复钮；completed（ulw-execute 收尾时标记）→ 无按钮，
+  // 直到会话绑定新计划（新 work 状态 active）再出现；其余绑定态（active/引擎 paused/
+  // 未知）→ 暂停钮。复选框全勾但未标 completed 的终检阶段按钮保留，那时计划仍在跑
   const paused = snap.status === "user_paused";
+  const completed = snap.status === "completed";
   const onToggle = (): void => {
     setPending(true);
     setNotice(null);
@@ -111,15 +114,17 @@ export function OverviewPlan({ sessionId }: { sessionId: string | null }) {
     <section data-testid="overview-plan" className={OVERVIEW_SECTION_CLASS}>
       <div className="flex items-center justify-between gap-2">
         <h3 className={OVERVIEW_TITLE_CLASS}>{t("login.rightRail.overview.planTitle")}</h3>
-        <button
-          type="button"
-          data-testid={paused ? "overview-plan-resume" : "overview-plan-pause"}
-          className={BTN_CLASS}
-          disabled={pending}
-          onClick={onToggle}
-        >
-          {t(paused ? "login.rightRail.overview.planResume" : "login.rightRail.overview.planPause")}
-        </button>
+        {!completed && (
+          <button
+            type="button"
+            data-testid={paused ? "overview-plan-resume" : "overview-plan-pause"}
+            className={BTN_CLASS}
+            disabled={pending}
+            onClick={onToggle}
+          >
+            {t(paused ? "login.rightRail.overview.planResume" : "login.rightRail.overview.planPause")}
+          </button>
+        )}
       </div>
       {notice && notice.sid === sessionId && (
         <p data-testid="overview-plan-notice" className="mt-1 text-xs leading-relaxed text-destructive">

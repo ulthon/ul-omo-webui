@@ -81,6 +81,7 @@ export const errors = {
   notRegistered: "Project not registered",
   noteAttachmentNotFound: "Note attachment not found",
   planNotBound: "This session is not bound to an active plan",
+  planCompleted: "The plan is complete; pause and resume no longer apply",
   projectNotFound: "Project not found",
   projectNotRegistered: "Project not registered",
   noteNotFound: "Note not found",

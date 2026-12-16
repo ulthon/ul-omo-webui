@@ -83,6 +83,7 @@ export const errors = {
   notRegistered: "项目未注册",
   noteAttachmentNotFound: "笔记附件不存在",
   planNotBound: "会话未绑定任何执行中的计划",
+  planCompleted: "计划已完成，不再接受暂停或恢复",
   projectNotFound: "项目不存在",
   projectNotRegistered: "项目未注册",
   noteNotFound: "笔记不存在",

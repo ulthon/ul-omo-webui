@@ -94,7 +94,8 @@ export interface PlanProgressSnapshot {
   currentTitle?: string | null;
   /** 绑定 work 的 boulder 键（bound:true 时回传） */
   workId?: string;
-  /** 绑定 work 的 status 原样；"user_paused" = 用户暂停态（前端显恢复钮） */
+  /** 绑定 work 的 status 原样；"user_paused" = 用户暂停态（前端显恢复钮）；
+   *  "completed" = ulw-execute 已收尾（前端隐藏暂停/恢复钮，直到会话绑定新计划） */
   status?: string | null;
 }
 
@@ -1047,7 +1048,7 @@ export const api = {
   },
   /** 暂停计划执行（2026-12-15 改版）：写绑定 work status=user_paused → abort 当回合 →
    *  等回合落定 → 发收尾提示词让主代理自己停子代理、核对勾选、留暂停说明。
-   *  未绑定 409 plan_not_bound；未知会话 404 session_not_found。 */
+   *  未绑定 409 plan_not_bound；已完成 409 plan_completed；未知会话 404 session_not_found。 */
   async pausePlan(sessionId: string): Promise<PlanControlReceipt> {
     return request(`/api/sessions/${encodeURIComponent(sessionId)}/plan-pause`, jsonInit("POST", {}));
   },

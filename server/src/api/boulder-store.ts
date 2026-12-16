@@ -20,6 +20,9 @@ import { dirname, join } from "node:path";
 export const USER_PAUSED_STATUS = "user_paused";
 /** 恢复态：回到引擎状态门放行的字面量 */
 export const ACTIVE_STATUS = "active";
+/** 完成态：ulw-execute 收尾时标记（"Remove or mark the Boulder work as completed"），
+ *  控制面对已完成的工作不再接受暂停/恢复 */
+export const COMPLETED_STATUS = "completed";
 
 /** boulder.json 的 work 条目（本模块关心字段的宽松形状，其余字段不触碰） */
 export interface BoulderWorkEntry {

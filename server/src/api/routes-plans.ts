@@ -22,7 +22,7 @@
 // 当前步 = 文件序首个未勾选行（顺序执行语义；全勾选 → currentTitle=null）。
 import { readFile } from "node:fs/promises";
 import { resolve as resolvePath, sep } from "node:path";
-import { ACTIVE_STATUS, USER_PAUSED_STATUS, getBoundWork, setBoundWorkStatus } from "./boulder-store";
+import { ACTIVE_STATUS, COMPLETED_STATUS, USER_PAUSED_STATUS, getBoundWork, setBoundWorkStatus } from "./boulder-store";
 import { Hono } from "hono";
 import { ApiError, requireParam, route } from "./http";
 import { log, type LogVal } from "../obs/logger";
@@ -226,8 +226,9 @@ function logPlanControl(
 export function createPlansRoutes(deps: PlansRouteDeps): Hono {
   const app = new Hono();
 
-  /** 解析会话行 + 定位绑定 work；未注册会话 404 / 未绑定 409（控制面共用前置）。
-   *  status 为写盘前的状态（留痕用）。 */
+  /** 解析会话行 + 定位绑定 work；未注册会话 404 / 未绑定 409 / 已完成 409（控制面共用前置）。
+   *  status 为写盘前的状态（留痕用）。已完成的工作拒绝暂停/恢复：旧页面点一下会把
+   *  completed 标记盖成 user_paused/active，而计划已无物可控。 */
   const requireBoundWork = async (
     sessionId: string,
   ): Promise<{ cwd: string; workId: string; status: string | null }> => {
@@ -235,6 +236,9 @@ export function createPlansRoutes(deps: PlansRouteDeps): Hono {
     if (!row) throw new ApiError(404, "session_not_found", `会话不存在：${sessionId}`);
     const bound = await getBoundWork(row.cwd, sessionId);
     if (!bound) throw new ApiError(409, "plan_not_bound", `会话未绑定任何执行中计划：${sessionId}`);
+    if (bound.status === COMPLETED_STATUS) {
+      throw new ApiError(409, "plan_completed", `计划已完成，不再接受暂停或恢复：${sessionId}`);
+    }
     return { cwd: row.cwd, workId: bound.workId, status: bound.status };
   };
 
