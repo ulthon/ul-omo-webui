@@ -1168,7 +1168,10 @@ export class EngineProcessManager {
    *  立即重发等到成功；不涨即卡死（典型：宿主在等一个没人应答的确认），立即判失败
    *  交还崩溃重拉语义，不再干等。run 返回 "still_opening"（超时后的重发被拒 session_path_in_use，
    *  即自己上一次打开还在同一进程里处理，2026-11-30 实证）同样同进程每秒重发等它完成，
-   *  上限 inUseOpenWaitMs、每 inUseProgressWindowMs 看一次 CPU 进展。兜底：从进入 starting
+   *  每 inUseProgressWindowMs 结算一次 CPU 进展窗：窗口无进展立即判卡死；窗口有进展则
+   *  不再受固定上限 inUseOpenWaitMs 约束，只受总耐心约束（2026-12-17：39MB 会话打开要 65 秒，
+   *  被 60 秒上限在离成功几秒时杀掉重拉，3 分钟才起来；大会话打开耗时随文件大小涨）；
+   *  读不到 CPU 时间或尚未结算过进展窗时维持固定上限。兜底：从进入 starting
    *  起超过 startupPatienceMs 仍未成功也判失败；读不到 CPU 时间（无 /proc 的平台）时无从
    *  看进展，退回固定预算 STARTUP_PATIENCE_UNMEASURED_MS（显式配置的预算更短则取配置值）。
    *  等待臂走 probe.sleep（测试可注入）；进程已退出则无从等待。 */
@@ -1183,6 +1186,10 @@ export class EngineProcessManager {
     // in_use 等待期的进展窗：窗口起点与该点的 CPU 滴答（重发间隔 1s，单次间隔的 CPU 太小，按窗判）
     let inUseWindowAt = 0
     let inUseWindowTicks: number | undefined
+    // 已结算过的进展窗里有进展（无进展的窗口会立即判卡死返回，所以只会由 false 变 true）：
+    // 置位后不再受 inUseOpenWaitMs 固定上限约束，交给总耐心
+    let inUseProgressing = false
+    let inUseExtendingLogged = false
     for (let attempt = 1; ; attempt++) {
       // retries = 已原地重发的次数（attempt 从 1 起）
       const done = (ok: boolean, stalled = false): { ok: boolean; retries: number; stalled: boolean } => ({
@@ -1211,16 +1218,6 @@ export class EngineProcessManager {
         // 重发撞上自己上次打开（session_path_in_use）：同进程每秒重发等它完成，不杀进程重来
         const now = this.now()
         const since = now - (replyTimeoutAt ?? now)
-        if (since > this.opts.inUseOpenWaitMs) {
-          log.warn("engine", "startup_in_use_exhausted", {
-            proj: engine.projectPath,
-            sess: engine.sessionPath,
-            step,
-            attempts: attempt - 1,
-            waitedMs: since,
-          })
-          return done(false)
-        }
         const ticks = this.cpuTicksOf(engine)
         if (inUseWindowAt === 0) {
           inUseWindowAt = now
@@ -1247,6 +1244,7 @@ export class EngineProcessManager {
             })
             return done(false, true)
           }
+          if (windowTicks !== undefined) inUseProgressing = true
           log.warn("engine", "startup_wait", {
             proj: engine.projectPath,
             sess: engine.sessionPath,
@@ -1258,6 +1256,31 @@ export class EngineProcessManager {
           })
           inUseWindowAt = now
           inUseWindowTicks = ticks
+        }
+        // 固定上限只兜「读不到 CPU 时间 / 还没结算过进展窗」；有进展的窗口结算后继续等到总耐心
+        //（2026-12-17）：大会话打开 65 秒被 60 秒上限杀掉重拉、3 分钟才起来的事故
+        if (since > this.opts.inUseOpenWaitMs) {
+          if (!inUseProgressing) {
+            log.warn("engine", "startup_in_use_exhausted", {
+              proj: engine.projectPath,
+              sess: engine.sessionPath,
+              step,
+              attempts: attempt - 1,
+              waitedMs: since,
+            })
+            return done(false)
+          }
+          if (!inUseExtendingLogged) {
+            inUseExtendingLogged = true
+            log.warn("engine", "startup_in_use_extending", {
+              proj: engine.projectPath,
+              sess: engine.sessionPath,
+              step,
+              attempts: attempt - 1,
+              waitedMs: since,
+              remainMs,
+            })
+          }
         }
         await this.probe.sleep(Math.min(this.opts.backoffBaseMs, STARTUP_RETRY_MS))
         continue

@@ -1841,7 +1841,7 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7；2026-11-27 
       }
     })
 
-    test("(i) 超时后重发被拒 session_path_in_use → 同进程继续重发等（不杀进程）；等满上限仍被拒才判失败（原因带 session_in_use、不叫卡死）：连续两次 → unavailable", async () => {
+    test("(i) 超时后重发被拒 session_path_in_use → 同进程继续重发等（不杀进程）；上限内还没结算过进展窗 → 等满固定上限仍被拒才判失败（原因带 session_in_use、不叫卡死）：连续两次 → unavailable", async () => {
       const warnSpy = vi.spyOn(log, "warn")
       const h = makeGateHarness({
         startupPatienceMs: 60_000,
@@ -1852,7 +1852,8 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7；2026-11-27 
           const orig = fake.send.bind(fake)
           fake.send = async (message) => {
             if ((message as { type?: string }).type === "open_session") {
-              // 每次重发都干了 15s CPU：有进展，CPU 判据不成立
+              // 每次重发都让 CPU 涨 15 秒，但进展窗（缺省 10 秒）在上限 200ms 内还没结算过：
+              // 固定上限照常生效（2026-12-17 起只有结算出进展的窗口才解除上限，见 (i5)）
               probe.cpuTicksByPid.set(fake.pid, (probe.cpuTicksByPid.get(fake.pid) ?? 0) + 1500)
             }
             return orig(message)
@@ -1904,6 +1905,73 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7；2026-11-27 
         // 等“自己上次打开”期间留痕一次，不计失败
         expect(warnSpy.mock.calls.filter((c) => c[0] === "engine" && c[1] === "startup_wait" && c[2]?.reason === "in_use").length).toBeGreaterThanOrEqual(1)
         expect(warnSpy.mock.calls.some((c) => c[1] === "startup_in_use_exhausted")).toBe(false)
+      } finally {
+        await cleanupGate(h)
+        warnSpy.mockRestore()
+      }
+    })
+
+    test("(i8) 撞 in_use 期间进展窗结算出 CPU 进展 → 超过固定上限也不判死，继续等到自己上次打开完成，单进程 ready（2026-12-17：39MB 会话打开 65 秒被 60 秒上限杀掉重拉、3 分钟才起来）", async () => {
+      const warnSpy = vi.spyOn(log, "warn")
+      const h = makeGateHarness({
+        startupPatienceMs: 60_000,
+        inUseOpenWaitMs: 200,
+        inUseProgressWindowMs: 60, // 夹具重发间隔 20ms：三次重发结算一窗
+        fakeSetup: (fake, _n, probe) => {
+          fake.boundOpenReplyTimeouts = 1
+          fake.bindInUseAfterTimeout = 60 // 被拒 60 次（约 1.2 秒，远超上限 200ms）后迟到的打开完成
+          const orig = fake.send.bind(fake)
+          fake.send = async (message) => {
+            if ((message as { type?: string }).type === "open_session") {
+              probe.cpuTicksByPid.set(fake.pid, (probe.cpuTicksByPid.get(fake.pid) ?? 0) + 1500)
+            }
+            return orig(message)
+          }
+        },
+      })
+      try {
+        const snap = await h.m.ensureRunning(h.sess, PROJ)
+        expect(snap.state).toBe("ready")
+        expect(h.fakes.length).toBe(1) // 没有判死换代重拉
+        expect(h.fakes[0].stopCount).toBe(0)
+        expect(h.fakes[0].boundOpened).toHaveLength(62) // 首发超时 → 被拒 60 次 → 第 62 次成功
+        expect(warnSpy.mock.calls.filter((c) => c[1] === "startup_in_use_exhausted")).toHaveLength(0)
+        // 超过固定上限但有进展：留痕一次，带已等时长与剩余耐心
+        const extending = warnSpy.mock.calls.filter((c) => c[1] === "startup_in_use_extending")
+        expect(extending).toHaveLength(1)
+        expect(extending[0]?.[2]).toMatchObject({ waitedMs: expect.any(Number), remainMs: expect.any(Number) })
+        expect(h.events.some((e) => e.type === "process_crashed")).toBe(false)
+      } finally {
+        await cleanupGate(h)
+        warnSpy.mockRestore()
+      }
+    })
+
+    test("(i9) 撞 in_use 且一直有进展但始终被拒 → 不受固定上限杀，直到总耐心耗尽 startup_exhausted 判失败（兜底可达）", async () => {
+      const warnSpy = vi.spyOn(log, "warn")
+      const h = makeGateHarness({
+        startupPatienceMs: 400,
+        inUseOpenWaitMs: 100,
+        inUseProgressWindowMs: 60,
+        fakeSetup: (fake, _n, probe) => {
+          fake.boundOpenReplyTimeouts = 1
+          fake.bindInUseAfterTimeout = true
+          const orig = fake.send.bind(fake)
+          fake.send = async (message) => {
+            if ((message as { type?: string }).type === "open_session") {
+              probe.cpuTicksByPid.set(fake.pid, (probe.cpuTicksByPid.get(fake.pid) ?? 0) + 1500)
+            }
+            return orig(message)
+          }
+        },
+      })
+      try {
+        const snap = await h.m.ensureRunning(h.sess, PROJ)
+        expect(snap.state).toBe("backoff")
+        expect(warnSpy.mock.calls.some((c) => c[1] === "startup_exhausted")).toBe(true)
+        expect(warnSpy.mock.calls.some((c) => c[1] === "startup_in_use_exhausted")).toBe(false)
+        expect(warnSpy.mock.calls.some((c) => c[1] === "startup_stalled")).toBe(false)
+        expect(warnSpy.mock.calls.some((c) => c[1] === "startup_in_use_extending")).toBe(true)
       } finally {
         await cleanupGate(h)
         warnSpy.mockRestore()
