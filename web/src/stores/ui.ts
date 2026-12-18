@@ -85,6 +85,9 @@ export const PASTE_IMAGE_MODE_KV = "composer.pasteImageMode";
 
 export type PasteImageMode = "auto" | "attach" | "inline";
 
+/** 树视图模式（2026-12-18 分支视图）：segments = 分支段折叠总览；nodes = 全部节点平铺 */
+export type TreeViewMode = "segments" | "nodes";
+
 /** 仅精确 "attach"/"inline" 视为对应档；键缺失/其他任何值回退 attach（2026-11-08 用户定调缺省不进模型） */
 export function parsePasteImageMode(raw: string | null | undefined): PasteImageMode {
   // #29：键缺失/非法回退 attach（2026-11-08 用户定调"优先不进模型"）；存量显式存的档位（含 auto）不动
@@ -306,6 +309,10 @@ interface UiState {
  *  非空时不写服务端草稿，避免守卫只保可见输入而草稿已被覆盖） */
   composerHasText: Record<string, boolean>;
   setComposerHasText(sessionId: string, hasText: boolean): void;
+  /** 树视图模式记忆（按会话，不持久化；2026-12-18 分支视图）：缺省按分叉数——有分叉进
+ *  分支视图、无分叉直接全部节点；用户切过就以这里为准 */
+  treeViewBySession: Record<string, TreeViewMode>;
+  setTreeViewMode(sessionId: string, mode: TreeViewMode): void;
   showToast(text: string, kind?: "info" | "error"): void;
   dismissToast(id: number): void;
   clearNotifications(): void;
@@ -390,6 +397,7 @@ export const useUiStore = create<UiState>()((set, get) => ({
   composerInjectSeq: 0,
   draftRefill: null,
   composerHasText: {},
+  treeViewBySession: {},
   toasts: [],
   notifications: [],
   globalNotifs: [],
@@ -512,7 +520,14 @@ export const useUiStore = create<UiState>()((set, get) => ({
       s.composerHasText[sessionId] === hasText
         ? s
         : { composerHasText: { ...s.composerHasText, [sessionId]: hasText } },
-    ),  showToast: (text, kind = "info") => {
+    ),
+  setTreeViewMode: (sessionId, mode) =>
+    set((s) =>
+      s.treeViewBySession[sessionId] === mode
+        ? s
+        : { treeViewBySession: { ...s.treeViewBySession, [sessionId]: mode } },
+    ),
+  showToast: (text, kind = "info") => {
     const id = ++toastSeq;
     set((s) => {
       let rest = s.toasts;

@@ -51,6 +51,12 @@ function mount(Component, props) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
+  // R2（2026-12-18）：有分叉的树缺省进分支视图；本文件的浮层断言是全部节点视图，钉死 nodes
+  if (props.sessionId) {
+    act(() => {
+      useUiStore.setState((s) => ({ treeViewBySession: { ...s.treeViewBySession, [props.sessionId]: "nodes" } }));
+    });
+  }
   act(() => {
     root.render(createElement(Component, props));
   });
@@ -166,5 +172,84 @@ describe("浮层搜索与过滤", () => {
     });
     const body = document.querySelector("[data-testid=session-tree-body]");
     expect([...body.querySelectorAll("[data-testid=session-tree-node]")].map((e) => e.getAttribute("data-node-id"))).toEqual(["u1", "a1", "u2"]);
+  });
+});
+
+// ── 分支视图（2026-12-18 第二轮 R2）：embedded 变体 + nodeIds 范围、V5 底部提示、浮层模式切换 ──
+describe("分支视图接入", () => {
+  test("embedded + nodeIds：只渲染段内节点、无滚动容器、查询/档位不生效、不出现 V5 提示", async () => {
+    mount(SessionTreeList, {
+      payload: fixture(),
+      state: "done",
+      variant: "embedded",
+      nodeIds: ["u1", "a1"],
+      query: "离径",
+      mode: "user",
+      onPick: () => {},
+    });
+    await act(async () => {});
+    const body = document.querySelector("[data-testid=session-tree-body]");
+    expect(body.className).not.toContain("overflow-y-auto");
+    expect([...body.querySelectorAll("[data-testid=session-tree-node]")].map((e) => e.getAttribute("data-node-id"))).toEqual(["u1", "a1"]);
+    expect(document.querySelector("[data-testid=session-tree-more-branches]")).toBeNull();
+  });
+
+  test("浮层缺省模式：有分叉进分支视图（段行而非节点行）；切到全部节点后按会话记忆；无分叉直接全部节点", async () => {
+    // 有分叉（fixture 里 u1/a1 childCount 2）→ 缺省 segments；mount 为既有用例钉了 nodes，
+    // 这里挂载后清掉记忆让缺省生效
+    mount(SessionTreeOverlay, { sessionId: SID, onClose: () => {}, fetchTree: async () => fixture(), onSwitchLeaf: () => {} });
+    await act(async () => {});
+    act(() => {
+      useUiStore.setState({ treeViewBySession: {} });
+    });
+    expect(document.querySelectorAll("[data-testid=branch-segment]").length).toBeGreaterThan(0);
+    expect(document.querySelector("[data-testid=session-tree-node]")).toBeNull();
+    expect(document.querySelector("[data-testid=session-tree-view-segments]").getAttribute("aria-selected")).toBe("true");
+    // 过滤档在分支视图下隐藏
+    expect(document.querySelector("[data-testid=session-tree-filter-user]")).toBeNull();
+    act(() => {
+      document.querySelector("[data-testid=session-tree-view-nodes]").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(document.querySelectorAll("[data-testid=session-tree-node]").length).toBeGreaterThan(0);
+    expect(document.querySelector("[data-testid=branch-segment]")).toBeNull();
+    expect(document.querySelector("[data-testid=session-tree-filter-user]")).not.toBeNull();
+    expect(useUiStore.getState().treeViewBySession[SID]).toBe("nodes");
+    // 无分叉：记忆清空后缺省 nodes
+    useUiStore.setState({ treeViewBySession: {} });
+    const linear = { ...fixture(), nodes: [node("u1", null), node("a1", "u1", { role: "assistant" })], activeLeafId: "a1" };
+    mount(SessionTreeOverlay, { sessionId: "s-linear", onClose: () => {}, fetchTree: async () => linear, onSwitchLeaf: () => {} });
+    await act(async () => {});
+    const toggles = document.querySelectorAll("[data-testid=session-tree-view-nodes]");
+    expect(toggles[toggles.length - 1].getAttribute("aria-selected")).toBe("true");
+  });
+
+  test("浮层段行点击：onSwitchLeaf(段末 id, resume, raw=true)；展开后节点级点击不带 raw", async () => {
+    const calls = [];
+    mount(SessionTreeOverlay, {
+      sessionId: SID,
+      onClose: () => {},
+      fetchTree: async () => fixture(),
+      onSwitchLeaf: (id, intent, raw) => calls.push([id, intent, raw]),
+    });
+    await act(async () => {});
+    act(() => {
+      useUiStore.setState({ treeViewBySession: {} });
+    });
+    // fixture：u1→a1（分叉：u2 路径、u2x 离径），叶 u2；主干段 [u1,a1] 段末 a1（assistant → resume）
+    const seg = document.querySelector('[data-segment-id="u1"]');
+    act(() => {
+      seg.querySelector("[data-testid=branch-segment-toggle]").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await act(async () => {});
+    act(() => {
+      seg.querySelector('[data-node-id="u1"] button').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(calls).toEqual([["u1", "select", undefined]]);
+    const seg2 = document.querySelector('[data-segment-id="u2"]');
+    act(() => {
+      seg2.querySelector("[data-testid=branch-segment-pick]").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    // 段末是 user 消息也走 resume（切视图语义，不进编辑位），raw=true
+    expect(calls[1]).toEqual(["u2", "resume", true]);
   });
 });

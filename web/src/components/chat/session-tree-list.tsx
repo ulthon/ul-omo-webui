@@ -4,28 +4,23 @@
 // 浮层内联实现一致（session-tree-overlay 既有测试不改断言）。
 // 过滤（T6）：query/mode 经 filterTreeRows 作用在扁平行上；有查询词时不执行打开定位
 // （定位到被滤掉的叶没有意义）。
+// 分支视图（2026-12-18 第二轮 R2）：embedded 变体 = 段行展开后的内嵌直铺列表（去滚动容器、
+// 不定位、查询/档位不生效、不虚拟化）；nodeIds 范围限定只留这些节点的行（深度仍按全树）。
 import { useEffect, useMemo, useRef } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useT } from "@/i18n/i18n";
 import { useUiStore } from "@/stores/ui";
 import type { SessionTreeNode, SessionTreePayload } from "@/lib/api";
-import { deriveTreeRows, filterTreeRows, type TreeFilterMode, type TreeRow } from "./session-tree-rows";
+import { deriveTreeRows, filterTreeRows, formatTimestamp, type TreeFilterMode, type TreeRow } from "./session-tree-rows";
 
 /** 虚拟列表启用门槛：扁平行数达到即走视口窗口渲染，不足则整列直铺（常见会话数十
  *  节点，直铺 DOM 更简单、测试环境（无布局、ResizeObserver 不回调）也能整列渲染） */
 const VIRTUAL_MIN_ROWS = 200;
 
-/** panel 变体缩进封顶（页签 320–384px，深分叉逐级 +16px 会挤塌内容区）：最多 3 级 */
+/** panel/embedded 变体缩进封顶（页签 320–384px，深分叉逐级 +16px 会挤塌内容区）：最多 3 级 */
 const PANEL_DEPTH_CAP = 3;
 
 export type SessionTreeListState = "loading" | "done" | "error";
-
-/** 时间戳展示：无效/缺席时间戳渲染空串，不报错 */
-function formatTimestamp(ts: string): string {
-  if (!ts) return "";
-  const d = new Date(ts);
-  return Number.isNaN(d.getTime()) ? "" : d.toLocaleString();
-}
 
 export function SessionTreeList({
   payload,
@@ -34,28 +29,37 @@ export function SessionTreeList({
   variant = "modal",
   query = "",
   mode = "all",
+  nodeIds,
 }: {
   payload: SessionTreePayload | null;
   state: SessionTreeListState;
   /** 可达节点点击（不可达节点在此处出轻提示、不回调）。传整个节点：调用点按 role 决定意图
    *  （2026-12-18 R1：树/页签点自己发的消息走 select 撤回回填，点 AI 回复走 resume 看分支） */
   onPick: (node: SessionTreeNode) => void;
-  variant?: "modal" | "panel";
-  /** T6 过滤：查询词（预览/角色包含，大小写不敏感）与档位 */
+  /** modal = 全屏浮层；panel = 右栏页签（缩进封顶）；embedded = 分支视图段行展开后的内嵌直铺 */
+  variant?: "modal" | "panel" | "embedded";
+  /** T6 过滤：查询词（预览/角色包含，大小写不敏感）与档位；embedded 下一律不生效 */
   query?: string;
   mode?: TreeFilterMode;
+  /** 范围限定（embedded）：只渲染这些节点的行 */
+  nodeIds?: string[];
 }) {
   const t = useT();
   const nodes = payload?.nodes ?? [];
   const unreachable = useMemo(() => new Set(payload?.unreachableIds ?? []), [payload]);
   const { rows: allRows, pathIds } = useMemo(() => deriveTreeRows(payload), [payload]);
-  const filtering = query.trim().length > 0 || mode !== "all";
-  const rows = useMemo(() => filterTreeRows(allRows, { query, mode }, pathIds), [allRows, query, mode, pathIds]);
+  const scope = useMemo(() => (nodeIds ? new Set(nodeIds) : null), [nodeIds]);
+  const scopedRows = useMemo(() => (scope ? allRows.filter((r) => scope.has(r.node.id)) : allRows), [allRows, scope]);
+  const filtering = variant !== "embedded" && (query.trim().length > 0 || mode !== "all");
+  const rows = useMemo(
+    () => filterTreeRows(scopedRows, { query: filtering ? query : "", mode: filtering ? mode : "all" }, pathIds),
+    [scopedRows, filtering, query, mode, pathIds],
+  );
   // 当前叶行（activeLeafId 在扁平行里的位置）：打开即定位到这里
   const leafId = payload?.activeLeafId ?? null;
   const leafIndex = useMemo(() => rows.findIndex((r) => r.node.id === leafId), [rows, leafId]);
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const virtual = rows.length >= VIRTUAL_MIN_ROWS;
+  const virtual = variant !== "embedded" && rows.length >= VIRTUAL_MIN_ROWS;
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => bodyRef.current,
@@ -67,13 +71,14 @@ export function SessionTreeList({
   // scrollToIndex 自带测量后重对齐；直铺路径按行元素对齐底边
   const locatedForRef = useRef<SessionTreePayload | null>(null);
   useEffect(() => {
-    if (state !== "done" || filtering || leafIndex < 0 || locatedForRef.current === payload) return;
+    if (variant === "embedded" || state !== "done" || filtering || leafIndex < 0 || locatedForRef.current === payload) return;
     const el = bodyRef.current;
     if (!el || el.clientHeight === 0) return;
     locatedForRef.current = payload ?? null;
     if (virtual) virtualizer.scrollToIndex(leafIndex, { align: "end" });
     else el.querySelector(`[data-node-id="${leafId}"]`)?.scrollIntoView({ block: "end" });
-  }, [state, filtering, leafIndex, leafId, payload, virtual, virtualizer]);
+  }, [variant, state, filtering, leafIndex, leafId, payload, virtual, virtualizer]);
+
 
   // 行渲染（缺陷 G ① 扁平化）：预览/徽标/路径高亮/不可达口径与旧嵌套版一致
   //（视觉不变：缩进 marginLeft→paddingLeft，根行 8px 与 px-2 等宽）。当前叶行
@@ -83,7 +88,7 @@ export function SessionTreeList({
     const isLeaf = node.id === leafId;
     const isUnreachable = unreachable.has(node.id);
     const ts = formatTimestamp(node.timestamp);
-    const indentDepth = variant === "panel" ? Math.min(depth, PANEL_DEPTH_CAP) : depth;
+    const indentDepth = variant !== "modal" ? Math.min(depth, PANEL_DEPTH_CAP) : depth;
     return (
       <button
         type="button"
@@ -132,8 +137,9 @@ export function SessionTreeList({
     );
   };
 
+  const bodyClass = variant === "embedded" ? "min-w-0 py-1" : "min-h-0 flex-1 overflow-y-auto p-3";
   return (
-    <div ref={bodyRef} className="min-h-0 flex-1 overflow-y-auto p-3" data-testid="session-tree-body">
+    <div ref={bodyRef} className={bodyClass} data-testid="session-tree-body">
       {state === "loading" && <p className="p-4 text-sm text-muted-foreground">{t("chat.tree.loading")}</p>}
       {state === "error" && <p className="p-4 text-sm text-muted-foreground">{t("chat.tree.loadFailed")}</p>}
       {state === "done" && nodes.length === 0 && (

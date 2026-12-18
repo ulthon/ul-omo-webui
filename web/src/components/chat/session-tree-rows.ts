@@ -8,6 +8,19 @@ export interface TreeRow {
   depth: number;
 }
 
+/** 时间戳展示：无效/缺席时间戳渲染空串，不报错（树列表与分支段行共用） */
+export function formatTimestamp(ts: string): string {
+  if (!ts) return "";
+  const d = new Date(ts);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleString();
+}
+
+/** 树视图缺省模式（2026-12-18 分支视图）：有分叉（任一节点 childCount > 1）进分支视图，
+ *  无分叉直接全部节点（一段折叠没有信息量）；用户切过以 ui store 记忆为准 */
+export function defaultTreeView(nodes: SessionTreeNode[]): "segments" | "nodes" {
+  return nodes.some((n) => n.childCount > 1) ? "segments" : "nodes";
+}
+
 /** 扁平节点列表 → parentId 分组（孤儿/悬空 parentId 兜底挂根，绝不让节点消失：
  *  malformed 防护——空树/缺 activeLeafId 渲染空态提示，不白屏） */
 export function groupByParent(nodes: SessionTreeNode[]): Map<string | null, SessionTreeNode[]> {

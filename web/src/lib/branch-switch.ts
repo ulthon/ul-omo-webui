@@ -26,6 +26,9 @@ export type BranchSwitchSurface = Extract<SwitchLeafSurface, "tree" | "pager" | 
 export interface SwitchSiblingOptions {
   /** 缺省 resume（切视图）；select = 退到该条之前并把原文回填输入框（仅树/页签点自己消息用） */
   intent?: "select" | "resume";
+  /** 直达：resume 不经 resolveBranchLeaf 解析、目标就是 entryId 本身（分支视图段行：
+ *  段末子树含子段，解析会落到最深子分支末端而非该段末尾） */
+  raw?: boolean;
 }
 
 /**
@@ -44,7 +47,8 @@ export async function switchSibling(
   const slot = useMessagesStore.getState().bySession[sessionId];
   const loaded = entries ?? slot?.entries ?? [];
   // select 以该条本身为目标（引擎语义：叶移父位 + 回传原文）；resume 解析到该分支叶；
-  const leaf = intent === "select" ? entryId : (resolveBranchLeaf(loaded, entryId) ?? entryId);
+  // raw 直达：段行点到段末原始 id，不解析
+  const leaf = intent === "select" || opts.raw ? entryId : (resolveBranchLeaf(loaded, entryId) ?? entryId);
   const res = await useMessagesStore.getState().switchLeaf(
     sessionId,
     leaf,

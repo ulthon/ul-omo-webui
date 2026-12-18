@@ -74,6 +74,10 @@ function mount(props) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
+  // R2（2026-12-18）：有分叉的树缺省进分支视图；本文件断言的是全部节点视图，钉死 nodes
+  act(() => {
+    useUiStore.setState((s) => ({ treeViewBySession: { ...s.treeViewBySession, [props.sessionId]: "nodes" } }));
+  });
   act(() => {
     root.render(createElement(SessionTreeOverlay, props));
   });

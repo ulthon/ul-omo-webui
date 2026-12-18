@@ -145,4 +145,13 @@ describe("switchSibling 共享入口", () => {
     expect(ui.getState().toasts.map((x) => x.text)).toEqual(["已撤回到此消息之前，发送即在这里长出新分支"]);
   });
 
+  // ── R2 / V3（2026-12-18）：分支视图段行直达 ──
+
+  test("V3 段行直达：raw resume 不经 resolveBranchLeaf，目标就是段末原始 id（user 也不解析、不回填）", async () => {
+    const r = await switchSibling(SID, "u2b", "panel", undefined, { intent: "resume", raw: true });
+    expect(r.ok).toBe(true);
+    expect(nav[0]).toEqual({ entryId: "u2b", intent: "resume", expectedLeafId: "a2" });
+    expect(drafts).toHaveLength(0);
+    expect(ui.getState().toasts.map((x) => x.text)).toEqual(["已切换分支"]);
+  });
 });

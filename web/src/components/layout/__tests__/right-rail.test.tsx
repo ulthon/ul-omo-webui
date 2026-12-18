@@ -60,7 +60,7 @@ afterEach(() => {
   globalThis.fetch = realFetch;
   window.localStorage.clear();
   useMessagesStore.setState({ bySession: {}, treeBySession: {} });
-  useUiStore.setState({ branchReveal: null });
+  useUiStore.setState({ branchReveal: null, treeViewBySession: {} });
 });
 
 describe("右栏页签", () => {
@@ -170,5 +170,68 @@ describe("右栏页签", () => {
     await act(async () => {});
     expect(net).toBe(2);
     expect(host.querySelector('[data-testid="session-tree-body"]').querySelectorAll("[data-testid=session-tree-node]").length).toBe(3);
+  });
+});
+
+// 分支视图接入右栏页签（2026-12-18 第二轮 R2）：标题栏（模式切换 + 搜索）；有分叉缺省分支视图；
+// 段行点击 = 段末原始 id 直达 resume（raw 旁路解析）；切到全部节点按会话记忆
+describe("右栏分支页签的分支视图", () => {
+  function forked() {
+    return {
+      sessionId: SID,
+      source: "disk",
+      nodes: [
+        node("u1", null, { childCount: 1, preview: "开发那一路" }),
+        node("a1", "u1", { role: "assistant", childCount: 2 }),
+        node("u2", "a1"),
+        node("a2", "u2", { role: "assistant" }),
+        node("u2b", "a1", { preview: "派子代理去查" }),
+        node("a2b", "u2b", { role: "assistant" }),
+      ],
+      activeLeafId: "a2",
+    };
+  }
+
+  test("有分叉缺省分支视图：标题栏有模式切换与搜索；段行点击 navigate 直达段末 id（resume）；切全部节点后记忆", async () => {
+    const nav = [];
+    globalThis.fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.url;
+      if (url.endsWith(`/sessions/${SID}/tree`)) {
+        return new Response(JSON.stringify(forked()), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (url.endsWith("/navigate")) {
+        nav.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ sessionId: SID, leafId: nav.at(-1).entryId }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (url.includes("/messages?")) {
+        return new Response(JSON.stringify({ sessionId: SID, entries: [], leafId: "a1", cursor: "a1", hasMore: false, oldestId: null }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    };
+    useMessagesStore.getState().setEntries(SID, [], "a1", "a1");
+    window.localStorage.setItem(RAIL_TAB_KEY, "branches");
+    const { host } = mount({ open: true, onToggle: () => {}, sessionId: SID });
+    await act(async () => {});
+    expect(host.querySelector('[data-testid="rail-branches-search"]')).not.toBeNull();
+    // 右栏在桌面栏与手机抽屉各渲染一份面板：断言只看第一份
+    const panel = host.querySelector('[data-testid="rail-branches-panel"]');
+    expect(panel.querySelector('[data-testid="session-tree-view-segments"]').getAttribute("aria-selected")).toBe("true");
+    expect([...panel.querySelectorAll("[data-testid=branch-segment]")].map((e) => e.getAttribute("data-segment-id"))).toEqual(["u1", "u2", "u2b"]);
+    // 点旁支段 [u2b,a2b]：目标 = 段末 a2b（resume，未经 resolveBranchLeaf 也未经角色分流）
+    act(() => {
+      panel.querySelector('[data-segment-id="u2b"] [data-testid="branch-segment-pick"]').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await act(async () => {});
+    expect(nav).toEqual([{ entryId: "a2b", intent: "resume", expectedLeafId: "a1" }]);
+    // 切到全部节点：按会话记忆，重进页签仍为全部节点
+    act(() => {
+      panel.querySelector('[data-testid="session-tree-view-nodes"]').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(panel.querySelector("[data-testid=branch-segment]")).toBeNull();
+    expect(panel.querySelectorAll("[data-testid=session-tree-node]").length).toBe(6);
+    expect(useUiStore.getState().treeViewBySession[SID]).toBe("nodes");
   });
 });

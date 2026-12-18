@@ -15,13 +15,16 @@
 // 排序）：见 session-tree-list.tsx 头注。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ListTree, Search, X } from "lucide-react";
+import { ListTree, X } from "lucide-react";
 import { api } from "@/lib/api";
 import type { SessionTreeNode, SessionTreePayload } from "@/lib/api";
 import { useT } from "@/i18n/i18n";
 import { useMessagesStore } from "@/stores/messages";
+import { useUiStore, type TreeViewMode } from "@/stores/ui";
 import { SessionTreeList } from "./session-tree-list";
-import type { TreeFilterMode } from "./session-tree-rows";
+import { BranchSegmentsList } from "./branch-segments-list";
+import { TreeSearchBox, TreeViewToggle } from "./session-tree-controls";
+import { defaultTreeView, type TreeFilterMode } from "./session-tree-rows";
 
 export function SessionTreeOverlay({
   sessionId,
@@ -36,11 +39,15 @@ export function SessionTreeOverlay({
   /** 缺省接 stores/messages 的 switchLeaf 编排（F19 全序）；生产路径由 chat-view
  *  注入 pager 同款回调（缺陷 G 单一代码路径），此处仅测试 DI 缝。意图随节点角色（R1，
  *  2026-12-18）：user → select（撤回回填，命令行版 /tree 回车语义），其余 resume */
-  onSwitchLeaf?: (entryId: string, intent: "select" | "resume") => void;
+  onSwitchLeaf?: (entryId: string, intent: "select" | "resume", raw?: boolean) => void;
 }) {
   const t = useT();
   const [payload, setPayload] = useState<SessionTreePayload | null>(null);
   const [state, setState] = useState<"loading" | "done" | "error">("loading");
+  // 分支视图模式（R2）：按会话记在 ui store；没切过按分叉数定缺省
+  const rememberedView = useUiStore((s) => s.treeViewBySession[sessionId]);
+  const view: TreeViewMode = rememberedView ?? defaultTreeView(payload?.nodes ?? []);
+  const chooseView = (mode: TreeViewMode) => useUiStore.getState().setTreeViewMode(sessionId, mode);
   // 压缩事件（F14）：store compacting 位置位/结束后树数据失效重拉（浮层开着时）；
   // 关着重开走挂载拉取，无需缓存层
   const compacting = useMessagesStore((s) => s.bySession[sessionId]?.compacting ?? false);
@@ -98,28 +105,45 @@ export function SessionTreeOverlay({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose, query]);
 
+  // 出口：生产路径由 chat-view 注入共享入口 switchSibling；缺省仅测试 DI 缝，直连 store。
+  // 意图随角色（R1）：自己发的消息 select = 叶退到该条之前 + 原文回填（编辑重发同链，原文
+  // 回填由调用方 refillAfterWithdraw 承担）；AI 回复 resume = 切视图，叶=子树末条。
+  const deliver = useCallback(
+    (id: string, intent: "select" | "resume", raw?: boolean) => {
+      if (onSwitchLeaf) {
+        // raw 只在段行点击时传（保持节点级点击的两参调用形状不变）
+        if (raw) onSwitchLeaf(id, intent, raw);
+        else onSwitchLeaf(id, intent);
+        return;
+      }
+      void useMessagesStore.getState().switchLeaf(
+        sessionId,
+        id,
+        {
+          navigate: (body) => api.navigate(sessionId, body),
+          fetchWindow: (o) => api.listMessages(sessionId, o),
+        },
+        intent,
+        "overlay-fallback",
+      );
+    },
+    [onSwitchLeaf, sessionId],
+  );
+  // 节点级点击（树列表与展开后的逐轮列表）：意图随角色
   const switchLeaf = useCallback(
     (node: SessionTreeNode) => {
-      const intent: "select" | "resume" = node.role === "user" ? "select" : "resume";
-      (onSwitchLeaf ??
-        ((id: string, it: "select" | "resume") => {
-          // 意图随角色（R1）：自己发的消息 select = 叶退到该条之前 + 原文回填（编辑重发同链，
-          // 原文回填由调用方 refillAfterWithdraw 承担）；AI 回复 resume = 切视图，叶=子树末条。
-          // 生产路径：chat-view 注入共享入口 switchSibling；本缺省仅测试 DI 缝，直连 store。
-          void useMessagesStore.getState().switchLeaf(
-            sessionId,
-            id,
-            {
-              navigate: (body) => api.navigate(sessionId, body),
-              fetchWindow: (o) => api.listMessages(sessionId, o),
-            },
-            it,
-            "overlay-fallback",
-          );
-        }))(node.id, intent);
+      deliver(node.id, node.role === "user" ? "select" : "resume");
       onClose();
     },
-    [onSwitchLeaf, onClose, sessionId],
+    [deliver, onClose],
+  );
+  // 段行点击（V3）：切到该段末尾 = 段末原始 id 直达 resume（raw 旁路解析），不看角色
+  const pickSegment = useCallback(
+    (last: SessionTreeNode) => {
+      deliver(last.id, "resume", true);
+      onClose();
+    },
+    [deliver, onClose],
   );
 
   const filters: Array<{ id: TreeFilterMode; label: string }> = [
@@ -146,6 +170,7 @@ export function SessionTreeOverlay({
         <div className="flex shrink-0 items-center gap-2 border-b px-4 py-3">
           <ListTree className="size-5 text-muted-foreground" aria-hidden />
           <h2 className="text-sm font-medium">{t("chat.tree.title")}</h2>
+          <TreeViewToggle value={payload ? view : null} onChange={chooseView} />
           <button
             type="button"
             onClick={onClose}
@@ -156,43 +181,38 @@ export function SessionTreeOverlay({
           </button>
         </div>
         <div className="flex shrink-0 items-center gap-2 border-b px-4 py-2">
-          <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md border bg-background px-2 py-1">
-            <Search className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-            <input
-              ref={searchRef}
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              // 输入框内的按键不冒泡到聊天区快捷键（Alt+方向键等），但 Esc 放行到 window：
-              // 浮层壳的「先清空搜索再关」靠它（2026-12-18 验收实测被全量 stopPropagation 吞掉）
-              onKeyDown={(e) => {
-                if (e.key !== "Escape") e.stopPropagation();
-              }}
-              placeholder={t("chat.tree.searchPlaceholder")}
-              aria-label={t("chat.tree.searchPlaceholder")}
-              data-testid="session-tree-search"
-              className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground"
-            />
-          </div>
-          <div className="flex shrink-0 items-center gap-1" role="tablist" aria-label={t("chat.tree.filterAll")}>
-            {filters.map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                role="tab"
-                aria-selected={mode === f.id}
-                data-testid={`session-tree-filter-${f.id}`}
-                onClick={() => setMode(f.id)}
-                className={`rounded-md border px-2 py-1 text-xs transition-colors ${
-                  mode === f.id ? "border-primary bg-muted text-foreground" : "border-transparent text-muted-foreground hover:bg-muted"
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
+          <TreeSearchBox value={query} onChange={setQuery} inputRef={searchRef} testId="session-tree-search" />
+          {view === "nodes" && (
+            <div className="flex shrink-0 items-center gap-1" role="tablist" aria-label={t("chat.tree.filterAll")}>
+              {filters.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === f.id}
+                  data-testid={`session-tree-filter-${f.id}`}
+                  onClick={() => setMode(f.id)}
+                  className={`rounded-md border px-2 py-1 text-xs transition-colors ${
+                    mode === f.id ? "border-primary bg-muted text-foreground" : "border-transparent text-muted-foreground hover:bg-muted"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
-        <SessionTreeList payload={payload} state={state} onPick={switchLeaf} variant="modal" query={query} mode={mode} />
+        {view === "segments" ? (
+          <BranchSegmentsList
+            payload={payload}
+            state={state}
+            query={query}
+            onPick={pickSegment}
+            onPickNode={switchLeaf}
+          />
+        ) : (
+          <SessionTreeList payload={payload} state={state} onPick={switchLeaf} variant="modal" query={query} mode={mode} />
+        )}
       </div>
     </div>,
     document.body,
