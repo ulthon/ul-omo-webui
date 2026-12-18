@@ -208,7 +208,8 @@ describe("SessionTreeOverlay（todo 7）", () => {
     await flush();
     clickNode("u2x");
     expect(onSwitchLeaf).toHaveBeenCalledTimes(1);
-    expect(onSwitchLeaf).toHaveBeenCalledWith("u2x");
+    // R1（2026-12-18）：u2x 是 user 节点 → 意图 select（撤回回填，命令行版 /tree 回车语义）
+    expect(onSwitchLeaf).toHaveBeenCalledWith("u2x", "select");
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(q('[data-testid="session-tree-overlay"]')).toBeNull();
   });
@@ -314,12 +315,12 @@ describe("SessionTreeOverlay（todo 7）", () => {
     expect(q('[data-node-id="graft"] button').textContent).toContain(tSnap("chat.tree.leafHere"));
     clickNode("asst1");
     expect(onSwitchLeaf).toHaveBeenCalledTimes(1);
-    expect(onSwitchLeaf).toHaveBeenCalledWith("asst1");
+    expect(onSwitchLeaf).toHaveBeenCalledWith("asst1", "resume");
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(q('[data-testid="session-tree-overlay"]')).toBeNull();
   });
 
-  test("(11) 缺省包装器意图（缺陷 E-1）：可达叶点击走 store switchLeaf 且带 resume（绝无 select(user) 编辑位陷阱）", async () => {
+  test("(11) 缺省包装器意图（R1 口径，2026-12-18）：user 节点走 select（撤回回填），assistant 节点走 resume（切视图）", async () => {
     const real = useMessagesStore.getState().switchLeaf;
     const spy = vi.fn(async () => ({ ok: true, leafId: "x" }));
     act(() => {
@@ -328,14 +329,18 @@ describe("SessionTreeOverlay（todo 7）", () => {
     try {
       mount({ sessionId: SID, fetchTree: async () => fixture(), onClose: () => {} });
       await flush();
-      clickNode("u2x"); // user 节点也直点：resume 语义下叶=点击条目本身，非编辑位
+      clickNode("u2x"); // user 节点：select，叶=点击条目本身（引擎移到父位并回传原文）
       expect(spy).toHaveBeenCalledTimes(1);
       const [sid, entryId, deps, intent] = spy.mock.calls[0];
       expect(sid).toBe(SID);
       expect(entryId).toBe("u2x");
       expect(typeof deps.navigate).toBe("function");
       expect(typeof deps.fetchWindow).toBe("function");
-      expect(intent).toBe("resume");
+      expect(intent).toBe("select");
+      clickNode("a1"); // assistant 节点：resume 切视图
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(spy.mock.calls[1][1]).toBe("a1");
+      expect(spy.mock.calls[1][3]).toBe("resume");
     } finally {
       act(() => {
         useMessagesStore.setState({ switchLeaf: real });

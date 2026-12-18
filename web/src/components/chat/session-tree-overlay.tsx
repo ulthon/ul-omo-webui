@@ -17,7 +17,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ListTree, Search, X } from "lucide-react";
 import { api } from "@/lib/api";
-import type { SessionTreePayload } from "@/lib/api";
+import type { SessionTreeNode, SessionTreePayload } from "@/lib/api";
 import { useT } from "@/i18n/i18n";
 import { useMessagesStore } from "@/stores/messages";
 import { SessionTreeList } from "./session-tree-list";
@@ -34,8 +34,9 @@ export function SessionTreeOverlay({
   /** 注入解耦（switchLeaf deps 同款先例）：测试免 mock api 模块；缺省走真实端点 */
   fetchTree?: () => Promise<SessionTreePayload>;
   /** 缺省接 stores/messages 的 switchLeaf 编排（F19 全序）；生产路径由 chat-view
- *  注入 pager 同款回调（缺陷 G 单一代码路径），此处仅测试 DI 缝 */
-  onSwitchLeaf?: (entryId: string) => void;
+ *  注入 pager 同款回调（缺陷 G 单一代码路径），此处仅测试 DI 缝。意图随节点角色（R1，
+ *  2026-12-18）：user → select（撤回回填，命令行版 /tree 回车语义），其余 resume */
+  onSwitchLeaf?: (entryId: string, intent: "select" | "resume") => void;
 }) {
   const t = useT();
   const [payload, setPayload] = useState<SessionTreePayload | null>(null);
@@ -98,13 +99,13 @@ export function SessionTreeOverlay({
   }, [onClose, query]);
 
   const switchLeaf = useCallback(
-    (entryId: string) => {
+    (node: SessionTreeNode) => {
+      const intent: "select" | "resume" = node.role === "user" ? "select" : "resume";
       (onSwitchLeaf ??
-        ((id: string) => {
-          // resume 意图（task-10 缺陷 E-1）：树点击是切视图——叶=目标条目本身
-          //（与角色无关），绝不能以 select 发 user 节点 id（编辑位陷阱）。
-          // 生产路径：chat-view 注入 pager 同款回调（resolveBranchLeaf 先行，缺陷
-          // G ③）；本缺省仅测试 DI 缝，直连 store 原样 id + resume
+        ((id: string, it: "select" | "resume") => {
+          // 意图随角色（R1）：自己发的消息 select = 叶退到该条之前 + 原文回填（编辑重发同链，
+          // 原文回填由调用方 refillAfterWithdraw 承担）；AI 回复 resume = 切视图，叶=子树末条。
+          // 生产路径：chat-view 注入共享入口 switchSibling；本缺省仅测试 DI 缝，直连 store。
           void useMessagesStore.getState().switchLeaf(
             sessionId,
             id,
@@ -112,10 +113,10 @@ export function SessionTreeOverlay({
               navigate: (body) => api.navigate(sessionId, body),
               fetchWindow: (o) => api.listMessages(sessionId, o),
             },
-            "resume",
+            it,
             "overlay-fallback",
           );
-        }))(entryId);
+        }))(node.id, intent);
       onClose();
     },
     [onSwitchLeaf, onClose, sessionId],

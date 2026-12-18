@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useT } from "@/i18n/i18n";
 import { useUiStore } from "@/stores/ui";
-import type { SessionTreePayload } from "@/lib/api";
+import type { SessionTreeNode, SessionTreePayload } from "@/lib/api";
 import { deriveTreeRows, filterTreeRows, type TreeFilterMode, type TreeRow } from "./session-tree-rows";
 
 /** 虚拟列表启用门槛：扁平行数达到即走视口窗口渲染，不足则整列直铺（常见会话数十
@@ -37,8 +37,9 @@ export function SessionTreeList({
 }: {
   payload: SessionTreePayload | null;
   state: SessionTreeListState;
-  /** 可达节点点击（不可达节点在此处出轻提示、不回调） */
-  onPick: (entryId: string) => void;
+  /** 可达节点点击（不可达节点在此处出轻提示、不回调）。传整个节点：调用点按 role 决定意图
+   *  （2026-12-18 R1：树/页签点自己发的消息走 select 撤回回填，点 AI 回复走 resume 看分支） */
+  onPick: (node: SessionTreeNode) => void;
   variant?: "modal" | "panel";
   /** T6 过滤：查询词（预览/角色包含，大小写不敏感）与档位 */
   query?: string;
@@ -96,7 +97,7 @@ export function SessionTreeList({
             useUiStore.getState().showToast(t("chat.tree.compactedBlocked"));
             return;
           }
-          onPick(node.id);
+          onPick(node);
         }}
         className={`flex w-full items-start gap-2 rounded-lg border px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted ${
           isLeaf ? "border-primary bg-muted" : onPath ? "border-primary/50 bg-muted/60" : "border-transparent"

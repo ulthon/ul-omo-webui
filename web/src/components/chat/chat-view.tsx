@@ -464,8 +464,8 @@ function ChatSession({ sessionId }: { sessionId: string }) {
   // switchLeaf(resume) 代码路径，浮层不再自带平行实现）。T3b（2026-12-18）：实现
   // 提到 lib/branch-switch 共享入口（右栏页签/键盘同用），这里只绑会话与已加载条目。
   const onSwitchSibling = useCallback(
-    (entryId: string, surface: SwitchLeafSurface = "pager") =>
-      switchSibling(sessionId, entryId, surface as BranchSwitchSurface, entries ?? []),
+    (entryId: string, surface: SwitchLeafSurface = "pager", intent?: "select" | "resume") =>
+      switchSibling(sessionId, entryId, surface as BranchSwitchSurface, entries ?? [], { intent }),
     [sessionId, entries],
   );
   // 切换锁（task-10 缺陷 D 收窄）：真忙碌才锁——streaming 或回合在途
@@ -584,7 +584,7 @@ function ChatSession({ sessionId }: { sessionId: string }) {
         <SessionTreeOverlay
           sessionId={sessionId}
           onClose={() => setTreeOpen(false)}
-          onSwitchLeaf={(id) => onSwitchSibling(id, "tree")}
+          onSwitchLeaf={(id, intent) => onSwitchSibling(id, "tree", intent)}
         />
       )}
     </div>

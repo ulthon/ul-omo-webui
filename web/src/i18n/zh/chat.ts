@@ -77,6 +77,10 @@ export const chat = {
     // 2026-12-01：当前叶行单独标注；切换落地轻提示；前置门拒绝按原因分流
     leafHere: "当前位置",
     switched: "已切换分支",
+    // 2026-12-18 R1：树/页签点自己发的消息 = 命令行版 /tree 回车语义（撤回 + 原文回输入框）
+    withdrawn: "已撤回到此消息之前，发送即在这里长出新分支",
+    withdrawnRefilled: "已撤回到此消息之前，原文已放回输入框，发送即在这里长出新分支",
+    withdrawnNoRefill: "已撤回到此消息之前；输入框非空，原文未回填",
     switchBusy: "上一次切换还没完成，请稍候",
     switchBlocked: "回合进行中，结束后再切换分支",
     switchStreaming: "正在生成回复，结束后再切换分支",
@@ -87,8 +91,7 @@ export const chat = {
     filterAll: "全部",
     filterUser: "只看用户消息",
     filterPath: "只看当前路径",
-    viewAll: "查看全部分支",
-    retry: "重试",
+    viewAll: "查看全部分支",    retry: "重试",
     previewPrev: "上一个",
     previewNext: "下一个",
   },

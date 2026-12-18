@@ -61,8 +61,11 @@ export function RailBranchesPanel({ sessionId }: { sessionId: string | null }) {
       payload={payload ?? null}
       state={state}
       variant="panel"
-      onPick={(entryId) => {
-        void switchSibling(sessionId, entryId, "panel");
+      onPick={(node) => {
+        // 意图随角色（R1，2026-12-18）：自己发的消息 select 撤回回填，AI 回复 resume 看分支
+        void switchSibling(sessionId, node.id, "panel", undefined, {
+          intent: node.role === "user" ? "select" : "resume",
+        });
       }}
     />
   );

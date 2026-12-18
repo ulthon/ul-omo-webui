@@ -13,7 +13,7 @@
 // （api 模块真实加载，请求经真实 request() 层只拦 fetch——断言即真实出网体）；
 // ResizeObserver / scrollTo 桩保 MessageList 虚拟列表挂载；微任务冲刷收口零定时器
 //（flaky_tests 防护）。
-import { describe, expect, test, vi, beforeEach, afterEach } from "vitest";
+import { describe, expect, test, beforeEach, afterEach } from "vitest";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 
 if (!(globalThis as { window?: unknown }).window) {
@@ -156,7 +156,7 @@ describe("缺陷 G 集成：ChatView → 树浮层 → 可达叶点击 → navig
   beforeEach(() => {
     useMessagesStore.setState({ bySession: {} });
     useSessionsStore.setState({ selectedId: SID, runStates: {}, byProject: {} });
-    useUiStore.setState({ toasts: [] });
+    useUiStore.setState({ toasts: [], treeViewBySession: { [SID]: "nodes" } }); // R2：钉全部节点视图
     nav = installFetch();
   });
   afterEach(() => {
@@ -197,17 +197,17 @@ describe("缺陷 G 集成：ChatView → 树浮层 → 可达叶点击 → navig
     expect(document.querySelector('[data-testid="session-tree-overlay"]')).toBeNull();
   });
 
-  test("(2) 点可达 user 分支节点：与 pager 同一解析语义（resolveBranchLeaf 落分支终点 assistant）", async () => {
+  test("(2) 点可达 user 分支节点：R1 口径（2026-12-18）——select 该条本身（撤回回填，命令行版 /tree 回车语义），不再解析到分支终点", async () => {
     mountChat();
     await flush();
     click('[data-testid="session-tree-button"]');
     await flush();
-    // u2 是 user 节点：树点击与 pager 兄弟切换共用 onSwitchSibling —— 解析出分支二
-    // 终点 a2（绝无 select(u2) 编辑位陷阱，task-10 缺陷 E-1 语义）
+    // u2 是 user 节点：树/页签点击对自己发的消息走 select，目标就是该条（引擎把叶退到它之前
+    // 并回传原文）；切换器/键盘传 user id 时仍是 resume（见 branch-switch.test）
     click('[data-node-id="u2"] button');
     await flush();
     expect(nav.length).toBe(1);
-    expect(nav[0].body).toEqual({ entryId: "a2", intent: "resume", expectedLeafId: "a3" });
-    expect(useMessagesStore.getState().bySession[SID].viewLeafId).toBe("a2");
+    expect(nav[0].body).toEqual({ entryId: "u2", intent: "select", expectedLeafId: "a3" });
+    expect(useMessagesStore.getState().bySession[SID].viewLeafId).toBe("u2");
   });
 });

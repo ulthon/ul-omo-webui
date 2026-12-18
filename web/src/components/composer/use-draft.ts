@@ -102,6 +102,12 @@ export function useDraft(sessionId: string, canRestoreRef: RefObject<() => boole
     void restore();
   }, [restore]);
 
+  // 输入框有字标记（2026-12-18 撤回回填前置）：树/页签点自己消息走 select 回填前先查此标记，
+  // 非空则不写服务端草稿（现守卫只保可见输入，草稿已被覆盖会让刷新/他端恢复错文本）
+  useEffect(() => {
+    useUiStore.getState().setComposerHasText(sessionId, text.trim().length > 0);
+  }, [sessionId, text]);
+
   // 回填信号（session-branching todo 8）：编辑重发/从此此处分支 putDraft 落库后
   // uiStore.draftRefill bump——本输入框按 sessionId 命中重拉服务端草稿回填。
   // 单一回填源纪律（F20）：信号只触发重拉，文本永远来自服务端草稿；canRestoreRef

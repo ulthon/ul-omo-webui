@@ -77,6 +77,10 @@ export const chat = {
     // 2026-12-01: leaf row marker; landed-switch toast; gate rejections split by reason
     leafHere: "You are here",
     switched: "Switched branch",
+    // 2026-12-18 R1: clicking your own message in the tree = CLI /tree Enter semantics (withdraw + refill)
+    withdrawn: "Withdrawn to before this message; send to start a new branch here",
+    withdrawnRefilled: "Withdrawn to before this message; original text restored to the composer, send to start a new branch",
+    withdrawnNoRefill: "Withdrawn to before this message; composer not empty, original text not restored",
     switchBusy: "Previous switch still in progress, please wait",
     switchBlocked: "A turn is running; switch branch after it finishes",
     switchStreaming: "Reply is streaming; switch branch after it finishes",
@@ -87,8 +91,7 @@ export const chat = {
     filterAll: "All",
     filterUser: "User messages",
     filterPath: "Current path",
-    viewAll: "View all branches",
-    retry: "Retry",
+    viewAll: "View all branches",    retry: "Retry",
     previewPrev: "Previous",
     previewNext: "Next",
   },

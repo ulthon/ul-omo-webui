@@ -302,6 +302,10 @@ interface UiState {
   /** 取走本会话的回填（没有则 null）；取走即作废 */
   takeComposerInject(sessionId: string): { text: string; ifEmpty?: boolean } | null;
   bumpDraftRefill(sessionId: string): void;
+  /** 输入框当前是否有字（按会话，use-draft 随文本同步；2026-12-18 撤回回填前置判断：
+ *  非空时不写服务端草稿，避免守卫只保可见输入而草稿已被覆盖） */
+  composerHasText: Record<string, boolean>;
+  setComposerHasText(sessionId: string, hasText: boolean): void;
   showToast(text: string, kind?: "info" | "error"): void;
   dismissToast(id: number): void;
   clearNotifications(): void;
@@ -385,6 +389,7 @@ export const useUiStore = create<UiState>()((set, get) => ({
   composerInjects: {},
   composerInjectSeq: 0,
   draftRefill: null,
+  composerHasText: {},
   toasts: [],
   notifications: [],
   globalNotifs: [],
@@ -502,7 +507,12 @@ export const useUiStore = create<UiState>()((set, get) => ({
   },
   bumpDraftRefill: (sessionId) =>
     set((s) => ({ draftRefill: { sessionId, seq: (s.draftRefill?.seq ?? 0) + 1 } })),
-  showToast: (text, kind = "info") => {
+  setComposerHasText: (sessionId, hasText) =>
+    set((s) =>
+      s.composerHasText[sessionId] === hasText
+        ? s
+        : { composerHasText: { ...s.composerHasText, [sessionId]: hasText } },
+    ),  showToast: (text, kind = "info") => {
     const id = ++toastSeq;
     set((s) => {
       let rest = s.toasts;

@@ -2,7 +2,7 @@
 // resolveBranchLeaf → store.switchLeaf(resume)（经真实 request 层出网）→ ok 出落地 toast；
 // 前置门拒绝只出 store 的那一条提示（不双推）。网络经 fetch 桩拦截，api 模块真实加载。
 // @ts-nocheck
-import { describe, expect, test, beforeEach, afterEach, vi } from "vitest";
+import { describe, expect, test, beforeEach, afterEach } from "vitest";
 
 const SID = "s1";
 const realFetch = globalThis.fetch;
@@ -28,7 +28,7 @@ const ENTRIES = [
 ];
 
 let store, ui, switchSibling;
-let nav, windows;
+let nav, windows, drafts, selectEditorText;
 
 beforeEach(async () => {
   ({ useMessagesStore: store } = await import("@/stores/messages"));
@@ -36,13 +36,23 @@ beforeEach(async () => {
   ({ switchSibling } = await import("@/lib/branch-switch"));
   nav = [];
   windows = [];
+  drafts = [];
+  selectEditorText = undefined;
   globalThis.fetch = async (input, init) => {
     const url = typeof input === "string" ? input : input.url;
     const method = init?.method ?? "GET";
     if (method === "POST" && url.endsWith("/navigate")) {
       nav.push(JSON.parse(String(init.body)));
-      const leaf = nav.at(-1).entryId === "u2b" ? "a2b" : nav.at(-1).entryId;
-      return new Response(JSON.stringify({ sessionId: SID, leafId: leaf }), { status: 200, headers: { "content-type": "application/json" } });
+      // resume 解析到分支终点 a2b；select 叶=目标本身（引擎把叶退到它之前的嫁接位，此处简化为该条）
+      const leaf = nav.at(-1).intent !== "select" && nav.at(-1).entryId === "u2b" ? "a2b" : nav.at(-1).entryId;
+      // select 命中 user 消息时引擎回传 editorText（R1 回填源）；selectEditorText 缺省模拟不回传
+      const body = { sessionId: SID, leafId: leaf };
+      if (nav.at(-1).intent === "select" && selectEditorText !== undefined) body.editorText = selectEditorText;
+      return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (method === "PUT" && url.endsWith("/draft")) {
+      drafts.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify({ ok: true, sessionId: SID, draft: null }), { status: 200, headers: { "content-type": "application/json" } });
     }
     if (url.includes("/messages?")) {
       windows.push(url);
@@ -55,7 +65,7 @@ beforeEach(async () => {
     return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
   };
   store.setState({ bySession: {} });
-  ui.setState({ toasts: [] });
+  ui.setState({ toasts: [], composerHasText: {}, draftRefill: null });
   store.getState().setEntries(SID, ENTRIES, "a2", "a2");
 });
 
@@ -87,4 +97,52 @@ describe("switchSibling 共享入口", () => {
     expect(r.ok).toBe(true);
     expect(nav[0].entryId).toBe("a2b");
   });
+
+  // ── R1（2026-12-18）：意图由调用点显式传；点自己发的消息 = select 撤回回填 ──
+
+  test("R1 守卫：pager/keys 面传 user 目标且不传 intent → 仍 resume 解析到分支终点（看兄弟）", async () => {
+    await switchSibling(SID, "u2b", "pager");
+    await switchSibling(SID, "u2b", "keys");
+    expect(nav.map((n) => [n.entryId, n.intent])).toEqual([
+      ["a2b", "resume"],
+      ["a2b", "resume"],
+    ]);
+    expect(drafts).toHaveLength(0);
+  });
+
+  test("R1：tree 面 user 目标 + select → 目标为该条本身、不解析；引擎原文 putDraft + 回填信号 + 撤回提示", async () => {
+    selectEditorText = "原文";
+    const r = await switchSibling(SID, "u2b", "tree", undefined, { intent: "select" });
+    expect(r.ok).toBe(true);
+    expect(nav[0]).toEqual({ entryId: "u2b", intent: "select", expectedLeafId: "a2" });
+    expect(windows.some((u) => u.includes("path=1") && u.includes("leaf=u2b"))).toBe(true);
+    expect(drafts).toEqual([{ content: "原文" }]);
+    expect(ui.getState().draftRefill?.sessionId).toBe(SID);
+    expect(ui.getState().toasts.map((x) => x.text)).toEqual(["已撤回到此消息之前，原文已放回输入框，发送即在这里长出新分支"]);
+  });
+
+  test("R1：输入框非空 → 不写服务端草稿、不发回填信号，提示原因", async () => {
+    selectEditorText = "原文";
+    ui.setState({ composerHasText: { [SID]: true } });
+    const r = await switchSibling(SID, "u2b", "panel", undefined, { intent: "select" });
+    expect(r.ok).toBe(true);
+    expect(nav[0].intent).toBe("select");
+    expect(drafts).toHaveLength(0);
+    expect(ui.getState().draftRefill).toBeNull();
+    expect(ui.getState().toasts.map((x) => x.text)).toEqual(["已撤回到此消息之前；输入框非空，原文未回填"]);
+  });
+
+  test("R1：引擎未回 editorText → 从已加载条目取该条原文回填", async () => {
+    await switchSibling(SID, "u2b", "tree", ENTRIES, { intent: "select" });
+    expect(drafts).toEqual([{ content: "u2b" }]);
+    expect(ui.getState().toasts[0].text).toContain("原文已放回输入框");
+  });
+
+  test("R1：原文也取不到（条目不在窗口）→ 只提示撤回，不写草稿", async () => {
+    const r = await switchSibling(SID, "u2b", "tree", ENTRIES.filter((e) => e.id !== "u2b"), { intent: "select" });
+    expect(r.ok).toBe(true);
+    expect(drafts).toHaveLength(0);
+    expect(ui.getState().toasts.map((x) => x.text)).toEqual(["已撤回到此消息之前，发送即在这里长出新分支"]);
+  });
+
 });

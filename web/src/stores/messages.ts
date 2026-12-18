@@ -160,7 +160,8 @@ export interface LeafNavigateCall {
  * 编辑重发链消费。 */
 export interface LeafNavigateReceipt {
   sessionId: string;
-  leafId: string;
+  /** 与引擎协议一致：select 根 user 消息可能回 null（空叶，视图置空态） */
+  leafId: string | null;
   editorText?: string;
 }
 
@@ -229,8 +230,8 @@ export interface SwitchLeafResult {
   /** true=store 已推过常驻错误卡（二次 stale 路径，task-10 缺陷 C）：调用方
    *（message-actions-data pushIfRejected）不得再推，防双卡 */
   errorCarded?: boolean;
-  /** ok=true 时回传导航落定叶（回执 leafId，唯一真相） */
-  leafId?: string;
+  /** ok=true 时回传导航落定叶（回执 leafId，唯一真相；select 根 user 消息可能为 null） */
+  leafId?: string | null;
   /** ok=true 且 select 命中 user 消息时的编辑回填文本（todo 8 从此此处分支/编辑重发
    * 消费——CLI 同款：select 后编辑器携带原文，改后发送长新分支） */
   editorText?: string;
@@ -1926,11 +1927,17 @@ export const useMessagesStore = create<MessagesState>()((set, get) => {
         // 勿 cursor 增量——引擎叶已换，本地游标增量窗语义失效；未知叶撞 409 cursor_invalid
         // 时改取一次缺省叶路径窗）
         let page: MessagesPage;
-        try {
-          page = await deps.fetchWindow({ path: true, leaf: receipt.leafId ?? undefined });
-        } catch (err) {
-          if (!isCursorInvalidError(err)) throw err;
-          page = await deps.fetchWindow({ path: true }); // 锚失效（压缩/改写）：回退缺省叶路径窗恰一次
+        if (receipt.leafId === null) {
+          // 空叶（2026-12-18 审查修订）：引擎 select 根 user 消息可能回 null——此时不去取窗，
+          // 缺省叶会被服务端解析成文件尾、视图显示最新分支；视图置空态，发送即从树头长出新分支
+          page = { sessionId, entries: [], leafId: null, cursor: null, hasMore: false, oldestId: null };
+        } else {
+          try {
+            page = await deps.fetchWindow({ path: true, leaf: receipt.leafId });
+          } catch (err) {
+            if (!isCursorInvalidError(err)) throw err;
+            page = await deps.fetchWindow({ path: true }); // 锚失效（压缩/改写）：回退缺省叶路径窗恰一次
+          }
         }
         diag.info("messages", "switch-leaf-window", {
           session: sid8,

@@ -179,10 +179,13 @@ export interface SessionNavigateBody {
   retriedStale?: boolean;
 }
 
-/** 会话树导航回执：leafId 为唯一真相（F15，可能是簿记条目 id，不得假设消息形） */
+/** 会话树导航回执：leafId 为唯一真相（F15，可能是簿记条目 id，不得假设消息形）。
+ *  类型与引擎协议一致（engine-adapter EngineNavigateTreeResult.leafId: string | null）：select
+ *  根 user 消息时引擎可能回 null（2026-12-18 审查修订：此前标 string 是类型撒谎）；实测
+ *  5.1.135 回树头嫁接簿记 id，null 走前端空叶兑底 */
 export interface SessionNavigateResult {
   sessionId: string;
-  leafId: string;
+  leafId: string | null;
   /** select 命中 user 消息时回传编辑回填文本（编辑重发链消费，todo 8） */
   editorText?: string;
 }
