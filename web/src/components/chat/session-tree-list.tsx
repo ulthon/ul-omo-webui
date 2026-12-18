@@ -6,8 +6,11 @@
 // （定位到被滤掉的叶没有意义）。
 // 分支视图（2026-12-18 第二轮 R2）：embedded 变体 = 段行展开后的内嵌直铺列表（去滚动容器、
 // 不定位、查询/档位不生效、不虚拟化）；nodeIds 范围限定只留这些节点的行（深度仍按全树）。
+// 全部节点视图两处小改（V5）：当前位置之后仍有离径兄弟分支时底部固定一条提示可点（滚到
+// 第一条）；分叉徽标加图标用主色。
 import { useEffect, useMemo, useRef } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { GitBranch } from "lucide-react";
 import { useT } from "@/i18n/i18n";
 import { useUiStore } from "@/stores/ui";
 import type { SessionTreeNode, SessionTreePayload } from "@/lib/api";
@@ -79,6 +82,28 @@ export function SessionTreeList({
     else el.querySelector(`[data-node-id="${leafId}"]`)?.scrollIntoView({ block: "end" });
   }, [variant, state, filtering, leafIndex, leafId, payload, virtual, virtualizer]);
 
+  // V5：当前位置之后（扁平行序里叶行之后）还挂着几条离径兄弟分支——当前路径节点的直接
+  // 子节点、不在路径上；兄弟按路径优先排序后它们必然排在叶行之后。底部固定提示可点
+  const moreBelow = useMemo(() => {
+    if (variant === "embedded" || leafIndex < 0) return { count: 0, firstIndex: -1 };
+    let count = 0;
+    let firstIndex = -1;
+    rows.forEach((r, i) => {
+      if (i <= leafIndex) return;
+      const pid = r.node.parentId;
+      if (typeof pid === "string" && pathIds.has(pid) && !pathIds.has(r.node.id)) {
+        count += 1;
+        if (firstIndex < 0) firstIndex = i;
+      }
+    });
+    return { count, firstIndex };
+  }, [variant, leafIndex, rows, pathIds]);
+  const scrollToMany = () => {
+    const idx = moreBelow.firstIndex;
+    if (idx < 0) return;
+    if (virtual) virtualizer.scrollToIndex(idx, { align: "start" });
+    else bodyRef.current?.querySelector(`[data-node-id="${rows[idx].node.id}"]`)?.scrollIntoView({ block: "start" });
+  };
 
   // 行渲染（缺陷 G ① 扁平化）：预览/徽标/路径高亮/不可达口径与旧嵌套版一致
   //（视觉不变：缩进 marginLeft→paddingLeft，根行 8px 与 px-2 等宽）。当前叶行
@@ -123,8 +148,9 @@ export function SessionTreeList({
             {node.childCount > 1 && (
               <span
                 data-testid="session-tree-branch-count"
-                className="shrink-0 whitespace-nowrap rounded-full bg-muted px-1.5 py-0.5 tabular-nums"
+                className="flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full border border-primary/40 bg-muted px-1.5 py-0.5 text-primary tabular-nums"
               >
+                <GitBranch className="size-3" aria-hidden />
                 {t("chat.tree.branchCount", { n: node.childCount })}
               </span>
             )}
@@ -137,7 +163,8 @@ export function SessionTreeList({
     );
   };
 
-  const bodyClass = variant === "embedded" ? "min-w-0 py-1" : "min-h-0 flex-1 overflow-y-auto p-3";
+  // 有底部提示时给滚动体留出等高的底 padding：打开定位（叶行对齐底边）与提示不重叠
+  const bodyClass = variant === "embedded" ? "min-w-0 py-1" : `min-h-0 flex-1 overflow-y-auto p-3${moreBelow.count > 0 ? " pb-12" : ""}`;
   return (
     <div ref={bodyRef} className={bodyClass} data-testid="session-tree-body">
       {state === "loading" && <p className="p-4 text-sm text-muted-foreground">{t("chat.tree.loading")}</p>}
@@ -177,6 +204,20 @@ export function SessionTreeList({
             );
           })}
         </ul>
+      )}
+      {moreBelow.count > 0 && (
+        <div className="sticky bottom-0 flex items-center gap-2 border-t bg-background/95 px-3 py-2 text-xs text-muted-foreground backdrop-blur">
+          <GitBranch className="size-3.5 shrink-0 text-primary" aria-hidden />
+          <span className="min-w-0 flex-1 truncate">{t("chat.tree.moreBranchesBelow", { n: moreBelow.count })}</span>
+          <button
+            type="button"
+            data-testid="session-tree-more-branches"
+            onClick={scrollToMany}
+            className="shrink-0 rounded-md border border-primary/40 px-2 py-0.5 text-primary transition-colors hover:bg-muted"
+          >
+            {t("chat.tree.moreBranchesView")}
+          </button>
+        </div>
       )}
     </div>
   );

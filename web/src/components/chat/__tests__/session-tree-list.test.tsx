@@ -194,6 +194,40 @@ describe("分支视图接入", () => {
     expect(document.querySelector("[data-testid=session-tree-more-branches]")).toBeNull();
   });
 
+  test("V5：当前位置之后仍有离径兄弟分支时底部固定提示（N=离径兄弟数），点击滚到第一条；无离径不出现", async () => {
+    mount(SessionTreeList, { payload: fixture(), state: "done", onPick: () => {} });
+    await act(async () => {});
+    // fixture：u1 分出 a1（路径）与 u2x（离径，排在叶 u2 之后）；a1 的子节点只有 u2
+    const hint = document.querySelector("[data-testid=session-tree-more-branches]");
+    expect(hint).not.toBeNull();
+    expect(hint.parentElement.textContent).toContain("下方还有 1 条其他分支");
+    expect(hint.parentElement.className).toContain("sticky");
+    expect(hint.parentElement.className).toContain("bottom-0");
+    let scrolled = null;
+    const target = document.querySelector('[data-node-id="u2x"]');
+    target.scrollIntoView = (o) => {
+      scrolled = o;
+    };
+    act(() => {
+      hint.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(scrolled).toEqual({ block: "start" });
+    // 无离径：线性树不出现提示
+    const linear = { ...fixture(), nodes: [node("u1", null), node("a1", "u1", { role: "assistant" })], activeLeafId: "a1" };
+    mount(SessionTreeList, { payload: linear, state: "done", onPick: () => {} });
+    await act(async () => {});
+    expect(document.querySelectorAll("[data-testid=session-tree-more-branches]")).toHaveLength(1);
+  });
+
+  test("分叉徽标显眼化：带图标与主色边框", async () => {
+    mount(SessionTreeList, { payload: fixture(), state: "done", onPick: () => {} });
+    await act(async () => {});
+    const badge = document.querySelector("[data-testid=session-tree-branch-count]");
+    expect(badge.className).toContain("border-primary/40");
+    expect(badge.className).toContain("text-primary");
+    expect(badge.querySelector("svg")).not.toBeNull();
+  });
+
   test("浮层缺省模式：有分叉进分支视图（段行而非节点行）；切到全部节点后按会话记忆；无分叉直接全部节点", async () => {
     // 有分叉（fixture 里 u1/a1 childCount 2）→ 缺省 segments；mount 为既有用例钉了 nodes，
     // 这里挂载后清掉记忆让缺省生效

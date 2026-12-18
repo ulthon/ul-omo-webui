@@ -101,6 +101,8 @@ export const chat = {
     segExpand: "Expand turns",
     segCollapse: "Collapse",
     segNoMatch: "No matching branches",
+    moreBranchesBelow: "{n} more branches below",
+    moreBranchesView: "View",
     retry: "Retry",
     previewPrev: "Previous",
     previewNext: "Next",

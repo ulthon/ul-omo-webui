@@ -101,6 +101,8 @@ export const chat = {
     segExpand: "展开逐轮",
     segCollapse: "收起",
     segNoMatch: "没有匹配的分支",
+    moreBranchesBelow: "下方还有 {n} 条其他分支",
+    moreBranchesView: "查看",
     retry: "重试",
     previewPrev: "上一个",
     previewNext: "下一个",
