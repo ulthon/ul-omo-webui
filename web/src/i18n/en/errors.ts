@@ -136,6 +136,8 @@ export const errors = {
   // when recalibration+retry still finds the leaf drifted
   invalidIntent: "Invalid navigation intent (only select|resume are supported)",
   invalidLeaf: "Invalid leaf id (must be a non-empty string)",
+  invalidRetriedStale: "Invalid retry flag (must be a boolean)",
   treeUnsupported: "The current gateway does not implement the session tree channel",
   staleLeaf: "The branch position changed; please retry the switch",
+  superseded: "A new message is queued; the branch switch gave way. Retry after the turn ends",
 } as const;

@@ -10,6 +10,7 @@ import { useSessionsStore } from "@/stores/sessions";
 import { effectiveThinkingLevel } from "@/lib/thinking-level";
 import { t } from "@/i18n/i18n";
 import { diag, newRid8 } from "@/lib/diag";
+import type { SiblingGroup } from "@/components/chat/branch-path-data";
 
 // ---------- 领域类型 ----------
 
@@ -155,8 +156,13 @@ export interface MessagesPage {
   sessionId: string;
   entries: WireEntry[];
   leafId: string | null;
-  /** 传回 GET messages?cursor= 取增量；与 leafId 同值 */
+  /** 传回 GET messages?cursor= 取增量；路径模式下为文件末条（与叶解耦） */
   cursor: string | null;
+  /** 路径模式回执（B1，2026-12-17）：按叶沿父链取段；pathTruncated=路径中段断链 */
+  path?: boolean;
+  pathTruncated?: boolean;
+  /** 路径上分叉点的兄弟摘要（B4）：切换器在路径窗下的数据源 */
+  siblings?: SiblingGroup[];
   /** 任务 16：文件头方向是否还有更多条目（尾窗直读路径携带；引擎路径缺省 false） */
   hasMore?: boolean;
   /** 任务 16：本窗最旧条目 id（向上翻页 ?before= 游标） */
@@ -169,6 +175,8 @@ export interface SessionNavigateBody {
   intent: "select" | "resume";
   /** 乐观锁（F13）：本地叶指针透传，引擎拒 stale_leaf 防跨端竞态；缺省=不带 */
   expectedLeafId?: string;
+  /** 409 stale 后的自动重发标记（A1 留痕）：服务端据此在日志里区分首发与重试 */
+  retriedStale?: boolean;
 }
 
 /** 会话树导航回执：leafId 为唯一真相（F15，可能是簿记条目 id，不得假设消息形） */
@@ -680,10 +688,17 @@ export class FileConflictError extends ApiError {
 interface RequestOptions {
   /** false 时 401 不跳登录（登录接口自身、登录页探测用） */
   authRedirect?: boolean;
+  /** 请求超时毫秒（分支切换第二批 C1）：到期 AbortController 中止，按 ApiError(0, "timeout")
+   *  抛出；缺省不设超时（既有请求行为零变化） */
+  timeoutMs?: number;
 }
 
+/** navigate 请求超时（C1）：略大于服务端启动期持有上界 120 秒，让服务端合成回执成为
+ *  唯一失败源（此前 fetch 无超时但浏览器/代理层 20 秒先断，表现为「点了没反应」） */
+export const NAVIGATE_TIMEOUT_MS = 130_000;
+
 /** 采集增强批：请求关联 id 注入（保留原 init 其余字段；本仓 headers 均为普通对象） */
-function withRequestId(init: (RequestInit & RequestOptions) | undefined, rid: string): RequestInit {
+function withRequestId(init: RequestInit | undefined, rid: string): RequestInit {
   if (!init) return { headers: { "x-request-id": rid } };
   return { ...init, headers: { ...(init.headers as Record<string, string> | undefined), "x-request-id": rid } };
 }
@@ -693,18 +708,25 @@ async function request<T>(path: string, init?: RequestInit & RequestOptions): Pr
   const rid = newRid8();
   const method = init?.method ?? "GET";
   const t0 = performance.now();
+  // C1：可选超时——到期中止；调用方自带 signal 时尊重之（不叠加第二个控制器）
+  const { timeoutMs, authRedirect, ...fetchInit } = init ?? {};
+  const controller = timeoutMs !== undefined && !fetchInit.signal ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
   let res: Response;
   try {
-    res = await fetch(path, withRequestId(init, rid));
+    res = await fetch(path, withRequestId({ ...fetchInit, signal: controller?.signal }, rid));
   } catch (err) {
-    diag.warn("api", "req", { m: method, path, st: 0, ms: Math.round(performance.now() - t0), rid, err: "network" });
-    throw new ApiError(0, "network", err instanceof Error ? err.message : String(err));
+    const timedOut = controller?.signal.aborted === true;
+    diag.warn("api", "req", { m: method, path, st: 0, ms: Math.round(performance.now() - t0), rid, err: timedOut ? "timeout" : "network" });
+    throw new ApiError(0, timedOut ? "timeout" : "network", err instanceof Error ? err.message : String(err));
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
   const ms = Math.round(performance.now() - t0);
   if (res.status >= 400) diag.warn("api", "req", { m: method, path, st: res.status, ms, rid });
   else diag.debug("api", "req", { m: method, path, st: res.status, ms, rid });
   if (res.status === 401) {
-    if (init?.authRedirect !== false) redirectToLogin();
+    if (authRedirect !== false) redirectToLogin();
     throw new ApiError(401, "unauthorized", t("common.lib.unauthorized"));
   }
   if (!res.ok) {
@@ -794,14 +816,18 @@ export const api = {
     return request(`/api/sessions?${q.toString()}`);
   },
   /** 会话取数（计划 webui-no-full-fetch todo 7）：只拉最近一段增量窗，cursor/before
-   *  游标翻更早页；不支持整份拉取，回放/翻页均走增量窗口合并。 */
+   *  游标翻更早页；不支持整份拉取，回放/翻页均走增量窗口合并。
+   *  path=true（B1，2026-12-17）：路径模式——按叶沿父链取段，leaf 缺省由服务端解析
+   *  （引擎运行中取引擎叶，否则文件叶），before 仅此时作路径锚。 */
   async listMessages(
     sessionId: string,
-    opts?: { cursor?: string; before?: string },
+    opts?: { cursor?: string; before?: string; path?: boolean; leaf?: string },
   ): Promise<MessagesPage> {
     const q = new URLSearchParams();
     if (opts?.cursor) q.set("cursor", opts.cursor);
     if (opts?.before) q.set("before", opts.before);
+    if (opts?.path) q.set("path", "1");
+    if (opts?.leaf) q.set("leaf", opts.leaf);
     const qs = q.toString();
     const page = await request<MessagesPage>(
       `/api/sessions/${encodeURIComponent(sessionId)}/messages${qs ? `?${qs}` : ""}`,
@@ -811,16 +837,31 @@ export const api = {
     // 依据；store 层不再重复打点。失败请求走异常不打点。
     diag.info("messages", "window", {
       sessionId: sessionId.slice(0, 8),
-      kind: opts?.cursor ? "cursor" : opts?.before ? "before" : "tail",
+      kind: opts?.path
+        ? opts.leaf
+          ? "path-leaf"
+          : opts.before
+            ? "path-before"
+            : "path"
+        : opts?.cursor
+          ? "cursor"
+          : opts?.before
+            ? "before"
+            : "tail",
       entries: page.entries.length,
       hasMore: page.hasMore ?? false,
+      ...(page.path ? { pathTruncated: page.pathTruncated === true } : {}),
     });
     return page;
   },
   /** 会话树导航（session-branching todo 3 端点）：叶切换编排（stores/messages
    *  switchLeaf）经此消费；409 already_processing / stale_leaf 由编排按拒绝路径处理。 */
   async navigate(sessionId: string, body: SessionNavigateBody): Promise<SessionNavigateResult> {
-    return request(`/api/sessions/${encodeURIComponent(sessionId)}/navigate`, jsonInit("POST", body));
+    // C1：导航请求等待上限 130 秒（> 服务端启动期持有 120 秒，失败源只在服务端）
+    return request(`/api/sessions/${encodeURIComponent(sessionId)}/navigate`, {
+      ...jsonInit("POST", body),
+      timeoutMs: NAVIGATE_TIMEOUT_MS,
+    });
   },
   /** assistant 回复编辑（session-branching todo 9 端点）：改写副本成新叶不自动续跑，
    *  续跑由 continueFromLeaf 触发（F12 CLI 官配两段链）；expectedLeafId 乐观锁透传。 */

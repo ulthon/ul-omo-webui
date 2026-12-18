@@ -307,6 +307,8 @@ const Row = memo(function Row({
   sessionId,
   siblings,
   onSwitchSibling,
+  onNeedPreview,
+  onViewAll,
   switchDisabled,
 }: {
   item: ChatListItem;
@@ -315,6 +317,10 @@ const Row = memo(function Row({
   siblings?: Map<string, SiblingPosition>;
   /** 叶切换回调（todo 6 接线位，本层透传） */
   onSwitchSibling?: (entryId: string) => void;
+  /** T4：预览数据缺席时首次悬停触发树加载（本层透传） */
+  onNeedPreview?: () => void;
+  /** T5：「查看全部分支」入口回调（本层透传） */
+  onViewAll?: () => void;
   /** 切换禁用（与 Composer queueAvailable 同口径） */
   switchDisabled?: boolean;
 }) {
@@ -344,6 +350,8 @@ const Row = memo(function Row({
       model={item.model}
       sibling={siblings?.get(item.entryId) ?? null}
       onSwitchSibling={onSwitchSibling}
+      onViewAll={onViewAll}
+      onNeedPreview={onNeedPreview}
       switchDisabled={switchDisabled}
     />
   );
@@ -439,6 +447,9 @@ export function MessageList({
   siblings,
   /** 叶切换回调（todo 6 接线位，本层透传） */
   onSwitchSibling,
+  /** T4：预览数据缺席时首次悬停触发树加载（本层透传） */
+  onNeedPreview,
+  onViewAll,
   /** 切换禁用（与 Composer queueAvailable 同口径） */
   switchDisabled,
 }: {
@@ -450,6 +461,10 @@ export function MessageList({
   onReachTop: () => void;
   siblings?: Map<string, SiblingPosition>;
   onSwitchSibling?: (entryId: string) => void;
+  /** T4：预览数据缺席时首次悬停触发树加载（本层透传） */
+  onNeedPreview?: () => void;
+  /** T5：「查看全部分支」入口回调（本层透传） */
+  onViewAll?: () => void;
   switchDisabled?: boolean;
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -1063,6 +1078,8 @@ export function MessageList({
                   sessionId={sessionId}
                   siblings={siblings}
                   onSwitchSibling={onSwitchSibling}
+                  onNeedPreview={onNeedPreview}
+                  onViewAll={onViewAll}
                   switchDisabled={switchDisabled}
                 />
               </div>

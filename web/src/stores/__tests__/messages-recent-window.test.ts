@@ -52,7 +52,7 @@ beforeEach(() => {
 });
 
 describe("replaceWithRecentWindow", () => {
-  test("尾窗整替：写入 entries/cursor/leafId/hasMore/oldestId（诊断已收口到 api 入口，store 零打点）", async () => {
+  test("最近一段整替（B2 路径模式）：写入 entries/cursor/leafId/hasMore/oldestId，fetchWindow 带 path（诊断已收口到 api 入口，store 零打点）", async () => {
     seed();
     const fetchWindow = vi.fn(async () => page([msg("n1", null)], "n1", { hasMore: true, oldestId: "n1" }));
     const info = vi.spyOn(diag, "info");
@@ -60,7 +60,7 @@ describe("replaceWithRecentWindow", () => {
     expect(r.ok).toBe(true);
     expect(r.page.entries.map((e) => e.id)).toEqual(["n1"]);
     expect(fetchWindow).toHaveBeenCalledTimes(1);
-    expect(fetchWindow).toHaveBeenCalledWith({});
+    expect(fetchWindow).toHaveBeenCalledWith({ path: true });
     const st = useMessagesStore.getState().bySession[SID];
     expect(st.entries.map((e) => e.id)).toEqual(["n1"]);
     expect(st.cursor).toBe("n1");
@@ -74,7 +74,7 @@ describe("replaceWithRecentWindow", () => {
     expect(windowLogs).toHaveLength(0);
   });
 
-  test("before=叶 整替：uptoLeafId 解析为真实 id，fetchWindow 带 {before}", async () => {
+  test("uptoLeafId 整替（B2 路径模式）：解析为真实 id 作 leaf，fetchWindow 带 {path,leaf}", async () => {
     seed();
     const fetchWindow = vi.fn(async () => page([msg("b1", null)], "b1"));
     const r = await useMessagesStore
@@ -82,7 +82,7 @@ describe("replaceWithRecentWindow", () => {
       .replaceWithRecentWindow(SID, { fetchWindow }, { uptoLeafId: "a1" });
     expect(r.ok).toBe(true);
     expect(fetchWindow).toHaveBeenCalledTimes(1);
-    expect(fetchWindow).toHaveBeenCalledWith({ before: "a1" });
+    expect(fetchWindow).toHaveBeenCalledWith({ path: true, leaf: "a1" });
     expect(useMessagesStore.getState().bySession[SID].entries.map((e) => e.id)).toEqual(["b1"]);
   });
 
@@ -97,12 +97,12 @@ describe("replaceWithRecentWindow", () => {
       .replaceWithRecentWindow(SID, { fetchWindow }, { uptoLeafId: "a1" });
     expect(r.ok).toBe(true);
     expect(fetchWindow).toHaveBeenCalledTimes(2);
-    expect(fetchWindow.mock.calls[0]).toEqual([{ before: "a1" }]);
-    expect(fetchWindow.mock.calls[1]).toEqual([{}]);
+    expect(fetchWindow.mock.calls[0]).toEqual([{ path: true, leaf: "a1" }]);
+    expect(fetchWindow.mock.calls[1]).toEqual([{ path: true }]);
     expect(useMessagesStore.getState().bySession[SID].entries.map((e) => e.id)).toEqual(["n1"]);
   });
 
-  test("合成 uptoLeafId 视为无：一次调用且参数无 before", async () => {
+  test("合成 uptoLeafId 视为无：一次调用且参数不带 leaf", async () => {
     seed();
     const fetchWindow = vi.fn(async () => page([msg("n1", null)], "n1"));
     const r = await useMessagesStore
@@ -110,7 +110,7 @@ describe("replaceWithRecentWindow", () => {
       .replaceWithRecentWindow(SID, { fetchWindow }, { uptoLeafId: "h123-45" });
     expect(r.ok).toBe(true);
     expect(fetchWindow).toHaveBeenCalledTimes(1);
-    expect(fetchWindow).toHaveBeenCalledWith({});
+    expect(fetchWindow).toHaveBeenCalledWith({ path: true });
   });
 
   test("取数抛普通 Error → ok:false 且槽内 entries 引用不变", async () => {

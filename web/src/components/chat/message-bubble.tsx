@@ -234,6 +234,9 @@ export const EntryBubble = memo(function EntryBubble({
   sibling,
   /** 叶切换回调（todo 6 接线位）：本层透传给 BranchPager，不自行编排 */
   onSwitchSibling,
+  /** T4：预览缺席时首次悬停触发树加载（透传给 BranchPager） */
+  onNeedPreview,
+  onViewAll,
   /** 切换禁用（流式/运行/等待中，chat-view 与 Composer queueAvailable 同一口径） */
   switchDisabled,
 }: {
@@ -243,6 +246,9 @@ export const EntryBubble = memo(function EntryBubble({
   model?: ResolvedModelName | null;
   sibling?: SiblingPosition | null;
   onSwitchSibling?: (entryId: string) => void;
+  onNeedPreview?: () => void;
+  /** T5：「查看全部分支」入口回调（透传给 BranchPager） */
+  onViewAll?: () => void;
   switchDisabled?: boolean;
 }) {
   const entry = useMessagesStore((s) => {
@@ -292,7 +298,7 @@ export const EntryBubble = memo(function EntryBubble({
       }
       pager={
         showActions ? (
-          <BranchPager position={sibling ?? null} disabled={switchDisabled} onSwitchSibling={onSwitchSibling} />
+          <BranchPager position={sibling ?? null} disabled={switchDisabled} onSwitchSibling={onSwitchSibling} onNeedPreview={onNeedPreview} onViewAll={onViewAll} />
         ) : undefined
       }
     >

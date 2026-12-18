@@ -15,6 +15,8 @@ export const shortcuts = {
     modelCycle: "Cycle favorite models",
     modelPicker: "Open model picker",
     shortcutsHelp: "Open this help",
+    branchPrev: "Switch to the previous sibling branch (nearest fork)",
+    branchNext: "Switch to the next sibling branch (nearest fork)",
     send: "Send message",
     newline: "Insert line break",
     fileRef: "Insert file reference at cursor",

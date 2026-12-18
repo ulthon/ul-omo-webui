@@ -222,7 +222,8 @@ export async function runCompact(sessionId: string): Promise<CompactOutcome | nu
   const cur = useMessagesStore.getState().bySession[sessionId];
   const cursor = cur?.loaded ? (cur.cursor ?? undefined) : undefined;
   try {
-    const page = await api.listMessages(sessionId, cursor ? { cursor } : undefined);
+    // B2（2026-12-17）：无游标时的整替走路径模式，压缩改写文件后仍按叶取段
+    const page = await api.listMessages(sessionId, cursor ? { cursor } : { path: true });
     const store = useMessagesStore.getState();
     if (cursor) {
       store.appendEntries(sessionId, page.entries);
@@ -230,6 +231,7 @@ export async function runCompact(sessionId: string): Promise<CompactOutcome | nu
     } else {
       store.setEntries(sessionId, page.entries, page.cursor, page.leafId, {
         hasMore: page.hasMore ?? false,
+        siblings: page.siblings,
         oldestId: page.oldestId ?? null,
       });
     }

@@ -14,6 +14,8 @@ export const shortcuts = {
     modelCycle: "循环切换收藏模型",
     modelPicker: "打开模型选择",
     shortcutsHelp: "打开本帮助",
+    branchPrev: "切到上一个兄弟分支（最近分叉点）",
+    branchNext: "切到下一个兄弟分支（最近分叉点）",
     send: "发送消息",
     newline: "插入换行",
     fileRef: "在光标处插入文件引用",

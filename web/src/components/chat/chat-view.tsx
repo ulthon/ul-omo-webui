@@ -13,7 +13,9 @@ import { readSessionUrl } from "@/lib/session-url";
 import { perfMark, perfMeasure, webPerfEnabled } from "@/lib/perf";
 import { diag } from "@/lib/diag";
 import { useIsMobile } from "@/lib/use-is-mobile";
-import { useMessagesStore } from "@/stores/messages";
+import { useMessagesStore, type SwitchLeafSurface } from "@/stores/messages";
+import { switchSibling, type BranchSwitchSurface } from "@/lib/branch-switch";
+import { isBranchSwitchTrigger } from "@/lib/shortcuts";
 import { runReachTopSync } from "./reach-top-sync";
 import { judgeInitialLoad } from "./chat-load-policy";
 import { usePermissionsStore } from "@/stores/permissions";
@@ -27,7 +29,7 @@ import { commandGate } from "./commands";
 import { MessageList, type MessageListHandle } from "./message-list";
 import { buildMessageItems, modelChangeBackfillOf, type ChatListItem } from "./message-items";
 import { SessionTreeOverlay } from "./session-tree-overlay";
-import { filterEntriesToPath, deriveSiblingPositions, resolveBranchLeaf } from "./branch-path-data";
+import { filterEntriesToPath, deriveSiblingPositions, nearestForkSibling } from "./branch-path-data";
 import { PermissionQueue } from "./permission-queue";
 import { QuestionHintBar } from "./question-hint-bar";
 import { ActivityBar } from "./activity-bar";
@@ -202,7 +204,7 @@ function ChatSession({ sessionId }: { sessionId: string }) {
     const loadMark = `ulomo:messages-start:${sessionId}`;
     if (perfOn) perfMark(loadMark);
     api
-      .listMessages(sessionId, cursor ? { cursor } : undefined)
+      .listMessages(sessionId, cursor ? { cursor } : { path: true })
       .then(async (page) => {
         if (cancelled) return;
         const store = useMessagesStore.getState();
@@ -249,6 +251,7 @@ function ChatSession({ sessionId }: { sessionId: string }) {
             // cursor 仍为文件 leafId（切回会话的前向增量校准不变）
             store.setEntries(sessionId, page.entries, page.cursor, page.leafId, {
               hasMore: page.hasMore ?? false,
+              siblings: page.siblings,
               oldestId: page.oldestId ?? null,
             });
             // 模型归因回读（2026-11-01 消息级模型归因补全；首屏流量直做批改轻量端点）：
@@ -345,21 +348,52 @@ function ChatSession({ sessionId }: { sessionId: string }) {
   const receiptModel = useMessagesStore((s) => s.bySession[sessionId]?.receiptModel ?? null);
   const modelBackfill = useMessagesStore((s) => s.bySession[sessionId]?.modelBackfill);
 
-  const messageEntries = useMemo(() => {
+  const derived = useMemo(() => {
     // 按叶路径渲染（session-branching todo 4）：先用全类型 entries 推导路径集
     // （parentId 链要穿过 tool/custom 等不可见条目，类型过滤必须在路径推导之后），
     // 只保留当前分支路径上的条目——兄弟分支不再串台（IS-1）；起点 viewLeafId
     //（todo 6 编排位）?? store leafId。路径集为空（空会话/悬空叶：吸收竞态残留）时
     // 不启用过滤——平铺兜底，绝不因缺叶空屏（缺叶由下次 setEntries 对齐）。
-    const { windowEntries } = filterEntriesToPath(entries ?? [], viewLeafId, leafId, isRenderableEntry);
+    // A3 留痕（2026-12-17）：路径不完整（祖先不在窗）时记下窗口里首个路径条目的位置：
+    // firstIdx=0 是窗口头缺口（路径长于一窗，渲染正确）；firstIdx>0 是中段缺口，
+    // 兜底会把该条之前的全部（可能是别的分支尾巴）放出来——这正是刷新回最新分支的根因
+    const all = entries ?? [];
+    const { windowEntries, path } = filterEntriesToPath(all, viewLeafId, leafId, isRenderableEntry);
+    // 随 memo 结果带出（不走 ref：渲染期不写 ref），日志在下方 effect 里记
+    const partial = path.hasPartialPath
+      ? {
+          leaf: String(viewLeafId ?? leafId ?? "").slice(0, 8),
+          firstIdx: all.findIndex((e) => typeof e.id === "string" && path.ids.has(e.id)),
+          windowCount: all.length,
+        }
+      : null;
     // 窄化恢复（纯类型层）：typeOk 以布尔函数形参跨模块传递后推断谓词丢失，消费侧
     // 以显式谓词再滤一遍补回 WireEntry & { id: string }——谓词幂等，运行时零变化。
     const visibleEntries = windowEntries.filter(isRenderableEntry);
     // 窗口外 model_change 前插（回读变更点全部早于尾窗，前插即时间序；id 去重幂等）
     // ——单遍时间线解析的归因覆盖全程（回填条目不在 store entries，不参与路径过滤）
     const backfilled = modelBackfill !== undefined ? modelChangeBackfillOf(modelBackfill, visibleEntries) : [];
-    return backfilled.length > 0 ? [...backfilled, ...visibleEntries] : visibleEntries;
+    return {
+      list: backfilled.length > 0 ? [...backfilled, ...visibleEntries] : visibleEntries,
+      partial,
+    };
   }, [entries, leafId, viewLeafId, modelBackfill]);
+  const messageEntries = derived.list;
+  // A3：渲染期不算日志，落定后按 memo 结果记一条 path-partial（id 取前 8 位）
+  useEffect(() => {
+    const partial = derived.partial;
+    if (!partial) return;
+    const list = entries ?? [];
+    diag.info("messages", "path-partial", {
+      session: sessionId.slice(0, 8),
+      leaf: partial.leaf,
+      firstIdx: partial.firstIdx,
+      windowCount: partial.windowCount,
+      windowFirst: String(list[0]?.id ?? "").slice(0, 8),
+      windowLast: String(list.at(-1)?.id ?? "").slice(0, 8),
+      hasMore: useMessagesStore.getState().bySession[sessionId]?.hasMore ?? false,
+    });
+  }, [derived, entries, sessionId]);
 
   // 变体名解析数据源（docs08 2026-10-22 批次任务 18）：注册表 = GET /api/models 行
   // （服务端已合并 upstreamId）；appliedModel = 会话内最新生效（内存态，刷新后空），
@@ -368,40 +402,71 @@ function ChatSession({ sessionId }: { sessionId: string }) {
   const appliedModel = useSessionsStore((s) => s.appliedModels[sessionId] ?? null);
 
   // 兄弟序位（session-branching todo 5）：从已加载窗口内的 entries 一次派生 entryId → 兄弟序位，
-  // 往 MessageList 下传——绝不在每个气泡内重算（计划反 slop 线）。
-  const siblingPositions = useMemo(() => deriveSiblingPositions(entries ?? []), [entries]);
+  // 往 MessageList 下传——绝不在每个气泡内重算（计划反 slop 线）。B4（2026-12-17）：
+  // 路径模式窗口随带的兄弟摘要一并传入——按路径取段后分叉点的兄弟不在窗内，没有摘要
+  // 切换器就没了；摘要由服务端全量索引派生，按文件序覆盖本地序位。
+  const siblingSummaries = useMessagesStore((s) => s.bySession[sessionId]?.siblings);
+  // T4（2026-12-18）：树缓存（T3a）随序位一次派生出相邻兄弟预览；树未加载时序位无预览字段，
+  // 切换器首次悬停经 onNeedPreview 触发 loadTree（缓存命中后序位重算、预览即出）
+  const treePayload = useMessagesStore((s) => s.treeBySession[sessionId]);
+  const siblingPositions = useMemo(
+    () => deriveSiblingPositions(entries ?? [], siblingSummaries, treePayload ?? null),
+    [entries, siblingSummaries, treePayload],
+  );
+  const loadTree = useCallback(
+    () => void useMessagesStore.getState().loadTree(sessionId, { fetchTree: (id) => api.getSessionTree(id) }).catch(() => undefined),
+    [sessionId],
+  );
+  // T5（2026-12-18）：分叉点旁「查看全部分支」——桌面切右栏分支页签（ui store seq，shell 展开、
+  // RightRail 切页签、笔记脏态确认复用），手机打开全屏浮层（既有手机路径）
+  const onViewAllBranches = useCallback(() => {
+    if (isMobile) setTreeOpen(true);
+    else useUiStore.getState().requestBranchReveal();
+  }, [isMobile]);
+  // T7（2026-12-18）：Alt+←/→ 切到最近分叉点的上一个/下一个兄弟分支。让路（行为保护）：
+  // IME 组合中；焦点在可编辑控件（输入框照常移动光标）/分隔条（右栏拖宽用方向键）/
+  // [role=dialog] 内；会话树浮层开着（本地 treeOpen 态）；快速预览开着（ui store
+  // quickPreview）；快捷键帮助开着（ui store shortcutsHelpOpen）。移动档不开：软键盘无
+  // Alt 组合。到头无兄弟时不动（不 preventDefault，让浏览器照常处理）。手机切换走切换器。
+  useEffect(() => {
+    if (isMobile) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
+      if (useMessagesStore.getState().bySession[sessionId]?.navigating) return;
+      const dir = isBranchSwitchTrigger(e);
+      if (!dir) return;
+      const ui = useUiStore.getState();
+      if (ui.quickPreview !== null || ui.shortcutsHelpOpen || treeOpen) return;
+      const target = e.target;
+      if (target instanceof Element && target.closest('[role="dialog"], [role="separator"]')) return;
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable || target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")
+      ) {
+        return;
+      }
+      const slot = useMessagesStore.getState().bySession[sessionId];
+      const leaf = slot?.viewLeafId ?? slot?.leafId ?? null;
+      const sibling = nearestForkSibling(slot?.entries ?? [], leaf, dir, slot?.siblings);
+      if (sibling === null) return;
+      e.preventDefault();
+      void switchSibling(sessionId, sibling, "keys", slot?.entries);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [sessionId, isMobile, treeOpen]);
   // 叶切换回调（session-branching todo 6）：接线 stores/messages 的 switchLeaf 编排——
   // F19 全序（前置门→navigate→清流式态→full 整替→viewLeafId→usage 触发→navigating
   // 互斥）收口在 store；fetcher 注入（fetchEarlierPage 同款先例）。拒绝反馈收口在
   // store（task-10 缺陷 C/D）：前置门拒绝（busy/blocked）出轻提示 toast，引擎拒绝
   // （409 二次 stale 等）出常驻错误卡，此处不再静默丢结果。
   // ‹n/m› pager 与分支树浮层共用本回调（task-10 缺陷 G ③：单一 resolveBranchLeaf+
-  // switchLeaf(resume) 代码路径，浮层不再自带平行实现）。
+  // switchLeaf(resume) 代码路径，浮层不再自带平行实现）。T3b（2026-12-18）：实现
+  // 提到 lib/branch-switch 共享入口（右栏页签/键盘同用），这里只绑会话与已加载条目。
   const onSwitchSibling = useCallback(
-    (entryId: string) => {
-      // 切视图 ≠ 进编辑（task-10 缺陷 E-1）：pager 兄弟 id 是 user 消息 id，引擎
-      // select(user)=编辑位语义（叶移父位+回 editorText）会把视图落到零消息的空
-      // 编辑位——先解析目标分支叶（子树最深 assistant，无 assistant 回退子树末
-      // 条），再以 resume 意图导航（叶=目标本身，与角色无关，2026-11-12 协议实证）。
-      // 落地轻提示（2026-12-01）：切换后视图只换尾段时几乎无可见变化，用户以为没切
-      // 动；拒绝路径的反馈由 store 前置门按原因出 toast，此处不重复
-      const leaf = resolveBranchLeaf(entries ?? [], entryId) ?? entryId;
-      void useMessagesStore
-        .getState()
-        .switchLeaf(
-          sessionId,
-          leaf,
-          {
-            navigate: (body) => api.navigate(sessionId, body),
-            fetchWindow: (o) => api.listMessages(sessionId, o),
-          },
-          "resume",
-        )
-        .then((res) => {
-          if (res.ok) useUiStore.getState().showToast(t("chat.tree.switched"));
-        });
-    },
-    [sessionId, entries, t],
+    (entryId: string, surface: SwitchLeafSurface = "pager") =>
+      switchSibling(sessionId, entryId, surface as BranchSwitchSurface, entries ?? []),
+    [sessionId, entries],
   );
   // 切换锁（task-10 缺陷 D 收窄）：真忙碌才锁——streaming 或回合在途
   //（turnInFlight：SSE 权威 running 或探询 active 兑底；waiting 是引擎挂接待输入稳态
@@ -451,6 +516,8 @@ function ChatSession({ sessionId }: { sessionId: string }) {
         onReachTop={onReachTop}
         siblings={siblingPositions}
         onSwitchSibling={onSwitchSibling}
+        onNeedPreview={treePayload ? undefined : loadTree}
+        onViewAll={onViewAllBranches}
         switchDisabled={branchSwitchDisabled}
       />
       <PermissionQueue sessionId={sessionId} />
@@ -517,7 +584,7 @@ function ChatSession({ sessionId }: { sessionId: string }) {
         <SessionTreeOverlay
           sessionId={sessionId}
           onClose={() => setTreeOpen(false)}
-          onSwitchLeaf={onSwitchSibling}
+          onSwitchLeaf={(id) => onSwitchSibling(id, "tree")}
         />
       )}
     </div>

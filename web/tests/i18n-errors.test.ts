@@ -49,6 +49,9 @@ const SERVER_SRC = path.resolve(WEB_ROOT, "..", "server", "src");
 // session-branching task-10 缺陷 C 修复追加 1 码：stale_leaf（引擎 CAS 拒绝 409 映射），
 // 合计 116。笔记附件批次（2026-11-26）追加 3 码：attachment_missing / invalid_attachments /
 // note_attachment_not_found，合计 119。输入框 chip 草稿批次（2026-12-03）追加 1 码：invalid_chips，合计 120。
+// 分支切换第一批 A1（2026-12-17）追加 1 码：invalid_retried_stale（navigate 请求体 retriedStale 非布尔），合计 121。
+// 计划暂停/恢复收尾（f20e64c）追加 1 码：plan_completed（已完成计划不再接受暂停/恢复），合计 122。
+// 分支切换第二批 C2（2026-12-17）追加 1 码：superseded（启动期持有的导航被排队 prompt 抢占），合计 123。
 const SCANNED_CODES = [
   "already_compacted",
   "already_processing",
@@ -114,6 +117,7 @@ const SCANNED_CODES = [
   "invalid_purge",
   "invalid_renamed_title",
   "invalid_request",
+  "invalid_retried_stale",
   "invalid_scope",
   "invalid_session",
   "invalid_session_ids",
@@ -143,6 +147,7 @@ const SCANNED_CODES = [
   "nothing_to_compact",
   "old_store_not_found",
   "path_escape",
+  "plan_completed",
   "plan_not_bound",
   "project_not_found",
   "project_not_registered",
@@ -159,6 +164,7 @@ const SCANNED_CODES = [
   "session_reopen_failed",
   "snippet_conflict",
   "stale_leaf",
+  "superseded",
   "tag_conflict",
   "tag_mount_conflict",
   "target_exists",
@@ -215,12 +221,12 @@ beforeEach(() => {
 });
 
 describe("任务11 ApiError code → 词典键映射", () => {
-  test("映射恰好覆盖 server 扫描集（120 个：活扫 == 留痕清单 == 映射键集，含计数断言；平铺直编批 +invalid_ids/duplicate_ids；session-branching todo 3 +invalid_intent/invalid_leaf/tree_unsupported；task-10 缺陷 C +stale_leaf；笔记附件 +attachment_missing/invalid_attachments/note_attachment_not_found；输入框 chip 草稿 +invalid_chips）", () => {
+  test("映射恰好覆盖 server 扫描集（123 个：活扫 == 留痕清单 == 映射键集，含计数断言；平铺直编批 +invalid_ids/duplicate_ids；session-branching todo 3 +invalid_intent/invalid_leaf/tree_unsupported；task-10 缺陷 C +stale_leaf；笔记附件 +attachment_missing/invalid_attachments/note_attachment_not_found；输入框 chip 草稿 +invalid_chips；分支切换 A1 +invalid_retried_stale；计划暂停收尾 +plan_completed；分支切换 C2 +superseded）", () => {
     const scanned = scanServerCodes();
     expect(scanned).toEqual(SCANNED_CODES);
-    expect(scanned).toHaveLength(120);
+    expect(scanned).toHaveLength(123);
     expect(Object.keys(ERROR_CODE_KEYS).sort()).toEqual(scanned);
-    expect(Object.keys(ERROR_CODE_KEYS)).toHaveLength(120);
+    expect(Object.keys(ERROR_CODE_KEYS)).toHaveLength(123);
   });
 
   test("每个映射键在 zh/en 双语目录均存在且为非空字符串", () => {

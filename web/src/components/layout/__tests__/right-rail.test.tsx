@@ -1,0 +1,174 @@
+// @ts-nocheck
+// 右栏页签（分支体验第三批 T2，2026-12-18）：页签数 9（branches 插在 stats 后）、
+// RAIL_TAB_KEY 记忆接受 branches、非法值回退 overview、手机抽屉页签条含 branches；
+// 分支页签面板：经 store 树缓存取数渲染、点行走共享入口；取数失败出重试钮、重试重拉。
+// 环境说明同 session-tree-overlay.test.tsx：@ts-nocheck + 动态 import + @happy-dom 全局注册
+// + createRoot + dispatchEvent；网络经 fetch 桩拦截。
+import { describe, expect, test, afterEach, vi } from "vitest";
+import { GlobalRegistrator } from "@happy-dom/global-registrator";
+if (!(globalThis as { window?: unknown }).window) {
+  GlobalRegistrator.register();
+}
+window.matchMedia = ((query: string) =>
+  ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia;
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+const { createElement, act } = await import("react");
+const { createRoot } = await import("react-dom/client");
+const { RightRail } = await import("@/components/layout/right-rail");
+const { useMessagesStore } = await import("@/stores/messages");
+const { useUiStore } = await import("@/stores/ui");
+
+const SID = "s-rail-branches";
+const RAIL_TAB_KEY = "ul-omo-webui:right-rail-tab";
+function node(id, parentId, overrides = {}) {
+  return { id, parentId, role: "user", preview: `preview-${id}`, timestamp: "2026-11-14T10:00:00.000Z", childCount: 0, ...overrides };
+}
+function fixture() {
+  return {
+    sessionId: SID,
+    source: "disk",
+    nodes: [node("u1", null), node("a1", "u1", { role: "assistant" }), node("u2", "a1")],
+    activeLeafId: "a1",
+  };
+}
+const realFetch = globalThis.fetch;
+const mounted = [];
+function mount(props) {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  act(() => {
+    root.render(createElement(RightRail, props));
+  });
+  mounted.push({ host, root });
+  return { host, root };
+}
+afterEach(() => {
+  for (const m of mounted.splice(0)) {
+    act(() => m.root.unmount());
+    m.host.remove();
+  }
+  globalThis.fetch = realFetch;
+  window.localStorage.clear();
+  useMessagesStore.setState({ bySession: {}, treeBySession: {} });
+  useUiStore.setState({ branchReveal: null });
+});
+
+describe("右栏页签", () => {
+  test("页签数 9 且顺序含 branches（stats 后）；默认 overview", () => {
+    const { host } = mount({ open: true, onToggle: () => {}, sessionId: SID });
+    // 桌面栏与手机抽屉（lg:hidden 但仍在 DOM）各渲染一份页签条：取桌面栏那份
+    const tabs = [...host.querySelector('[data-testid="right-rail"]').querySelectorAll('[role="tab"]')].map((e) => e.getAttribute("data-testid"));
+    expect(tabs).toEqual([
+      "right-rail-tab-overview",
+      "right-rail-tab-todo",
+      "right-rail-tab-changes",
+      "right-rail-tab-notes",
+      "right-rail-tab-files",
+      "right-rail-tab-stats",
+      "right-rail-tab-branches",
+      "right-rail-tab-memory",
+      "right-rail-tab-agents",
+    ]);
+    expect(host.querySelector('[data-testid="right-rail-tab-overview"]').getAttribute("aria-selected")).toBe("true");
+  });
+
+  test("RAIL_TAB_KEY 记忆：branches 被接受为初始页签；非法值回退 overview；抽屉页签条同样含 branches", () => {
+    window.localStorage.setItem(RAIL_TAB_KEY, "branches");
+    const { host } = mount({ open: true, onToggle: () => {}, sessionId: null });
+    expect(host.querySelector('[data-testid="right-rail-tab-branches"]').getAttribute("aria-selected")).toBe("true");
+    const drawer = host.ownerDocument.querySelector('[data-testid="right-rail-drawer"]');
+    expect(drawer.querySelector('[data-testid="right-rail-tab-branches"]')).not.toBeNull();
+    act(() => mounted[0].root.unmount());
+    mounted.splice(0);
+    window.localStorage.setItem(RAIL_TAB_KEY, "nope");
+    const second = mount({ open: true, onToggle: () => {}, sessionId: null });
+    expect(second.host.querySelector('[data-testid="right-rail-tab-overview"]').getAttribute("aria-selected")).toBe("true");
+  });
+
+  test("分支页签面板：经 store 树缓存取数（并发只出网一次）、点行走共享入口；切页签记忆写回", async () => {
+    let net = 0;
+    globalThis.fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.url;
+      if (url.endsWith(`/sessions/${SID}/tree`)) {
+        net += 1;
+        return new Response(JSON.stringify(fixture()), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (url.endsWith("/navigate")) {
+        return new Response(JSON.stringify({ sessionId: SID, leafId: "a1" }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (url.includes("/messages?")) {
+        return new Response(
+          JSON.stringify({ sessionId: SID, entries: [], leafId: "a1", cursor: "a1", hasMore: false, oldestId: null }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    };
+    useMessagesStore.getState().setEntries(SID, [], "a1", "a1");
+    const { host } = mount({ open: true, onToggle: () => {}, sessionId: SID });
+    act(() => {
+      host.querySelector('[data-testid="right-rail-tab-branches"]').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await act(async () => {});
+    expect(net).toBe(1);
+    const body = host.querySelector('[data-testid="session-tree-body"]');
+    expect([...body.querySelectorAll("[data-testid=session-tree-node]")].map((e) => e.getAttribute("data-node-id"))).toEqual(["u1", "a1", "u2"]);
+    expect(window.localStorage.getItem(RAIL_TAB_KEY)).toBe("branches");
+    // 缓存命中：再进页签不出网
+    act(() => {
+      host.querySelector('[data-testid="right-rail-tab-overview"]').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    act(() => {
+      host.querySelector('[data-testid="right-rail-tab-branches"]').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await act(async () => {});
+    expect(net).toBe(1);
+  });
+
+  test("branchReveal seq：右栏切到 branches 页签（记忆写回）；已处理 seq 不重复切回", async () => {
+    const { host } = mount({ open: true, onToggle: () => {}, sessionId: null });
+    act(() => {
+      useUiStore.getState().requestBranchReveal();
+    });
+    expect(host.querySelector('[data-testid="right-rail-tab-branches"]').getAttribute("aria-selected")).toBe("true");
+    expect(window.localStorage.getItem(RAIL_TAB_KEY)).toBe("branches");
+    act(() => {
+      host.querySelector('[data-testid="right-rail-tab-overview"]').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    // 无新 seq：重渲染不把用户主动切走的页签切回
+    expect(host.querySelector('[data-testid="right-rail-tab-overview"]').getAttribute("aria-selected")).toBe("true");
+  });
+
+  test("取数失败出重试钮；重试重拉成功", async () => {
+    let net = 0;
+    globalThis.fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.url;
+      if (url.endsWith(`/sessions/${SID}/tree`)) {
+        net += 1;
+        if (net === 1) return new Response("{}", { status: 500 });
+        return new Response(JSON.stringify(fixture()), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    };
+    window.localStorage.setItem(RAIL_TAB_KEY, "branches");
+    const { host } = mount({ open: true, onToggle: () => {}, sessionId: SID });
+    await act(async () => {});
+    expect(host.textContent).toContain("分支树加载失败");
+    act(() => {
+      host.querySelector('[data-testid="rail-branches-retry"]').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await act(async () => {});
+    expect(net).toBe(2);
+    expect(host.querySelector('[data-testid="session-tree-body"]').querySelectorAll("[data-testid=session-tree-node]").length).toBe(3);
+  });
+});

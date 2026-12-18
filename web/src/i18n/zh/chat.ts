@@ -81,6 +81,16 @@ export const chat = {
     switchBlocked: "回合进行中，结束后再切换分支",
     switchStreaming: "正在生成回复，结束后再切换分支",
     branchCount: "{n} 个分支",
+    // 分支体验第三批（2026-12-18）：浮层搜索过滤、切换器预览与查看全部入口
+    noMatch: "没有匹配的分支",
+    searchPlaceholder: "搜索分支内容…",
+    filterAll: "全部",
+    filterUser: "只看用户消息",
+    filterPath: "只看当前路径",
+    viewAll: "查看全部分支",
+    retry: "重试",
+    previewPrev: "上一个",
+    previewNext: "下一个",
   },
   // message-bubble.tsx CLI 恢复摘要静音行（2026-11-02）
   restoreDigest: {

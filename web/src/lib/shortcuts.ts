@@ -41,6 +41,15 @@ export function isHelpTrigger(e: ShortcutTriggerLike): boolean {
   return e.key === "?";
 }
 
+/** 帮助触发之后、发送之前（分支体验第三批 T7，2026-12-18）：Alt+←/→ 切到最近分叉点
+ *  的上一个/下一个兄弟分支（方向判定与 pager 一致）。带 Ctrl/Cmd 或 Shift 一律不认
+ *  （Alt+Shift+← 等留给输入法/系统）。 */
+export function isBranchSwitchTrigger(e: ShortcutTriggerLike): "prev" | "next" | null {
+  if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return null;
+  if (e.key === "ArrowLeft") return "prev";
+  if (e.key === "ArrowRight") return "next";
+  return null;
+}
 /** 发送方式档位（2026-11-28 发送方式可设置；kv 存储与解析见 stores/ui SEND_MODE_KV）：
  * ctrl-enter = 仅 Ctrl/⌘+Enter 发送，回车与 Shift+Enter 换行（缺省）；
  * enter = 回车发送，Shift+Enter 换行。 */
@@ -96,6 +105,9 @@ const GLOBAL_GROUP: ShortcutGroup = {
     },
     { id: "model-picker", keys: ["Ctrl+L", "⌘L"], descKey: "shortcuts.desc.modelPicker" },
     { id: "shortcuts-help", keys: ["?", "Ctrl+K", "⌘K"], descKey: "shortcuts.desc.shortcutsHelp" },
+    // 分支体验第三批 T7（2026-12-18）：聊天区分支切换键位（监听在 chat-view，谓词 isBranchSwitchTrigger）
+    { id: "branch-prev", keys: ["Alt+←"], descKey: "shortcuts.desc.branchPrev" },
+    { id: "branch-next", keys: ["Alt+→"], descKey: "shortcuts.desc.branchNext" },
   ],
 };
 

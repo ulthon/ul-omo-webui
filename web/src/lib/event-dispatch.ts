@@ -480,7 +480,8 @@ function refetchSession(sessionId: string): void {
  *  落地）；页的 hasMore/oldestId 写为翻页锚——窗页仍有更早可翻。 */
 function refetchRecentWindow(sessionId: string): Promise<void> {
   return api
-    .listMessages(sessionId, {})
+    // B2（2026-12-17）：最近一段整替走路径模式——重连/游标失效兑底后仍在切换后的分支上
+    .listMessages(sessionId, { path: true })
     .then((page) => {
       // 重取完成时会话可能已被 clearSession（删除/切换清理），仅在仍存在时替换
       if (useMessagesStore.getState().bySession[sessionId]) {
@@ -493,6 +494,7 @@ function refetchRecentWindow(sessionId: string): Promise<void> {
         }
         useMessagesStore.getState().setEntries(sessionId, page.entries, page.cursor, page.leafId, {
           hasMore: page.hasMore ?? false,
+          siblings: page.siblings,
           oldestId: page.oldestId ?? null,
         });
       }
@@ -518,6 +520,7 @@ function reconcileSessionIncremental(sessionId: string, anchor: string): void {
       if (useMessagesStore.getState().bySession[sessionId]) {
         useMessagesStore.getState().prependEntries(sessionId, page.entries, {
           hasMore: page.hasMore ?? false,
+          siblings: page.siblings,
           oldestId: page.oldestId ?? null,
         });
       }

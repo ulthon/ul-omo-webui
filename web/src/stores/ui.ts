@@ -268,6 +268,10 @@ interface UiState {
    *  侧面板/全屏页消费后走同一条打开路径；seq 每次自增，同路径连点也重新定位。 */
   fileReveal: FileRevealRequest | null;
   requestFileReveal(target: FileTarget): void;
+  /** 分支页签定位请求（分支体验第三批 T5，2026-12-18）：分叉点「查看全部分支」→ 右栏
+   *  切 branches 页签并展开；seq 每次自增（连点也重新切回页签）。 */
+  branchReveal: { seq: number } | null;
+  requestBranchReveal(): void;
   /** 快速预览层请求（全屏模态，shell 挂载一次）：null = 关闭。2026-12-03 改为列表 + 索引；2026-12-04 双范围：
    *  openQuickPreview 接单条或同组列表（笔记附件清单等）只有本消息组；openQuickPreviewGroups 另携会话组
    *  （聊天路径跨消息切换）；shiftQuickPreview 左右切换当前范围，到头停；setQuickPreviewScope 切换范围
@@ -360,6 +364,7 @@ export const useUiStore = create<UiState>()((set, get) => ({
   settingsGroup: "project",
   filesPageOpen: false,
   fileReveal: null,
+  branchReveal: null,
   quickPreview: null,
   externalLinks: { gitUrl: null, filesUrl: null },
   projectSort: "activity",
@@ -405,6 +410,7 @@ export const useUiStore = create<UiState>()((set, get) => ({
   setSettingsGroup: (group) => set({ settingsGroup: group }),
   setFilesPageOpen: (open) => set({ filesPageOpen: open }),
   requestFileReveal: (target) => set((s) => ({ fileReveal: { target, seq: (s.fileReveal?.seq ?? 0) + 1 } })),
+  requestBranchReveal: () => set((s) => ({ branchReveal: { seq: (s.branchReveal?.seq ?? 0) + 1 } })),
   openQuickPreview: (item, index = 0) =>
     set((s) => ({
       quickPreview: makeQuickPreviewRequest(

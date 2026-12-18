@@ -31,6 +31,7 @@ export const login = {
     tabNotes: "Notes",
     tabFiles: "Files",
     tabStats: "Stats",
+    tabBranches: "Branches",
     tabMemory: "Memory",
     tabAgents: "Agents",
     views: "Right rail views",

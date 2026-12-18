@@ -107,8 +107,12 @@ export const ERROR_CODE_KEYS: Record<string, MessageKey> = {
   // 再增 1 码：stale_leaf 引擎 CAS 拒绝 409，data.leafId 附引擎当前真叶供校准重试）
   invalid_intent: "errors.invalidIntent",
   invalid_leaf: "errors.invalidLeaf",
+  // A1（2026-12-17）：navigate 请求体 retriedStale 非布尔
+  invalid_retried_stale: "errors.invalidRetriedStale",
   tree_unsupported: "errors.treeUnsupported",
   stale_leaf: "errors.staleLeaf",
+  // 分支切换第二批 C2（2026-12-17）：启动期持有的导航被排队 prompt 抢占（prompt 优先）
+  superseded: "errors.superseded",
   purge_requires_deleted: "errors.purgeRequiresDeleted",
   rebind_conflict: "errors.rebindConflict",
   schedule_limit: "errors.scheduleLimit",

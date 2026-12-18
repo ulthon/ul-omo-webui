@@ -81,6 +81,16 @@ export const chat = {
     switchBlocked: "A turn is running; switch branch after it finishes",
     switchStreaming: "Reply is streaming; switch branch after it finishes",
     branchCount: "{n} branches",
+    // Branch UX batch 3 (2026-12-18): overlay search/filter, pager preview, view-all entry
+    noMatch: "No matching branches",
+    searchPlaceholder: "Search branch content…",
+    filterAll: "All",
+    filterUser: "User messages",
+    filterPath: "Current path",
+    viewAll: "View all branches",
+    retry: "Retry",
+    previewPrev: "Previous",
+    previewNext: "Next",
   },
   // message-bubble.tsx CLI restore digest muted line (2026-11-02)
   restoreDigest: {

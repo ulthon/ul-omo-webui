@@ -3,7 +3,7 @@
 // （从此处分支/编辑重发/重试双路径）。动作体依赖注入（queue-actions 同款模式），
 // 组件薄壳传真实实现、测试注入 fake 断言调用序列。
 import type { WireEntry, WireMessage } from "@/lib/api";
-import type { SwitchLeafDeps, SwitchLeafResult } from "@/stores/messages";
+import type { SwitchLeafDeps, SwitchLeafResult, SwitchLeafSurface } from "@/stores/messages";
 import { staleLeafOf } from "@/stores/messages";
 import type { MessageKey } from "@/i18n/i18n";
 
@@ -93,6 +93,7 @@ export interface MessageActionDeps {
     entryId: string,
     deps: SwitchLeafDeps,
     intent?: "select" | "resume",
+    surface?: SwitchLeafSurface,
   ) => Promise<SwitchLeafResult>;
   navigate: SwitchLeafDeps["navigate"];
   fetchWindow: SwitchLeafDeps["fetchWindow"];

@@ -446,7 +446,7 @@ describe("refetchSession（大缺口/纪元回退重拉）增量优先", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(calls).toEqual([
       { sessionId: SID, opts: { cursor: "u4" } },
-      { sessionId: SID, opts: {} },
+      { sessionId: SID, opts: { path: true } },
     ]);
     // 回合内：页迟滞未落地——SSE 活条目在列、叶不回拉（盲整替即 items N↔M 振荡类）
     const mid = useMessagesStore.getState().bySession[SID];
@@ -601,7 +601,7 @@ describe("webui-refetch-storm 任务 5：悬空触发冷却（迟滞落地豁免
     await tick();
     await tick();
     expect(calls).toHaveLength(4);
-    expect(calls[3]).toEqual({ sessionId: SID, opts: {} });
+    expect(calls[3]).toEqual({ sessionId: SID, opts: { path: true } });
     // ④ 回合收尾 → 迟滞页落地：不推进任何冷却时钟即落地（豁免证据——若被冷却拦截，
     // tbk 永不入列且落地计数为 0）；落地走账本闭包页，零额外取数
     useSessionsStore.setState({ runStates: { [SID]: "idle" } });

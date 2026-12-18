@@ -224,6 +224,8 @@ describe("right rail files tab", () => {
       "right-rail-tab-notes",
       "right-rail-tab-files",
       "right-rail-tab-stats",
+      // 分支体验第三批 T2（2026-12-18）：「分支」页签插在统计之后
+      "right-rail-tab-branches",
       "right-rail-tab-memory",
       "right-rail-tab-agents",
     ]);

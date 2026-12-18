@@ -99,7 +99,7 @@ describe("gap 重拉：增量优先，full=1 兜底", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(calls).toEqual([
       { sessionId: "s1", opts: { cursor: "compacted-away" } },
-      { sessionId: "s1", opts: {} },
+      { sessionId: "s1", opts: { path: true } },
     ]);
     const st = useMessagesStore.getState().bySession.s1;
     expect(st.entries.map((e) => e.id)).toEqual(["full-1", "full-2"]);
@@ -127,7 +127,7 @@ describe("gap 重拉：增量优先，full=1 兜底", () => {
     // 恰 5 次补页（CATCH_UP_MAX_PAGES）后 capped，零落地 → 无参最近一段兑底
     const cursorCalls = calls.filter((c) => typeof (c.opts as { cursor?: unknown }).cursor === "string");
     expect(cursorCalls).toHaveLength(5);
-    expect(calls[calls.length - 1]).toEqual({ sessionId: "s1", opts: {} });
+    expect(calls[calls.length - 1]).toEqual({ sessionId: "s1", opts: { path: true } });
     const st = useMessagesStore.getState().bySession.s1;
     expect(st.entries.map((e) => e.id)).toEqual(["full-1", "full-2"]); // capped 零落地，被最近一段整替覆盖
     expect(st.leafId).toBe("full-2");
@@ -138,7 +138,7 @@ describe("gap 重拉：增量优先，full=1 兜底", () => {
     refetchLoadedSessions();
     await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
-    expect(calls).toEqual([{ sessionId: "s1", opts: {} }]);
+    expect(calls).toEqual([{ sessionId: "s1", opts: { path: true } }]);
     const st = useMessagesStore.getState().bySession.s1;
     expect(st.entries.map((e) => e.id)).toEqual(["full-1", "full-2"]);
   });

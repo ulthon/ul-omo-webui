@@ -33,6 +33,7 @@ export const login = {
     tabNotes: "笔记",
     tabFiles: "文件",
     tabStats: "统计",
+    tabBranches: "分支",
     tabMemory: "记忆",
     tabAgents: "子代理",
     views: "右栏视图",

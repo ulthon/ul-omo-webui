@@ -386,12 +386,14 @@ export function AppShell() {
   // → 右栏展开（桌面）/ 抽屉打开（手机档），与 toggle 同口径：记忆持久化、先关左抽屉；
   // 页签切换由 RightRail 自行订阅同一 seq
   const fileRevealSeq = useUiStore((s) => s.fileReveal?.seq ?? 0);
+  // 分支页签定位（分支体验第三批 T5）：同一展开口径，页签切换由 RightRail 订阅同一 seq
+  const branchRevealSeq = useUiStore((s) => s.branchReveal?.seq ?? 0);
   useEffect(() => {
-    if (fileRevealSeq === 0) return;
+    if (fileRevealSeq === 0 && branchRevealSeq === 0) return;
     setTodoPanelOpen(true);
     writePanelOpenPreference(true);
     setDrawerOpen(false);
-  }, [fileRevealSeq]);
+  }, [fileRevealSeq, branchRevealSeq]);
 
   useEffect(() => {
     let cancelled = false;

@@ -89,7 +89,7 @@ describe("增量校准撞 cursor_invalid 自动升级全量重取（t12）", () 
     // 升级链：先带旧游标校准 → 409 → 最近一段尾窗整替（无参取窗）
     await vi.waitFor(() => expect(listMessages).toHaveBeenCalledTimes(2));
     expect(listMessages.mock.calls[0][1]).toEqual({ cursor: "stale-cursor" });
-    expect(listMessages.mock.calls[1][1]).toEqual({});
+    expect(listMessages.mock.calls[1][1]).toEqual({ path: true }); // B2：最近一段整替走路径模式
     await vi.waitFor(() => {
       const st = useMessagesStore.getState().bySession[SID];
       // stale_state 探针：setEntries 整替写入新 cursor，二次校准不会再用旧游标 409
@@ -155,7 +155,7 @@ describe("增量对账守卫（2026-11-11 立，2026-11-25 收窄为仅游标未
 
     await mount();
     await vi.waitFor(() => expect(listMessages).toHaveBeenCalledTimes(2));
-    expect(listMessages.mock.calls[1][1]).toEqual({});
+    expect(listMessages.mock.calls[1][1]).toEqual({ path: true }); // B2：最近一段整替走路径模式
     await vi.waitFor(() => {
       const st = useMessagesStore.getState().bySession[SID];
       expect(st.entries).toHaveLength(60);

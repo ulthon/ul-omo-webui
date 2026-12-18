@@ -25,9 +25,10 @@ export async function runReachTopSync(sessionId: string, deps: ReachTopSyncDeps)
   if (action.kind === "cursor" && deps.coolingDown()) return;
   deps.begin();
   try {
+    // B2（2026-12-17）：before 翻页沿当前路径取更早段（path=1&leaf=槽内叶）；cursor 增量不变
     const page = await deps.listMessages(
       sessionId,
-      action.kind === "before" ? { before: action.before } : { cursor: action.cursor },
+      action.kind === "before" ? { path: true, leaf: state?.leafId ?? undefined, before: action.before } : { cursor: action.cursor },
     );
     const store = useMessagesStore.getState();
     if (action.kind === "before") {

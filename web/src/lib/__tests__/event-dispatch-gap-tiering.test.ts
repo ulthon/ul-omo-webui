@@ -97,7 +97,7 @@ describe("任务 9：(a) 小缺口 → 单次 ?before= 增量补齐（联合验�
     await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
     expect(calls).toContainEqual({ sessionId: "s1", opts: { before: "t1" } });
-    expect(calls).toContainEqual({ sessionId: "s2", opts: {} });
+    expect(calls).toContainEqual({ sessionId: "s2", opts: { path: true } });
     expect(calls).toHaveLength(2);
   });
 

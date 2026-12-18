@@ -56,7 +56,7 @@ describe("R1：before 翻页不受冷却门住、成功不写冷却窗", () => {
       SID,
       deps(fakeApi([{ entries: entries(ids(216, 169)), hasMore: false, oldestId: "e00169" }], calls), st),
     );
-    expect(calls).toEqual([{ before: "e00384" }]);
+    expect(calls).toEqual([{ path: true, leaf: "e00599", before: "e00384" }]); // B2：翻页沿当前路径
     const s = useMessagesStore.getState().bySession[SID];
     expect(s.entries.map((e) => e.id)).toEqual(ids(431, 169));
     expect(st.finished).toEqual(["before"]);
@@ -103,7 +103,7 @@ describe("R2：409 cursor_invalid 升级最近一段整替", () => {
         st,
       ),
     );
-    expect(calls).toEqual([{ before: "e00200" }, {}]); // 恰一次且无参尾窗
+    expect(calls).toEqual([{ path: true, leaf: "e00299", before: "e00200" }, { path: true }]); // 恰一次缺省叶路径窗
     const s = useMessagesStore.getState().bySession[SID];
     expect(s.entries.map((e) => e.id)).toEqual(ids(50, 10)); // 整替而非头插叠加
     expect(s.hasMore).toBe(true);
@@ -132,7 +132,7 @@ describe("R2：409 cursor_invalid 升级最近一段整替", () => {
         st,
       ),
     );
-    expect(calls).toEqual([{ cursor: "e00299" }, {}]);
+    expect(calls).toEqual([{ cursor: "e00299" }, { path: true }]);
     const s = useMessagesStore.getState().bySession[SID];
     expect(s.entries.map((e) => e.id)).toEqual(ids(30, 0));
     expect(s.hasMore).toBe(false);
@@ -151,7 +151,7 @@ describe("R2：409 cursor_invalid 升级最近一段整替", () => {
       SID,
       deps(fakeApi([new ApiError(503, "engine_not_ready", "down")], calls), st),
     );
-    expect(calls).toEqual([{ before: "e00010" }]);
+    expect(calls).toEqual([{ path: true, leaf: "e00019", before: "e00010" }]);
     // 窗口未被破坏
     expect(useMessagesStore.getState().bySession[SID].entries).toHaveLength(10);
   });
@@ -176,7 +176,7 @@ describe("R2：409 cursor_invalid 升级最近一段整替", () => {
         st,
       ),
     );
-    expect(calls).toEqual([{ before: "e00010" }, {}]);
+    expect(calls).toEqual([{ path: true, leaf: "e00019", before: "e00010" }, { path: true }]);
     const s = useMessagesStore.getState().bySession[SID];
     expect(s.entries.map((e) => e.id)).toEqual(ids(10, 10)); // 槽内条目不变
     expect(s.oldestId).toBe("e00010");

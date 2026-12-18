@@ -9,7 +9,7 @@
 // @ts-nocheck
 import { describe, expect, test, beforeEach, vi, afterEach } from "vitest";
 
-const { useMessagesStore, STALE_RETRY_FLOOR_MS, REPLAY_DEFER_MAX_MS } = await import("@/stores/messages");
+const { useMessagesStore, STALE_RETRY_FLOOR_MS, REPLAY_DEFER_MAX_MS, STALE_RETRY_WINDOW_MS } = await import("@/stores/messages");
 const { useSessionsStore } = await import("@/stores/sessions");
 const { useUiStore } = await import("@/stores/ui");
 const { turnInFlightOf, knownRunningOf } = await import("@/components/chat/hydration-lock");
@@ -82,7 +82,7 @@ function happyDeps(calls) {
       const cur = st();
       calls.push(["fetchWindow", o, cur.streaming === false && cur.streamingMessage === null]);
       // ?before= 页的 leafId 即锚条目（服务端同口径）：目标叶=回传页叶
-      return pageOf(NEW_PAGE, o.before);
+      return pageOf(NEW_PAGE, o.before ?? o.leaf);
     },
   };
 }
@@ -105,14 +105,14 @@ describe("switchLeaf 编排（F19 全序）", () => {
     // todo 8：SwitchLeafResult 透传回执 editorText（编辑重发/从此此处分支回填源）
     expect(r).toEqual({ ok: true, leafId: "bk-leaf", editorText: "第二条" });
     // 顺序断言（非日志）：navigate 先行；fetchWindow 调用时点流式态已清（③ 先于 ④）
-    // 且参数恰为 {before: 目标叶}（计划 webui-no-full-fetch todo 5：恰一次、无 full）
+    // 且参数恰为 {path, leaf: 导航回执叶}（B3 路径模式：按叶沿父链取段，恰一次、无 full）
     expect(calls).toEqual([
       ["navigate", "u2", "select", "a2"],
-      ["fetchWindow", { before: "u2" }, true],
+      ["fetchWindow", { path: true, leaf: "bk-leaf" }, true],
     ]);
     const s = st();
     expect(s.entries).toBe(NEW_PAGE); // 整替=引用整换（非 cursor 增量合并）
-    expect(s.leafId).toBe("u2"); // 页的 leafId=目标叶（?before= 锚即叶，服务端同口径）
+    expect(s.leafId).toBe("bk-leaf"); // 页的 leafId=所用叶=导航回执叶（B3 路径模式，服务端同口径）
     // 回传 leafId 为唯一真相（F15）：簿记条目 id（非消息形、不在新文件）也直写，不回退
     expect(s.viewLeafId).toBe("bk-leaf");
     expect(s.leafNavSeq).toBe(1); // ⑥ usage 触发沿
@@ -411,7 +411,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
     expect(s.entries.some((e) => e.id === "u2b")).toBe(true);
     expect(s.streaming).toBe(false); // 不复活流式
     expect(s.streamingMessage).toBe(null);
-    expect(s.leafId).toBe("u2"); // 叶不因伪影回退（?before= 页叶=目标叶）
+    expect(s.leafId).toBe("bk-leaf"); // 叶不因伪影回退（路径页叶=导航回执叶）
     expect(s.viewLeafId).toBe("bk-leaf"); // 视图叶不动
   });
 
@@ -471,19 +471,19 @@ describe("switchLeaf 编排（F19 全序）", () => {
     expect(after.streamingMessage).toBe(null);
   });
 
-  test("(11b) before 撞 409 cursor_invalid：恰一次无参回退尾窗后照常落地（计划 webui-no-full-fetch todo 5）", async () => {
+  test("(11b) 叶撞 409 cursor_invalid：恰一次缺省叶路径窗回退后照常落地（B3）", async () => {
     seedSlot();
     const calls = [];
     const r = await useMessagesStore.getState().switchLeaf(SID, "u2", {
       navigate: async () => ({ sessionId: SID, leafId: "bk-leaf" }),
       fetchWindow: async (o) => {
         calls.push(o);
-        if (o && o.before) throw new ApiError(409, "cursor_invalid", "锚已被压缩改写");
+        if (o && o.leaf) throw new ApiError(409, "cursor_invalid", "锚已被压缩改写");
         return pageOf(NEW_PAGE, "a2b");
       },
     });
     expect(r).toEqual({ ok: true, leafId: "bk-leaf" });
-    expect(calls).toEqual([{ before: "u2" }, {}]); // 回退恰一次且无参
+    expect(calls).toEqual([{ path: true, leaf: "bk-leaf" }, { path: true }]); // 回退恰一次、缺省叶
     const s = st();
     expect(s.entries).toBe(NEW_PAGE); // 回退页照常整替
     expect(s.viewLeafId).toBe("bk-leaf");
@@ -503,7 +503,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
     ];
     const r = await useMessagesStore.getState().switchLeaf(SID, "u2b", {
       navigate: async () => ({ sessionId: SID, leafId: "bk-leaf" }),
-      fetchWindow: async (o) => pageOf(W_PAGE, o.before),
+      fetchWindow: async (o) => pageOf(W_PAGE, o.before ?? o.leaf),
     });
     expect(r.ok).toBe(true);
     const pos = deriveSiblingPositions(st().entries);
@@ -573,7 +573,7 @@ describe("switchLeaf 编排（F19 全序）", () => {
     expect(seen).toEqual(["a2", "calib-9"]); // 重试 CAS 用校准页叶（data.leafId 缺席回退）
   });
 
-  test("(14) 二次 stale：常驻错误卡（errors.staleLeaf 文案）+ rejected(errorCarded) + 拆防，CAS 指针保持校准值（状态一致）", async () => {
+  test("(14) 重试再拒且 409 叶与已发锚相同（无新信息）：常驻错误卡 + rejected(errorCarded) + 拆防，CAS 指针保持校准值（D1）", async () => {
     seedSlot();
     const calls = [];
     const r = await useMessagesStore.getState().switchLeaf(SID, "u2", {
@@ -584,7 +584,9 @@ describe("switchLeaf 编排（F19 全序）", () => {
       fetchWindow: async () => pageOf(NEW_PAGE, "calib-9"),
     });
     expect(r).toEqual({ ok: false, reason: "rejected", errorCarded: true });
-    expect(calls).toEqual(["a2", "calib-9"]); // 重试恰一次
+    // D1：a2 → 409(叶 calib-9) → 以 calib-9 重试 → 409(叶仍是 calib-10) → 以 calib-10 重试 →
+    // 409 叶仍报 calib-10 = 本轮已发锚（没有新信息，再发必再拒）→ 停止
+    expect(calls).toEqual(["a2", "calib-9", "calib-10"]);
     const s = st();
     expect(s.navigating).toBe(false); // 拆防可再切
     expect(s.leafId).toBe("calib-9"); // 校准已落地：下次切换不再带陈旧叶
@@ -593,22 +595,98 @@ describe("switchLeaf 编排（F19 全序）", () => {
     expect(s.viewLeafId).toBe("u1"); // 视图叶保留（校准页仍在树中，漂移不动用户所在分支）
   });
 
-  test("(15) 校准取数失败（fetchWindow 抛错）：按原拒绝收口（rejected 无卡）不重试", async () => {
+  test("(15) 校准取数失败但 409 带叶：以 409 叶重试一次，再拒且叶不变 → 错误卡收口（D1：409 叶优先于校准叶）", async () => {
     seedSlot();
-    let retries = 0;
+    const anchors: Array<string | undefined> = [];
     const r = await useMessagesStore.getState().switchLeaf(SID, "u2", {
-      navigate: async () => {
-        retries += 1;
-        throw staleRejection("a2", "calib-9");
+      navigate: async (body) => {
+        anchors.push(body.expectedLeafId);
+        throw staleRejection(body.expectedLeafId ?? "a2", "calib-9");
       },
       fetchWindow: async () => {
         throw new ApiError(500, "internal", "网络瞬断");
       },
     });
-    expect(r).toEqual({ ok: false, reason: "rejected" });
-    expect(retries).toBe(1); // 未重试
-    expect(st().errors).toHaveLength(0); // 无错误卡（上层可再触发）
+    expect(r).toEqual({ ok: false, reason: "rejected", errorCarded: true });
+    // 校准失败不影响重试（CAS 首选 409 自带叶）；第二次 409 叶仍 calib-9 = 已发锚 → 停止
+    expect(anchors).toEqual(["a2", "calib-9"]);
+    expect(st().errors).toHaveLength(1);
     expect(st().navigating).toBe(false);
+  });
+
+  // ── D1（2026-12-17 分支切换第二批）：叶漂移时跟着重试到成功，叶不变时及时报错 ──
+
+  test("(18) D1 连续三次 stale（每次带不同叶）后成功：锚随每次 409 叶推进，恰 4 次出网、无错误卡", async () => {
+    seedSlot();
+    const anchors: Array<string | undefined> = [];
+    const r = await useMessagesStore.getState().switchLeaf(SID, "u2", {
+      navigate: async (body) => {
+        anchors.push(body.expectedLeafId);
+        const n = anchors.length;
+        if (n <= 3) throw staleRejection(body.expectedLeafId ?? "a2", `drift-${n}`);
+        return { sessionId: SID, leafId: "u2" };
+      },
+      fetchWindow: async (o) => pageOf(NEW_PAGE, o?.leaf ?? "calib"),
+    });
+    expect(r.ok).toBe(true);
+    expect(anchors).toEqual(["a2", "drift-1", "drift-2", "drift-3"]);
+    expect(st().errors).toHaveLength(0);
+    expect(st().navigating).toBe(false);
+    expect(st().viewLeafId).toBe("u2");
+  });
+
+  test("(19) D1 409 不带叶：校准叶与已发锚相同（叶没动）→ 两次后错误卡，不再重试", async () => {
+    seedSlot();
+    const anchors: Array<string | undefined> = [];
+    const r = await useMessagesStore.getState().switchLeaf(SID, "u2", {
+      navigate: async (body) => {
+        anchors.push(body.expectedLeafId);
+        throw staleRejection(body.expectedLeafId ?? "a2", "calib-9", false); // 无 data.leafId
+      },
+      fetchWindow: async () => pageOf(NEW_PAGE, "a2"), // 校准读到的仍是 a2（与首发锚相同）
+    });
+    expect(r).toEqual({ ok: false, reason: "rejected", errorCarded: true });
+    expect(anchors).toEqual(["a2"]); // 首拒后校准叶 = 已发锚：没有新叶可试，直接停止
+    expect(st().errors).toHaveLength(1);
+  });
+
+  test("(20) D1 达上限：每次 409 都带新叶也只跟 3 次（共 4 次出网），之后错误卡", async () => {
+    seedSlot();
+    const anchors: Array<string | undefined> = [];
+    const r = await useMessagesStore.getState().switchLeaf(SID, "u2", {
+      navigate: async (body) => {
+        anchors.push(body.expectedLeafId);
+        throw staleRejection(body.expectedLeafId ?? "a2", `drift-${anchors.length}`);
+      },
+      fetchWindow: async () => pageOf(NEW_PAGE, "calib"),
+    });
+    expect(r).toEqual({ ok: false, reason: "rejected", errorCarded: true });
+    expect(anchors).toEqual(["a2", "drift-1", "drift-2", "drift-3"]);
+    expect(st().errors).toHaveLength(1);
+    expect(st().navigating).toBe(false);
+  });
+
+  test("(21) D1 首拒后超过 10 秒窗口：即使 409 带新叶也不再跟，错误卡收口", async () => {
+    seedSlot();
+    const anchors: Array<string | undefined> = [];
+    const realNow = Date.now;
+    let offset = 0;
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => realNow() + offset);
+    try {
+      const r = await useMessagesStore.getState().switchLeaf(SID, "u2", {
+        navigate: async (body) => {
+          anchors.push(body.expectedLeafId);
+          if (anchors.length === 2) offset = STALE_RETRY_WINDOW_MS + 1; // 第二次 409 回来已超窗
+          throw staleRejection(body.expectedLeafId ?? "a2", `drift-${anchors.length}`);
+        },
+        fetchWindow: async () => pageOf(NEW_PAGE, "calib"),
+      });
+      expect(r).toEqual({ ok: false, reason: "rejected", errorCarded: true });
+      expect(anchors).toEqual(["a2", "drift-1"]);
+      expect(st().errors).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   // ── task-10 缺陷 E-1：切视图（resume）与进编辑（select 缺省）意图分流 ──
@@ -845,7 +923,7 @@ describe("refreshAfterContinue 编排（session-branching todo 9，edit→contin
         return pageOf(EDITED_PAGE, "copy-graft");
       },
     });
-    expect(calls).toEqual([{ before: "a2" }]); // 参数恰为当前叶（计划 todo 5：恰一次、无 full）
+    expect(calls).toEqual([{ path: true, leaf: "a2" }]); // 参数恰为当前叶（B2 路径模式：恰一次、无 full）
     expect(r).toEqual({ ok: true });
     const s = st();
     expect(s.entries).toBe(EDITED_PAGE); // 整替=引用整换
@@ -903,18 +981,18 @@ describe("refreshAfterContinue 编排（session-branching todo 9，edit→contin
     expect(useMessagesStore.getState().bySession["no-such-session"]).toBeUndefined();
   });
 
-  test("(5) before 撞 409 cursor_invalid：恰一次无参回退尾窗后照常落地（计划 webui-no-full-fetch todo 5）", async () => {
+  test("(5) 叶撞 409 cursor_invalid：恰一次缺省叶路径窗回退后照常落地（B2）", async () => {
     seedSlot();
     const calls = [];
     const r = await useMessagesStore.getState().refreshAfterContinue(SID, {
       fetchWindow: async (o) => {
         calls.push(o);
-        if (o && o.before) throw new ApiError(409, "cursor_invalid", "锚已被压缩改写");
+        if (o && o.leaf) throw new ApiError(409, "cursor_invalid", "锚已被压缩改写");
         return pageOf(NEW_PAGE, "a2b");
       },
     });
     expect(r).toEqual({ ok: true });
-    expect(calls).toEqual([{ before: "a2" }, {}]); // 回退恰一次且无参
+    expect(calls).toEqual([{ path: true, leaf: "a2" }, { path: true }]); // 回退恰一次、缺省叶
     const s = st();
     expect(s.entries).toBe(NEW_PAGE); // 回退页照常整替
     expect(s.viewLeafId).toBe(null); // 回跟活叶

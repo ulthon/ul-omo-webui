@@ -90,7 +90,9 @@ export function MessageActions({
 
   // 真实依赖装配（chat-view onSwitchSibling 同款注入先例；动作体见 message-actions-data）
   const deps = (): MessageActionDeps => ({
-    switchLeaf: (sid, eid, d) => useMessagesStore.getState().switchLeaf(sid, eid, d),
+    // A2 诊断：菜单动作一律标 menu（四个动作都从三点菜单发起，动作体不传 surface）
+    switchLeaf: (sid, eid, d, intent, surface) =>
+      useMessagesStore.getState().switchLeaf(sid, eid, d, intent, surface ?? "menu"),
     navigate: (body) => api.navigate(sessionId, body),
     fetchWindow: (o) => api.listMessages(sessionId, o),
     putDraft: (sid, content) => api.putDraft(sid, content),

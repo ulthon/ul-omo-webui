@@ -121,6 +121,33 @@ export interface SiblingPosition {
   count: number;
   prevId: string | null;
   nextId: string | null;
+  /** T4（分支体验第三批，2026-12-18）：相邻兄弟预览（来自树缓存，树未加载时缺席） */
+  prevPreview?: SiblingPreview;
+  nextPreview?: SiblingPreview;
+}
+
+/** 兄弟预览载荷：预览级文本（树接口已截 160 字）+ 时间戳 + 角色 */
+export interface SiblingPreview {
+  role: string | null;
+  text: string;
+  timestamp: string;
+}
+
+/** 路径模式随窗下发的兄弟摘要成员（B4，2026-12-17；服务端 session-index 同形）：
+ *  按路径取段后分叉点的兄弟不在窗内，切换器靠这份摘要派生序位 */
+export interface SiblingMember {
+  id: string;
+  parentId: string | null;
+  role: string | null;
+  preview: string;
+  timestamp: string;
+  /** 文件序下标（组内排序） */
+  index: number;
+}
+export interface SiblingGroup {
+  /** 生效父组键（服务端与本地 effectiveParentId 同口径，仅诊断用） */
+  key: string;
+  members: SiblingMember[];
 }
 
 /** 气泡级可渲染判定（message-bubble.tsx isRenderableEntry 同口径）：type="message"
@@ -159,9 +186,14 @@ function effectiveParentId(entry: WireEntry, byId: Map<string, WireEntry>): stri
 /** 兄弟序位派生（todo 5；task-10 缺陷 B 归一）：已加载 entries 一次遍历——仅气泡级
  *  条目入组，组键为生效父（effectiveParentId 簿记压缩后的最近可渲染祖先），同组
  *  >=2 条时按 entries 文件序记每位兄弟的 index/前后 id。消费侧（chat-view）每份
- *  entries 只算一次往下传，绝不在每个气泡内重算（计划 F4 反 slop 线）。 */
+ *  entries 只算一次往下传，绝不在每个气泡内重算（计划 F4 反 slop 线）。
+ *  summaries（B4）：路径模式窗口随带的分叉点兄弟摘要（服务端全量索引派生）——按路径
+ *  取段后兄弟不在窗内，本地派生会漏组；摘要组按服务端文件序覆盖对应成员的序位，
+ *  服务端是权威；未覆盖的组仍按本地派生。 */
 export function deriveSiblingPositions(
   entries: ReadonlyArray<WireEntry>,
+  summaries?: ReadonlyArray<SiblingGroup>,
+  tree?: { nodes: ReadonlyArray<{ id: string; role?: string | null; preview?: string; timestamp?: string }> } | null,
 ): Map<string, SiblingPosition> {
   const byId = new Map<string, WireEntry>();
   for (const e of entries) {
@@ -190,7 +222,68 @@ export function deriveSiblingPositions(
       });
     }
   }
+  for (const group of summaries ?? []) {
+    const members = group.members;
+    if (members.length < 2) continue;
+    for (let i = 0; i < members.length; i++) {
+      positions.set(members[i].id, {
+        index: i,
+        count: members.length,
+        prevId: i > 0 ? members[i - 1].id : null,
+        nextId: i < members.length - 1 ? members[i + 1].id : null,
+      });
+    }
+  }
+  // T4：从树缓存补相邻兄弟预览（按 id 查节点；树未加载/节点缺席则对应字段不带）
+  if (tree) {
+    const nodesById = new Map<string, { role?: string | null; preview?: string; timestamp?: string }>();
+    for (const n of tree.nodes) nodesById.set(n.id, n);
+    const previewOf = (id: string | null): SiblingPreview | undefined => {
+      if (id === null) return undefined;
+      const n = nodesById.get(id);
+      if (!n) return undefined;
+      return { role: n.role ?? null, text: n.preview ?? "", timestamp: n.timestamp ?? "" };
+    };
+    for (const [id, pos] of positions) {
+      const prevPreview = previewOf(pos.prevId);
+      const nextPreview = previewOf(pos.nextId);
+      if (prevPreview === undefined && nextPreview === undefined) continue;
+      positions.set(id, { ...pos, ...(prevPreview ? { prevPreview } : {}), ...(nextPreview ? { nextPreview } : {}) });
+    }
+  }
   return positions;
+}
+
+/** 最近分叉点的兄弟（分支体验第三批 T7，2026-12-18）：从 leaf 沿 parentId 链（穿过簿记
+ *  等不可渲染条目，与路径回溯同口径）由近到远找第一个在 dir 方向上有兄弟的条目，返回
+ *  该兄弟 id（与 pager 的 prevId/nextId 同源：都来自 deriveSiblingPositions）；全链无分叉
+ *  或到头（最前/最后）→ null。 */
+export function nearestForkSibling(
+  entries: ReadonlyArray<WireEntry>,
+  leafId: string | null | undefined,
+  dir: "prev" | "next",
+  summaries?: ReadonlyArray<SiblingGroup>,
+): string | null {
+  if (!leafId) return null;
+  const positions = deriveSiblingPositions(entries, summaries);
+  const byId = new Map<string, WireEntry>();
+  for (const e of entries) {
+    if (typeof e.id === "string" && e.id !== "") byId.set(e.id, e);
+  }
+  const visited = new Set<string>();
+  let cur: string | undefined = leafId;
+  while (cur && !visited.has(cur)) {
+    visited.add(cur);
+    const pos = positions.get(cur);
+    if (pos) {
+      const sib = dir === "prev" ? pos.prevId : pos.nextId;
+      if (sib !== null) return sib;
+    }
+    const entry = byId.get(cur);
+    const pid = entry ? parentIdOf(entry) : null;
+    cur = pid ?? undefined;
+  }
+  return null;
 }
 
 /** 切视图目标叶解析（task-10 缺陷 E-1）：pager 兄弟（user 消息 id）→ 目标分支

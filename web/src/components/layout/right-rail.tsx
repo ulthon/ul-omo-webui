@@ -24,6 +24,7 @@ import { SubagentPanel } from "@/components/chat/subagent-panel";
 import { TodoPanel } from "@/components/chat/todo-panel";
 import { OverviewPanel } from "@/components/layout/overview-panel";
 import { RailFilesPanel } from "@/components/layout/rail-files-panel";
+import { RailBranchesPanel } from "@/components/layout/rail-branches-panel";
 import {
   RAIL_WIDTH_MIN,
   clampRailWidth,
@@ -41,7 +42,7 @@ const NotesView = lazy(() =>
   import("@/components/notes/notes-view").then((m) => ({ default: m.NotesView })),
 );
 
-export type RightRailTab = "overview" | "todo" | "changes" | "notes" | "files" | "stats" | "memory" | "agents";
+export type RightRailTab = "overview" | "todo" | "changes" | "notes" | "files" | "stats" | "branches" | "memory" | "agents";
 
 // 页签标签键：完整点分路径字面量映射（i18n 死键检测要求键以字面量被引用）
 const TAB_LABEL_KEY: Record<RightRailTab, MessageKey> = {
@@ -51,11 +52,13 @@ const TAB_LABEL_KEY: Record<RightRailTab, MessageKey> = {
   notes: "login.rightRail.tabNotes",
   files: "login.rightRail.tabFiles",
   stats: "login.rightRail.tabStats",
+  branches: "login.rightRail.tabBranches",
   memory: "login.rightRail.tabMemory",
   agents: "login.rightRail.tabAgents",
 };
 
-const TAB_IDS: RightRailTab[] = ["overview", "todo", "changes", "notes", "files", "stats", "memory", "agents"];
+// 分支页签（分支体验第三批 T2，2026-12-18）插在 stats 后；记忆校验随 TAB_IDS 自动接受
+const TAB_IDS: RightRailTab[] = ["overview", "todo", "changes", "notes", "files", "stats", "branches", "memory", "agents"];
 
 /** 页签记忆 localStorage 键（r9 w2-t8）：值为合法 RightRailTab 字符串；
  *  无记录 / 非法值回退默认总览（仅首次进入生效，存量偏好不覆盖）。 */
@@ -175,6 +178,7 @@ function RailBody({
   if (tab === "todo") return <TodoPanel sessionId={sessionId} onClose={onClose} />;
   if (tab === "overview") return <OverviewPanel sessionId={sessionId} />;
   if (tab === "stats") return <StatPanel sessionId={sessionId} />;
+  if (tab === "branches") return <RailBranchesPanel sessionId={sessionId} />;
   if (tab === "memory") return <MemoryPanel sessionId={sessionId} />;
   if (tab === "agents") return <SubagentPanel sessionId={sessionId} />;
   if (tab === "files") return <RailFilesPanel />;
@@ -249,6 +253,18 @@ export function RightRail({
     setTab("files");
     writeRailTabPreference("files");
   }, [fileRevealSeq, tab, t]);
+
+  // 分支页签定位（分支体验第三批 T5）：分叉点「查看全部分支」→ ui store branchReveal 自增 →
+  // 切到 branches 页签（笔记脏态确认同 switchTab 语义；已处理 seq 用 ref 记住）
+  const branchRevealSeq = useUiStore((s) => s.branchReveal?.seq ?? 0);
+  const handledBranchRevealSeq = useRef(0);
+  useEffect(() => {
+    if (branchRevealSeq === 0 || handledBranchRevealSeq.current === branchRevealSeq) return;
+    handledBranchRevealSeq.current = branchRevealSeq;
+    if (tab === "notes" && notesDirtyRef.current && !window.confirm(t("login.rightRail.confirmLeaveNotes"))) return;
+    setTab("branches");
+    writeRailTabPreference("branches");
+  }, [branchRevealSeq, tab, t]);
 
   const onHandlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;

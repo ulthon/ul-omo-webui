@@ -138,6 +138,8 @@ export const errors = {
   // 缺陷 C 修复新增码：引擎 CAS 拒绝 409，客户端校准重试后仍漂移时入错误卡）
   invalidIntent: "导航意图无效（仅支持 select|resume）",
   invalidLeaf: "叶标识无效（须为非空字符串）",
+  invalidRetriedStale: "重试标记无效（须为布尔值）",
   treeUnsupported: "当前网关未实现会话树通道",
   staleLeaf: "会话分支位置已变化，请重试切换",
+  superseded: "有新消息排队，分支切换已让位，请回合结束后重试",
 } as const;
