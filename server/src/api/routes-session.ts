@@ -43,12 +43,14 @@ import {
   readCompactionSummaries,
   readEntriesAfter,
   readEntriesBefore,
+  readPathEntries,
   readModelChangeEntries,
   readTailEntries,
   type CompactionSummaryRow,
 } from "../adapter/session-file";
 import { entryPreviewOf, entryRoleOf, TREE_PREVIEW_CHARS } from "../adapter/session-line";
 import { readTreeEntries } from "../adapter/session-index";
+import type { PathWindow, SiblingGroup } from "../adapter/session-index";
 import { debugPerfOn } from "../conf/diagnostics-flags";
 import { log } from "../obs/logger";
 import { logPerfHttp } from "./perf";
@@ -536,12 +538,18 @@ export function createSessionRoutes(deps: ApiDeps & { titleGen?: TitleGenService
     const cursor = c.req.query("cursor") || undefined;
     const before = c.req.query("before") || undefined;
     const full = c.req.query("full") === "1";
+    // 路径模式（B1，2026-12-17 分支切换第一批）：path=1 时按叶沿父链取段，before 作路径锚；
+    // 与 cursor 同带时忽略（增量性文件序，优先级 cursor > path > 尾窗）
+    const pathMode = c.req.query("path") === "1" && !cursor && !full;
+    const leafParam = c.req.query("leaf") || undefined;
     const startedAt = performance.now();
     const t0 = debugPerfOn() ? performance.now() : 0;
     try {
       let page: Awaited<ReturnType<typeof deps.engines.messages>>;
       let hasMore = false;
       let oldestId: string | null = null;
+      let pathTruncated = false;
+      let siblings: SiblingGroup[] | undefined;
       // 引擎读取统一包装：adapter 对失效游标上抛 cursor_invalid（任务 5 起不再静默
       // 降级全量），此处映射 409——客户端按既有分层升级 full=1 全量重取
       const enginePage = async (): Promise<Awaited<ReturnType<typeof deps.engines.messages>>> => {
@@ -619,12 +627,42 @@ export function createSessionRoutes(deps: ApiDeps & { titleGen?: TitleGenService
         }
         if (stat && stat.size > 0) {
           try {
-            const tail = before
-              ? await readEntriesBefore(sessionPath, before)
-              : await readTailEntries(sessionPath);
-            page = { entries: tail.entries, leafId: tail.leafId, cursor: tail.leafId };
-            hasMore = tail.hasMore;
-            oldestId = tail.oldestId;
+            if (pathMode) {
+              // 叶解析链：显式 leaf → 引擎运行中取引擎叶（peekSessionRunning 纯探测不拉起；
+              // treeGet 失败/缺席回文件叶）→ 文件叶（索引末条）。引擎叶尚未落盘不在索引时
+              // 回退文件叶重读一次（不算游标失效）
+              let resolvedLeaf = leafParam ?? null;
+              if (!resolvedLeaf && deps.engines.peekSessionRunning && deps.engines.treeGet) {
+                try {
+                  if (await deps.engines.peekSessionRunning(id).catch(() => false)) {
+                    const engineTree = await deps.engines.treeGet(id);
+                    if (typeof engineTree.leafId === "string" && engineTree.leafId) resolvedLeaf = engineTree.leafId;
+                  }
+                } catch {
+                  resolvedLeaf = null;
+                }
+              }
+              let win: PathWindow;
+              try {
+                win = await readPathEntries(sessionPath, { leafId: resolvedLeaf, beforeId: before ?? null });
+              } catch (err) {
+                const fallbackOk = err instanceof CursorInvalidError && !!resolvedLeaf && resolvedLeaf !== leafParam;
+                if (!fallbackOk) throw err;
+                win = await readPathEntries(sessionPath, { beforeId: before ?? null });
+              }
+              page = { entries: win.entries, leafId: win.leafId, cursor: win.fileTailId ?? win.leafId };
+              hasMore = win.hasMore;
+              oldestId = win.oldestId;
+              pathTruncated = win.pathTruncated;
+              siblings = win.siblings;
+            } else {
+              const tail = before
+                ? await readEntriesBefore(sessionPath, before)
+                : await readTailEntries(sessionPath);
+              page = { entries: tail.entries, leafId: tail.leafId, cursor: tail.leafId };
+              hasMore = tail.hasMore;
+              oldestId = tail.oldestId;
+            }
           } catch (err) {
             if (err instanceof CursorInvalidError) {
               throw new ApiError(409, "cursor_invalid", "before 游标在会话文件中不存在");
@@ -656,6 +694,9 @@ export function createSessionRoutes(deps: ApiDeps & { titleGen?: TitleGenService
         cursor: page.cursor,
         hasMore,
         oldestId,
+        // 路径模式回执标记：客户端据此留痕与判断断链（裸尾窗/before 窗不带）；
+        // siblings=路径上分叉点的兄弟摘要（B4，切换器在路径窗下仍有数据）
+        ...(pathMode ? { path: true, pathTruncated, siblings } : {}),
       });
       // 整份拉取留痕（2026-12-05）：full=1 单次可达数 MB 到数十 MB，此前服务端零痕迹
       // （前端 refetch 路径多数不记日志，页面重载还会丢未上报的前端日志）。条数与字节数
@@ -1158,6 +1199,22 @@ export function createSessionRoutes(deps: ApiDeps & { titleGen?: TitleGenService
     if (!deps.engines.treeNavigate) {
       throw new ApiError(501, "tree_unsupported", "当前网关未实现会话树导航通道");
     }
+    // A1（2026-12-17 分支切换排查）：前端 stale 重试是独立请求，服务端无从得知，
+    // 重发时在请求体带 retriedStale=true 透传留痕；非布尔真值一律 400（不静默忽略）
+    if (body.retriedStale !== undefined && typeof body.retriedStale !== "boolean") {
+      throw new ApiError(400, "invalid_retried_stale", "retriedStale 需为布尔值");
+    }
+    const retriedStale = body.retriedStale === true;
+    // 成功导航留痕（A1）：此前成功零记录，排查只能靠非 2xx；字段与 messages full 留痕
+    // 同形（scope/event/fields），会话 id 取前 8 位
+    const startedAt = performance.now();
+    const logFields = {
+      session: id.slice(0, 8),
+      entryId: body.entryId,
+      intent,
+      expected: expectedLeafId ? "yes" : "no",
+      retriedStale,
+    };
     let result: Awaited<ReturnType<NonNullable<typeof deps.engines.treeNavigate>>>;
     try {
       result = await deps.engines.treeNavigate(id, {
@@ -1166,9 +1223,20 @@ export function createSessionRoutes(deps: ApiDeps & { titleGen?: TitleGenService
         expectedLeafId,
       });
     } catch (err) {
+      const mapped = mapTreeStaleLeafError(err);
+      if (mapped instanceof ApiError && mapped.code === "stale_leaf") {
+        log.warn("navigate", "stale", { ...logFields, ms: Math.round(performance.now() - startedAt) });
+      }
       // 冷引擎首次切叶：挂接簿记漂移叶 → 引擎拒 stale_leaf（task-10 缺陷 C）
-      throw mapTreeStaleLeafError(err);
+      throw mapped;
     }
+    log.info("navigate", "ok", {
+      ...logFields,
+      ms: Math.round(performance.now() - startedAt),
+      leaf: String(result.leafId ?? "").slice(0, 8),
+      // C2：启动期持有后执行的导航带 heldMs（ms 含持有等待）
+      ...(result.heldMs !== undefined ? { heldMs: Math.round(result.heldMs) } : {}),
+    });
     return c.json({
       sessionId: id,
       leafId: result.leafId,

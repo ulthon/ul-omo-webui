@@ -31,10 +31,12 @@ import type { CompactionScan } from "./session-line";
 import {
   readAfter,
   readModelChanges,
+  readPathWindow,
   readTailWindow,
   readWindowBefore,
   scanCompactions,
 } from "./session-index";
+import type { PathWindow } from "./session-index";
 
 export {
   CHUNK_BYTES,
@@ -80,6 +82,14 @@ export async function readTailEntries(sessionPath: string): Promise<TailWindowPa
 /** 上一窗直读：从 beforeId 起向更早收一窗（含 beforeId 重叠锚，文件序） */
 export async function readEntriesBefore(sessionPath: string, beforeId: string): Promise<TailWindowPage> {
   return readWindowBefore(sessionPath, beforeId);
+}
+
+/** 路径模式直读（B1，2026-12-17）：从叶沿父链收一窗；裸 before 的文件序窗口保持不变 */
+export async function readPathEntries(
+  sessionPath: string,
+  opts: { leafId?: string | null; beforeId?: string | null },
+): Promise<PathWindow> {
+  return readPathWindow(sessionPath, opts);
 }
 
 /**

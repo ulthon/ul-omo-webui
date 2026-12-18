@@ -224,7 +224,16 @@ function countSseEvents(chunk: Uint8Array): number {
  *  （最后一个字节刚交给连接的时刻）；本服务的 JSON 响应到这一步都还没有长度，实际都会带 wireMs。 */
 function logMessagesWindow(c: Context, res: Response, bytes: number, ms: number, streamed: boolean, wireMs: number): void {
   if (c.req.query("full") !== undefined) return; // full=1 已有 [messages] full 行
-  const kind = c.req.query("before") !== undefined ? "before" : c.req.query("cursor") !== undefined ? "cursor" : "tail";
+  const kind =
+    c.req.query("path") === "1"
+      ? c.req.query("before") !== undefined
+        ? "path-before"
+        : "path"
+      : c.req.query("before") !== undefined
+        ? "before"
+        : c.req.query("cursor") !== undefined
+          ? "cursor"
+          : "tail";
   const session = c.req.path.split("/")[3] ?? "";
   log.info("messages", "window", {
     session: session.slice(0, 8),

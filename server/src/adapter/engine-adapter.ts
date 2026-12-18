@@ -217,6 +217,9 @@ export interface EngineNavigateTreeResult {
   editorText?: string
   aborted?: boolean
   summaryEntryId?: string
+  /** 运行时层启动期持有等待的毫秒数（分支切换第二批 C2）：仅导航在引擎 starting 期被
+   *  持有、就绪后才执行时携带；直驱回执无此字段 */
+  heldMs?: number
 }
 
 /** assistant 消息编辑入参（edit_assistant_message）：改写副本追加为新叶

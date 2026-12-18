@@ -817,6 +817,26 @@ interface QueuedStartupPrompt {
  *  立即转失败通知），排队上限取它加车道等待：正常慢启动不会在这里超时。 */
 export const QUEUED_STARTUP_PROMPT_TIMEOUT_MS = STARTUP_PATIENCE_MS + 15_000;
 
+/** 启动期持有 navigate 条目（分支切换第二批 C2，2026-12-17）：引擎 starting/backoff/
+ *  开门车道在途期到达的树导航，服务端先接住（HTTP 请求挂起，不排队回执），ready 后
+ *  执行恰好一次再回执。每会话路径一个独立单槽（不与 prompt 共槽）；prompt 优先：
+ *  已有排队 prompt 时 navigate 直接 409 already_processing，持有中又来 prompt 则丢弃
+ *  持有的 navigate（向其等待者回 409 superseded）。 */
+interface HeldNavigate {
+  sessionPath: string;
+  sessionId: string;
+  input: EngineNavigateTreeInput;
+  queuedAt: number;
+  timer: ReturnType<typeof setTimeout> | null;
+  resolve: (result: EngineNavigateTreeResult) => void;
+  reject: (err: unknown) => void;
+}
+
+/** 启动期持有 navigate 等待上限（C2）：冷启动实测 12–33s、大会话 85s，取 120s 兜底；
+ *  到期合成 503 engine_not_ready 回执（不沿用 prompt 排队的 10 分钟上界——那是
+ *  「消息已接受」语义，导航挂的是 HTTP 请求）。前端请求超时须略大于此值。 */
+export const HELD_NAVIGATE_TIMEOUT_MS = 120_000;
+
 /** waitTurnEnd 探询间隔：回合行清位由 agent_settled 事件驱动，这里只做有界兜底探询，
  *  仅在一次控制面操作（计划暂停）内运行。 */
 const TURN_END_POLL_MS = 100;
@@ -834,6 +854,9 @@ class ProjectRuntime {
    *  already_processing 与在途回合同族；键=sessionPath 与回合表同口径，别名/durable
    *  同文件同判）。 */
   private readonly queuedStartupPrompts = new Map<string, QueuedStartupPrompt>();
+  /** 启动期持有 navigate 表（C2）：sessionPath → 持有条目（每会话至多一个，第二个撞 409
+   *  already_processing；与排队表分槽，互斥规则见 HeldNavigate） */
+  private readonly heldNavigates = new Map<string, HeldNavigate>();
   /** 显式恢复进行中的会话（kickColdOpen：recover 先于车道登记，恢复流程里 unavailable→stopped
    *  的一瞬不是终态；2026-11-28 线上实录重发 3ms 后被误判“引擎已被停止”） */
   private readonly recovering = new Set<string>();
@@ -1813,6 +1836,8 @@ class ProjectRuntime {
           `该会话已有启动期排队中的消息（单驱动约束）：${row.path}，请等待投递或先 abort 撤回`,
         );
       }
+      // C2 prompt 优先：持有中的导航与即将起回合的 prompt 矛盾，丢弃导航（回 409 superseded）
+      this.supersedeHeldNavigate(row.path);
       this.enqueueStartupPrompt(row.path, sessionId, input);
       if (coldStart) this.kickColdOpen(row.path, row.id);
       return { disposition: "queued", queued: true };
@@ -1932,6 +1957,7 @@ class ProjectRuntime {
       if (event.type !== "state_changed") return;
       if (event.to === "ready") {
         this.dequeueAndFlushStartupPrompt(event.sessionPath);
+        this.flushHeldNavigate(event.sessionPath);
         return;
       }
       // 启动旅程以不可用/停止收场（2026-11-27）：排队消息等不到就绪，立即转失败通知，
@@ -1943,15 +1969,30 @@ class ProjectRuntime {
           "engine_unavailable",
           `引擎启动失败，已停止自动重试：${this.manager.getStatus(event.sessionPath)?.lastError ?? "原因未知"}`,
         );
+        // C2：持有的导航同样等不到就绪，立即合成失败回执（不等 120s）
+        this.failHeldNavigate(
+          event.sessionPath,
+          new ApiError(
+            503,
+            "engine_not_ready",
+            `引擎启动失败，已停止自动重试：${this.manager.getStatus(event.sessionPath)?.lastError ?? "原因未知"}`,
+          ),
+          "engine_unavailable",
+        );
       } else if (event.to === "stopped" && !this.openLanes.has(event.sessionPath) && !this.recovering.has(event.sessionPath)) {
         this.failQueuedStartupPrompt(event.sessionPath, "engine_stopped", "引擎已被停止，消息未发出");
+        this.failHeldNavigate(
+          event.sessionPath,
+          new ApiError(503, "engine_not_ready", "引擎已被停止，导航未执行"),
+          "engine_stopped",
+        );
       }
     };
     this.offManagerEvent = this.manager.onEvent(listener);
   }
 
   private detachManagerListenerIfIdle(): void {
-    if (this.queuedStartupPrompts.size > 0) return;
+    if (this.queuedStartupPrompts.size > 0 || this.heldNavigates.size > 0) return;
     this.offManagerEvent?.();
     this.offManagerEvent = null;
   }
@@ -2617,13 +2658,139 @@ class ProjectRuntime {
   }
 
   /** 树导航（navigate_tree）：单驱动纪律守卫（forkSession 409 already_processing
-   *  同款先例）；引擎侧业务拒绝（寻址/stale_leaf/流式互斥）由适配层映射后原样上抛。 */
+   *  同款先例）；引擎侧业务拒绝（寻址/stale_leaf/流式互斥）由适配层映射后原样上抛。
+   *  C2（2026-12-17）：引擎启动旅程中（starting/backoff/开门车道在途）到达的导航先持有
+   *  （HTTP 挂起，上限 HELD_NAVIGATE_TIMEOUT_MS），ready 后执行一次再回执；冷态（stopped
+   *  无车道）不进持有，仍走 ensureForSession 同步拉起。 */
   async treeNavigate(sessionId: string, input: EngineNavigateTreeInput): Promise<EngineNavigateTreeResult> {
+    const row = await this.resolveSession(sessionId);
+    if (this.startupQueuePending(row.path)) {
+      if (this.runningTurns.has(row.path)) {
+        throw new ApiError(409, "already_processing", "该会话回合进行中，导航前请等待回合结束或 abort");
+      }
+      if (this.queuedStartupPrompts.has(row.path)) {
+        throw new ApiError(
+          409,
+          "already_processing",
+          `该会话已有启动期排队中的消息（单驱动约束）：${row.path}，导航与之矛盾，请等待投递或先 abort 撤回`,
+        );
+      }
+      if (this.heldNavigates.has(row.path)) {
+        throw new ApiError(409, "already_processing", `该会话已有等待引擎就绪的导航：${row.path}，请等待其完成`);
+      }
+      return this.holdNavigate(row.path, sessionId, input);
+    }
+    return this.executeNavigate(sessionId, input);
+  }
+
+  /** 导航执行体（直驱与持有后执行共用）：取绑定态 → 回合占用守卫 → 适配层 navigateTree */
+  private async executeNavigate(sessionId: string, input: EngineNavigateTreeInput): Promise<EngineNavigateTreeResult> {
     const bound = await this.ensureForSession(sessionId);
     if (this.runningTurns.has(bound.sessionPath)) {
       throw new ApiError(409, "already_processing", "该会话回合进行中，导航前请等待回合结束或 abort");
     }
     return bound.adapter.navigateTree(input);
+  }
+
+  /** 持有登记（C2）：挂 ready 监听 → 竞态复查（挂监听前一瞬恰已迁 ready）→ 挂超时
+   *  定时器（120s 上界）。HTTP 请求随返回的 promise 挂起。 */
+  private holdNavigate(sessionPath: string, sessionId: string, input: EngineNavigateTreeInput): Promise<EngineNavigateTreeResult> {
+    return new Promise<EngineNavigateTreeResult>((resolve, reject) => {
+      const entry: HeldNavigate = { sessionPath, sessionId, input, queuedAt: Date.now(), timer: null, resolve, reject };
+      this.heldNavigates.set(sessionPath, entry);
+      this.attachManagerListener();
+      log.info("gw", "navigate.held", {
+        session: sessionId.slice(0, 8),
+        proj: projHash8(this.projectPath),
+        entryId: input.entryId ?? input.targetId ?? "",
+        intent: input.intent,
+        rid: currentRid(),
+      });
+      if (this.manager.getStatus(sessionPath)?.state === "ready") {
+        this.flushHeldNavigate(sessionPath);
+        return;
+      }
+      entry.timer = setTimeout(() => {
+        this.takeHeldNavigate(sessionPath);
+        log.warn("gw", "navigate.hold_timeout", {
+          session: sessionId.slice(0, 8),
+          proj: projHash8(this.projectPath),
+          waitedMs: Date.now() - entry.queuedAt,
+          rid: currentRid(),
+        });
+        entry.reject(new ApiError(503, "engine_not_ready", "等待引擎就绪超时（120 秒），导航未执行"));
+      }, HELD_NAVIGATE_TIMEOUT_MS);
+      entry.timer.unref?.();
+    });
+  }
+
+  /** 原子取走持有条目（ready 执行、superseded、终态失败与超时多路互斥，至多一方取到） */
+  private takeHeldNavigate(sessionPath: string): HeldNavigate | undefined {
+    const entry = this.heldNavigates.get(sessionPath);
+    if (!entry) return undefined;
+    this.heldNavigates.delete(sessionPath);
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    this.detachManagerListenerIfIdle();
+    return entry;
+  }
+
+  /** ready 后执行一次（复用 executeNavigate；回执带 heldMs 供路由留痕） */
+  private flushHeldNavigate(sessionPath: string): void {
+    const entry = this.takeHeldNavigate(sessionPath);
+    if (!entry) return;
+    const heldMs = Date.now() - entry.queuedAt;
+    void this.executeNavigate(entry.sessionId, entry.input).then(
+      (result) => {
+        log.info("gw", "navigate.hold_delivered", {
+          session: entry.sessionId.slice(0, 8),
+          proj: projHash8(this.projectPath),
+          heldMs,
+          leaf: String(result.leafId ?? "").slice(0, 8),
+          rid: currentRid(),
+        });
+        entry.resolve({ ...result, heldMs });
+      },
+      (err: unknown) => {
+        log.warn("gw", "navigate.hold_failed", {
+          session: entry.sessionId.slice(0, 8),
+          proj: projHash8(this.projectPath),
+          heldMs,
+          reason: err instanceof Error ? err.message : String(err),
+          rid: currentRid(),
+        });
+        entry.reject(err);
+      },
+    );
+  }
+
+  /** 终态失败（unavailable/stopped 无车道）：立即合成 503 回执，不等超时 */
+  private failHeldNavigate(sessionPath: string, err: ApiError, reason: string): void {
+    const entry = this.takeHeldNavigate(sessionPath);
+    if (!entry) return;
+    log.warn("gw", "navigate.hold_failed", {
+      session: entry.sessionId.slice(0, 8),
+      proj: projHash8(this.projectPath),
+      waitedMs: Date.now() - entry.queuedAt,
+      reason,
+      rid: currentRid(),
+    });
+    entry.reject(err);
+  }
+
+  /** prompt 优先（C2）：排队 prompt 到达时丢弃持有的导航，向其等待者回 409 superseded */
+  private supersedeHeldNavigate(sessionPath: string): void {
+    const entry = this.takeHeldNavigate(sessionPath);
+    if (!entry) return;
+    log.info("gw", "navigate.hold_superseded", {
+      session: entry.sessionId.slice(0, 8),
+      proj: projHash8(this.projectPath),
+      waitedMs: Date.now() - entry.queuedAt,
+      rid: currentRid(),
+    });
+    entry.reject(new ApiError(409, "superseded", "该会话有新消息排队，导航已让位，请回合结束后重试"));
   }
 
   /** assistant 回复编辑（edit_assistant_message，todo 9）：单驱动纪律守卫同 treeNavigate；

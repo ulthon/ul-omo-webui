@@ -727,3 +727,77 @@ describe("tree/navigate 鉴权", () => {
     expect(nav.status).toBe(401);
   });
 });
+
+// ── GET /api/sessions/:id/messages?path=1（B1，2026-12-17 分支切换第一批）──────────
+// 文件序 fixture：e1 e2 e3 e4 mc1 e5（mc1 挂 e4 下；e5 是 e3 的兄弟分支）
+
+describe("GET /api/sessions/:id/messages?path=1（路径模式窗口）", () => {
+  type Page = {
+    entries: Array<{ id: string }>;
+    leafId: string | null;
+    cursor: string | null;
+    hasMore: boolean;
+    oldestId: string | null;
+    path?: boolean;
+    pathTruncated?: boolean;
+  };
+
+  test("无叶、引擎未运行：按文件叶取路径段，不带兄弟分支，cursor=文件末条", async () => {
+    const gateway = diskGateway(writeSessionFile(FIXTURE_ENTRIES));
+    const res = await buildApp(gateway).request("/api/sessions/s1/messages?path=1");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Page;
+    expect(body.path).toBe(true);
+    expect(body.pathTruncated).toBe(false);
+    expect(body.entries.map((e) => e.id)).toEqual(["e1", "e2", "e3", "e5"]);
+    expect(body.leafId).toBe("e5");
+    expect(body.cursor).toBe("e5");
+    expect(body.oldestId).toBe("e1");
+    expect(body.hasMore).toBe(false);
+  });
+
+  test("显式 leaf=e4：只含 e4 的祖先链（兄弟 e5 不带），cursor 仍是文件末条 e5", async () => {
+    const gateway = diskGateway(writeSessionFile(FIXTURE_ENTRIES));
+    const body = (await (await buildApp(gateway).request("/api/sessions/s1/messages?path=1&leaf=e4")).json()) as Page;
+    expect(body.entries.map((e) => e.id)).toEqual(["e1", "e2", "e3", "e4"]);
+    expect(body.leafId).toBe("e4");
+    expect(body.cursor).toBe("e5");
+  });
+
+  test("引擎运行中：缺省叶取引擎叶（treeGet）；引擎叶不在索引时回退文件叶", async () => {
+    const path = writeSessionFile(FIXTURE_ENTRIES);
+    const running = diskGateway(path);
+    running.runningValue = true;
+    running.treeGetResult = { tree: [], leafId: "e4" };
+    const body = (await (await buildApp(running).request("/api/sessions/s1/messages?path=1")).json()) as Page;
+    expect(body.leafId).toBe("e4");
+    expect(body.entries.map((e) => e.id)).toEqual(["e1", "e2", "e3", "e4"]);
+
+    const drifted = diskGateway(path);
+    drifted.runningValue = true;
+    drifted.treeGetResult = { tree: [], leafId: "not-on-disk-yet" };
+    const fallback = (await (await buildApp(drifted).request("/api/sessions/s1/messages?path=1")).json()) as Page;
+    expect(fallback.leafId).toBe("e5");
+    expect(fallback.entries.map((e) => e.id)).toEqual(["e1", "e2", "e3", "e5"]);
+  });
+
+  test("显式 leaf 不在索引 → 409 cursor_invalid；锚不在叶的链上 → 409", async () => {
+    const gateway = diskGateway(writeSessionFile(FIXTURE_ENTRIES));
+    const app = buildApp(gateway);
+    expect((await app.request("/api/sessions/s1/messages?path=1&leaf=ghost")).status).toBe(409);
+    expect((await app.request("/api/sessions/s1/messages?path=1&leaf=e5&before=e4")).status).toBe(409);
+  });
+
+  test("路径翻页：before=e3&leaf=e5 取锚之前的段；裸 before（无 path）文件序窗口不变", async () => {
+    const gateway = diskGateway(writeSessionFile(FIXTURE_ENTRIES));
+    const app = buildApp(gateway);
+    const paged = (await (await app.request("/api/sessions/s1/messages?path=1&leaf=e5&before=e3")).json()) as Page;
+    expect(paged.entries.map((e) => e.id)).toEqual(["e1", "e2"]);
+    expect(paged.leafId).toBe("e5");
+    expect(paged.hasMore).toBe(false);
+
+    const bare = (await (await app.request("/api/sessions/s1/messages?before=e5")).json()) as Page;
+    expect(bare.path).toBeUndefined();
+    expect(bare.entries.map((e) => e.id)).toEqual(["e1", "e2", "e3", "e4", "mc1", "e5"]);
+  });
+});

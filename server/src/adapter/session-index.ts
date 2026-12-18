@@ -394,6 +394,180 @@ export async function readWindowBefore(path: string, beforeId: string): Promise<
   });
 }
 
+/** 路径模式窗口（B1，2026-12-17 分支切换第一批）：从叶沿 parentId 链向上收一窗。
+ *  叶解析由调用方负责（显式 leaf 不在索引 → CursorInvalidError）；带 beforeId 时该锚必须
+ *  在叶的祖先链上（含叶自身），窗口从锚的父代起收（严格早于锚）。收集按 PAGE_LIMIT 条
+ *  对话条目（counts）或 WINDOW_BYTE_CAP 字节封顶，到根或断链（parentId 指向不在索引的
+ *  条目，典型压缩改写）即停；断链时 pathTruncated=true、hasMore=false。读取按相邻连续
+ *  段切分 readRange（路径条目在文件里通常连续，深分叉时不连续），输出升序（根→叶 =
+ *  文件序，与尾窗/before 窗同向）。leafId=所用叶；fileTailId=文件末条（调用方作 cursor）。
+ *  siblings（B4）：路径上多兄弟分叉点的兄弟摘要——按路径取段后兄弟不在窗内，‹n/m› 切换器
+ *  没有数据；服务端用全量索引按生效父归一分组（与前端 deriveSiblingPositions 同口径）
+ *  把路径上条目所在组的成员摘要随窗下发，不读文件。 */
+export interface SiblingMember {
+  id: string;
+  parentId: string | null;
+  role: string | null;
+  preview: string;
+  timestamp: string;
+  /** 文件序下标（组内排序用） */
+  index: number;
+}
+export interface SiblingGroup {
+  key: string;
+  members: SiblingMember[];
+}
+export interface PathWindow extends IndexedWindow {
+  pathTruncated: boolean;
+  fileTailId: string | null;
+  siblings: SiblingGroup[];
+}
+
+/** 生效父归一（与前端 branch-path-data effectiveParentId 同口径）：气泡级条目（message 且
+ *  有 role）沿 parentId 上溯穿过非气泡条目到最近的气泡级祖先；祖先不在索引以该悬空 id
+ *  为组键；无父 → ""。 */
+function effectiveParentKey(idx: SessionIndex, at: number): string {
+  const visited = new Set<number>();
+  let cur = idx.entries[at]!.parentId;
+  while (cur !== null) {
+    const p = idx.byId.get(cur);
+    if (p === undefined) return cur;
+    if (visited.has(p)) break;
+    visited.add(p);
+    const e = idx.entries[p]!;
+    if (e.type === "message" && e.role !== null) return cur;
+    cur = e.parentId;
+  }
+  return "";
+}
+
+function isBubbleIndexed(e: IndexedEntry): boolean {
+  return e.type === "message" && e.role !== null;
+}
+
+/** 路径上条目所在的兄弟组（组内 ≥2 条气泡级条目才成组），成员按文件序；全量索引一次遍历 */
+export function siblingGroupsOf(idx: SessionIndex, pathIds: Set<string>): SiblingGroup[] {
+  const groups = new Map<string, IndexedEntry[]>();
+  for (let i = 0; i < idx.entries.length; i++) {
+    const e = idx.entries[i]!;
+    if (!isBubbleIndexed(e)) continue;
+    const key = effectiveParentKey(idx, i);
+    const arr = groups.get(key);
+    if (arr) arr.push(e);
+    else groups.set(key, [e]);
+  }
+  const out: SiblingGroup[] = [];
+  for (const [key, members] of groups) {
+    if (members.length < 2) continue;
+    if (!members.some((m) => pathIds.has(m.id))) continue;
+    out.push({
+      key,
+      members: members.map((m) => ({
+        id: m.id,
+        parentId: m.parentId,
+        role: m.role,
+        preview: m.preview,
+        timestamp: m.timestamp,
+        index: idx.byId.get(m.id) ?? 0,
+      })),
+    });
+  }
+  return out;
+}
+
+export async function readPathWindow(
+  path: string,
+  opts: { leafId?: string | null; beforeId?: string | null },
+): Promise<PathWindow> {
+  return withIndex(path, async (fh, idx) => {
+    const last = idx.entries.length - 1;
+    const fileTailId = last >= 0 ? idx.entries[last]!.id : null;
+    const empty = { entries: [] as EngineEntry[], oldestId: null, leafId: fileTailId, hasMore: false, pathTruncated: false, fileTailId, siblings: [] as SiblingGroup[] };
+    if (last < 0) return empty;
+    let leafIdx = last;
+    if (opts.leafId) {
+      const at = idx.byId.get(opts.leafId);
+      if (at === undefined) throw new CursorInvalidError();
+      leafIdx = at;
+    }
+    const leafId = idx.entries[leafIdx]!.id;
+    let startIdx = leafIdx;
+    if (opts.beforeId) {
+      const at = idx.byId.get(opts.beforeId);
+      if (at === undefined) throw new CursorInvalidError();
+      // 锚须在叶的祖先链上：从叶上溯（visited 防环）
+      let cur = leafIdx;
+      const seen = new Set<number>();
+      let onChain = false;
+      while (!seen.has(cur)) {
+        if (cur === at) {
+          onChain = true;
+          break;
+        }
+        seen.add(cur);
+        const pid = idx.entries[cur]!.parentId;
+        const p = pid ? idx.byId.get(pid) : undefined;
+        if (p === undefined) break;
+        cur = p;
+      }
+      if (!onChain) throw new CursorInvalidError();
+      const pid = idx.entries[at]!.parentId;
+      const p = pid ? idx.byId.get(pid) : undefined;
+      if (pid === null) return { ...empty, leafId };
+      if (p === undefined) return { ...empty, leafId, pathTruncated: true };
+      startIdx = p;
+    }
+    const chain: number[] = [];
+    const visited = new Set<number>();
+    let bytes = 0;
+    let conversation = 0;
+    let hasMore = false;
+    let pathTruncated = false;
+    let cur = startIdx;
+    while (!visited.has(cur)) {
+      visited.add(cur);
+      const entry = idx.entries[cur]!;
+      chain.push(cur);
+      bytes += entry.length;
+      if (entry.counts) conversation++;
+      const pid = entry.parentId;
+      const parent = pid ? idx.byId.get(pid) : undefined;
+      if (conversation >= PAGE_LIMIT || bytes >= WINDOW_BYTE_CAP) {
+        hasMore = parent !== undefined;
+        pathTruncated = pid !== null && parent === undefined;
+        break;
+      }
+      if (pid === null) break; // 到根
+      if (parent === undefined) {
+        pathTruncated = true;
+        break;
+      }
+      cur = parent;
+    }
+    chain.sort((a, b) => a - b);
+    const byIndex = new Map<number, EngineEntry>();
+    let i = 0;
+    while (i < chain.length) {
+      let j = i;
+      while (j + 1 < chain.length && chain[j + 1] === chain[j] + 1) j++;
+      const part = await readRange(fh, idx, chain[i]!, chain[j]!);
+      for (let k = 0; k < part.length; k++) byIndex.set(chain[i]! + k, part[k]!);
+      i = j + 1;
+    }
+    const entries = chain.map((ix) => byIndex.get(ix)!);
+    const pathIds = new Set(entries.map((e) => e.id));
+    return {
+      entries,
+      oldestId: entries[0]?.id ?? null,
+      leafId,
+      hasMore,
+      pathTruncated,
+      fileTailId,
+      siblings: siblingGroupsOf(idx, pathIds),
+    };
+  });
+}
+
 /** 前向增量：afterId 之后（文件序）的条目，累计 ≥WINDOW_BYTE_CAP 截停（至少 1 条）；
  *  cursor 为最后交付条目 id，无新条目时即 afterId。口径与 readEntriesAfter 一致 */
 export async function readAfter(path: string, afterId: string): Promise<{ entries: EngineEntry[]; cursor: string }> {
