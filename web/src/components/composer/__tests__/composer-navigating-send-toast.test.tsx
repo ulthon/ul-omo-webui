@@ -134,3 +134,25 @@ describe("侧发现 1：导航在途发送拒绝出轻提示（toast）不进常
     unmount();
   });
 });
+
+// 第三轮对齐命令行版 P6（2026-12-19）：切换在途不再只靠 409 守卫——输入框、发送钮、常用语直发一并置灰
+describe("切换在途置灰（P6）", () => {
+  test("store navigating 置位 → 输入框与发送钮 disabled；落定后恢复可发", async () => {
+    apiFns.set("prompt", vi.fn(async () => ({})));
+    useMessagesStore.setState({ bySession: { [SID]: { navigating: true } } });
+    const unmount = mountComposer();
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    expect(document.querySelector('[data-testid="composer-input"]').disabled).toBe(true);
+    expect(document.querySelector('[data-testid="send-btn"]').disabled).toBe(true);
+    expect(apiFns.get("prompt")).not.toHaveBeenCalled();
+    await act(async () => {
+      useMessagesStore.setState({ bySession: { [SID]: { navigating: false } } });
+      await flushMicrotasks();
+    });
+    expect(document.querySelector('[data-testid="composer-input"]').disabled).toBe(false);
+    expect(document.querySelector('[data-testid="send-btn"]').disabled).toBe(false);
+    unmount();
+  });
+});

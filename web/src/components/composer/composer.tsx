@@ -197,7 +197,10 @@ export function Composer({
     const slot = s.bySession[sessionId];
     return slot !== undefined && slot.compacting && slot.compactionReason === "manual";
   });
-  const sending = posting || manualCompacting;
+  // 切换在途（2026-12-19 对齐命令行版 P6）：叶导航在途按发送中处理——发送钮/输入框/常用语直发
+  // 一并置灰，不再只靠 409 守卫拦（守卫仍在，兑刚点完就翻转的窗口）
+  const navigating = useMessagesStore((s) => s.bySession[sessionId]?.navigating ?? false);
+  const sending = posting || manualCompacting || navigating;
   const [error, setError] = useState<string | null>(null);
   // 图片 / 大段文本 / 文件三类 chip（2026-12-03）：按会话分槽常驻 composer-chips store
   //（切会话时 ChatView 以 key 重挂本组件，组件自有状态会丢；在途上传完成后也只能写回
