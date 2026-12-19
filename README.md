@@ -97,7 +97,6 @@ Every user-facing env var the server reads (sources: `server/src/config.ts`, `ob
 | UL_OMO_WEBUI_TITLE_LANG | follows settings (zh) | Auto title language, only zh/en accepted |
 | UL_OMO_WEBUI_SCHEDULE_DELIVER_URL | unset | Webhook URL for scheduled task result delivery |
 | UL_OMO_WEBUI_SCHEDULE_DELIVER_TOKEN | unset | Bearer token for the delivery webhook |
-| SENPI_ENGINE_PROBE_GATE | off | Engine process probe gate switch (read by the process manager) |
 | OMO_MEMORY_HOME | ~/.omo/memory | Memory directory (read by memory routes and runtime retention) |
 
 Also: `XDG_DATA_HOME` (Linux) and `APPDATA` (Windows) indirectly affect data dir defaults; a systemd user unit carries the `PATH` captured at enable time (engine child processes spawn node by name).

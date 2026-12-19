@@ -273,6 +273,9 @@ export interface EngineRuntimeOptions {
   listProjects(): string[];
   /** OMO_CODING_AGENT_DIR / SENPI_CODING_AGENT_DIR（缺省 ~/.pi/agent，W1 spawn 规范） */
   agentDir?: string;
+  /** 首条消息回执后等会话文件落盘的上限（缺省 5 秒；测试可缩短）：引擎懒落盘下首条
+   *  用户消息写盘可能略晚于 prompt 回执，等满仍不在才按 session_not_persisted 处理。 */
+  persistReceiptWaitMs?: number;
   /**
    * 合成收尾事件出口（组合根接 EventBus.publish，进同一 SSE 信封管道）。
    * 仅在「prompt 已接受、引擎 get_state 复核已空闲、真实收尾事件宽限期内仍未到」
@@ -841,6 +844,11 @@ export const HELD_NAVIGATE_TIMEOUT_MS = 120_000;
  *  仅在一次控制面操作（计划暂停）内运行。 */
 const TURN_END_POLL_MS = 100;
 
+/** 首条消息回执后等会话文件落盘的上限：引擎懒落盘（omo-ai 5.1.158 起 open 不建空文件），
+ *  首条用户消息写盘可能略晚于 prompt 回执；正常毫秒级，等满仍不在才算未落盘。 */
+const PERSIST_RECEIPT_WAIT_MS = 5_000;
+const PERSIST_RECEIPT_POLL_MS = 50;
+
 /** 单项目运行时（multi-session-parallel T3）：项目内全部会话引擎绑定态挂管 + 每会话
  * 回合表。引擎即会话（T1 键迁移），驾驶操作经 ensureForSession 解析目标会话专属引擎
  * 直驱；项目级互斥链/切换链/单槽（chain-runExclusive/switchTo/streamingId-streamingPath/
@@ -868,10 +876,11 @@ class ProjectRuntime {
   /** 未落盘新会话的 holder UUID → sessionPath 别名（仅内存，禁止持久化）。恒稳直查：
    * 别名是会话文件级事实（fork 别名指向的路径与源引擎绑定无关），不随单引擎崩溃清空。 */
   private readonly aliases = new Map<string, string>();
-  /** 引擎已认领 durable id 但会话文件从未落盘（docs08-2026-10-23-24-batch 任务 6，
-   * t1 根因形态：RpcClient × 旧版引擎 open_session 认领 sessionFile 却不写盘）。
-   * id → 认领的 sessionPath；resolveSession 对这类 id 报结构化 session_not_persisted
-   * 而非笼统 404，落盘补齐（prompt 回执复核）后解除。会话文件级机制与引擎数无关，
+  /** 引擎已认领 durable id、首条消息回执后会话文件仍未落盘（docs08-2026-10-23-24-batch
+   * 任务 6，t1 根因形态：引擎认领 sessionFile 却不写盘）。2026-12-19 起只在 prompt 回执
+   * 复核失败时登记（引擎懒落盘：新会话 open 不建空文件，首条消息前文件不在是正常态，
+   * 开门扇出不登记）。id → 认领的 sessionPath；resolveSession 对这类 id 报结构化
+   * session_not_persisted 而非笼统 404，落盘补齐后解除。会话文件级机制与引擎数无关，
    * 不随单引擎绑定态弃置清空（保留不得删，删则 session_not_persisted 退化 404）。 */
   private readonly unpersistedClaims = new Map<string, string>();
   /** 已计过未读的 assistant 消息 id（幂等去重；封顶防泄漏）。条目 id 全局唯一，
@@ -1037,6 +1046,16 @@ class ProjectRuntime {
     return state;
   }
 
+  /** 有界等待会话文件落盘（首条消息回执复核用）：已在则立即 true，否则轮询到上限。 */
+  private async waitPersisted(sessionPath: string): Promise<boolean> {
+    const deadline = Date.now() + (this.opts.persistReceiptWaitMs ?? PERSIST_RECEIPT_WAIT_MS);
+    for (;;) {
+      if (existsSync(sessionPath)) return true;
+      if (Date.now() >= deadline) return false;
+      await new Promise((r) => setTimeout(r, PERSIST_RECEIPT_POLL_MS));
+    }
+  }
+
   /** 开门成功后的固定扇出清单（任务 6，C3）：车道收编四处 open 调用点（首开/
    *  createSession 参数开/runTraced 兑底重开/forkSession 还原开）后，开门后的状态
    *  传播收敛为本函数一处（此前散落在 doEnsure/createSession/forkSession 各写各的）。
@@ -1051,15 +1070,17 @@ class ProjectRuntime {
    *     agent_end/session_closed wire 事件按同 handle 摘除，忙判定口径归管理器）；
    *  ④ durable 升级：活跃行命中 durableSessionId → 认领即采信为会话身份，durable
    *     判定以磁盘为准（existsSync 复核，t1 铁律：口头认领不可信）——文件在：
-   *     activeId 升级磁盘真身 id + 解除 unpersistedClaims；文件不在：登记
-   *     unpersistedClaims（resolveSession 报结构化 session_not_persisted 而非 404）。
+   *     activeId 升级磁盘真身 id + 解除 unpersistedClaims；文件不在：正常的新会话
+   *     首条消息前形态（2026-12-19 起引擎懒落盘，open 不再建空文件），durable=false
+   *     进别名表但不登记 unpersistedClaims——落盘复核改在首条消息回执后（prompt），
+   *     那时文件仍不在才登记并报结构化 session_not_persisted。
    *     aliases 保留（在途旧 id 请求仍需解析，不随升级清）。
    *  返回 durable 解析结果（id/durable/引擎认领 sessionPath——createSession 返回值
    *  供源）。
    *  不碰清单（do-NOT-touch，任务 6 固化）：runningTurns 回合表生命周期、PidRegistry、
    *  引擎侧两套注册态（process-manager 的 runningSessions/待答权限记账）只经
-   *  reportSessionActive 等既有上报口触及，不越界直写；PM probe 段（试写门禁/
-   *  绑定开 = 车道第一相位）留在 process-manager 不并入 adapter、probe 裸 send 语义
+   *  reportSessionActive 等既有上报口触及，不越界直写；PM 绑定开（= 车道第一相位）
+   *  留在 process-manager 不并入 adapter、probe 裸 send 语义
    *  不改；adapter 层 opening/reopening 保留为安全网不拆。 */
   private async fanOutAfterOpen(
     state: SessionEngine,
@@ -1081,9 +1102,8 @@ class ProjectRuntime {
         this.rememberHandleFor(state, opened.routingId, row.durableSessionId);
         if (durable) {
           this.unpersistedClaims.delete(row.durableSessionId);
-        } else {
-          this.unpersistedClaims.set(row.durableSessionId, opened.sessionPath);
         }
+        // 文件不在：新会话首条消息前的正常形态（引擎懒落盘），不登记 unpersistedClaims
       }
     } catch {
       // 活跃行查询失败不影响开门主链路（降级：activeId=durableHint/别名态）
@@ -1787,8 +1807,8 @@ class ProjectRuntime {
       open: { provider: opts.provider, modelId: opts.modelId, thinkingLevel: opts.thinkingLevel },
     });
     if (!lane.durable) {
-      // 未落盘：id 为引擎认领的会话身份（未落盘时仅在内存别名表可解析）；引擎口头
-      // 认领 durable id 但文件未写盘的形态，扇出已登记 unpersistedClaims
+      // 未落盘：id 为引擎认领的会话身份（未落盘时仅在内存别名表可解析）；引擎懒落盘
+      // 下这是新会话首条消息前的正常形态，落盘复核在首条消息回执后
       this.aliases.set(lane.id, lane.sessionPath);
     }
     return { id: lane.id, sessionPath: lane.sessionPath, durable: lane.durable };
@@ -2185,7 +2205,9 @@ class ProjectRuntime {
               // 落盘复核（任务 6）：引擎此时认领了 durable id 但文件仍不存在，
               // 说明回合结果不会持久化——立即回传结构化错误，绝不静默放行
               // （否则下游 messages/resolve 全部 404「会话不存在」，t1 事发现场形态）。
-              if (!existsSync(aliasPath)) {
+              // 引擎懒落盘（2026-12-19 起）：首条用户消息写盘可能略晚于 prompt 回执，
+              // 先有界等待再判
+              if (!(await this.waitPersisted(aliasPath))) {
                 this.unpersistedClaims.set(row.durableSessionId, aliasPath);
                 throw new ApiError(
                   409,

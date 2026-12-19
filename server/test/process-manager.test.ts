@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { spawn } from "node:child_process"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { EngineProcessManager, isRegistrableProjectPath, parseProbeGateEnv, resolveEnginePaths, type EngineManagerEvent } from "../src/engine/process-manager"
+import { EngineProcessManager, isRegistrableProjectPath, resolveEnginePaths, type EngineManagerEvent } from "../src/engine/process-manager"
 import { PidRegistry } from "../src/engine/pid-registry"
 import { RPC_CLIENT_CAPABILITIES_ENV } from "../src/engine/rpc-capabilities"
 import { log } from "../src/obs/logger"
@@ -1398,7 +1398,6 @@ describe("启动日志（2026-11-26 排查增强：分段耗时与内存占用�
     const m = new EngineProcessManager({
       registryPath,
       agentDir: agentRoot,
-      probeGate: true,
       now: opts.now,
       idleTimeoutMs: opts.idleTimeoutMs ?? 3 * 24 * 60 * 60 * 1000,
       activityWindowMs: 0,
@@ -1407,7 +1406,6 @@ describe("启动日志（2026-11-26 排查增强：分段耗时与内存占用�
       readyProbeIntervalMs: 5,
       readyProbeMaxAttempts: 10,
       probeWriteTimeoutMs: 2000,
-      bindPersistWaitMs: 300,
       stopGraceMs: 60,
       crashPollMs: 20,
       probe,
@@ -1495,18 +1493,17 @@ describe("启动日志（2026-11-26 排查增强：分段耗时与内存占用�
   test("(iii) 启动失败日志：记下失败发生在哪一段、此前各段耗时与当时内存", async () => {
     const warnSpy = vi.spyOn(log, "warn")
     const h = makeLogHarness({ onFake: (fake, _probe, n) => {
-      if (n === 0) fake.bindClaimOnly = true // 首个引擎口头认领不落盘：绑定段落盘校验失败
+      if (n === 0) fake.bindClaimOtherPath = true // 首个引擎认领其它路径：绑定段响应校验失败
     } })
     try {
       const snap = await h.m.ensureRunning(h.sess, PROJ)
       expect(snap.state).toBe("backoff")
       const f = lineOf(warnSpy, "start_failed", h.sess)
       expect(f).toMatchObject({ pid: h.fakes[0].pid, step: "session_bind", retries: 0, rssMB: 1953 })
-      expect(String(f?.err)).toContain("probe_gate_failed")
+      expect(String(f?.err)).toContain("session_bind_failed")
       for (const k of ["startupMs", "handshakeMs", "protocolMs", "bindMs"]) {
         expect(typeof f?.[k]).toBe("number")
       }
-      expect(f?.bindMs as number).toBeGreaterThanOrEqual(300) // 落盘等待等满了校验窗
       expect(f && "probeMs" in f).toBe(false) // 探针段已并入绑定
     } finally {
       await cleanupLog(h)
@@ -1564,14 +1561,12 @@ describe("启动日志（2026-11-26 排查增强：分段耗时与内存占用�
   })
 })
 
-describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7；2026-11-27 并入会话绑定 open）", () => {
+describe("会话绑定 open 响应校验（原就绪试写门禁，docs08 任务 7；2026-12-19 起不再要求新会话文件在 open 后落盘）", () => {
   function makeGateHarness(opts: {
-    probeGate?: boolean
     fakeSetup?: (fake: FakeRpcClient, n: number, probe: MemProbe) => void
     maxConsecutiveFailures?: number
     maxStalledStarts?: number
     probeWriteTimeoutMs?: number
-    bindPersistWaitMs?: number
     startupPatienceMs?: number
     inUseOpenWaitMs?: number
     inUseProgressWindowMs?: number
@@ -1594,7 +1589,6 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7；2026-11-27 
     const m = new EngineProcessManager({
       registryPath,
       agentDir: agentRoot,
-      probeGate: opts.probeGate,
       backoffBaseMs: 20,
       backoffMaxMs: 100,
       readyProbeIntervalMs: 5,
@@ -1602,7 +1596,6 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7；2026-11-27 
       maxConsecutiveFailures: opts.maxConsecutiveFailures ?? 99,
       maxStalledStarts: opts.maxStalledStarts,
       probeWriteTimeoutMs: opts.probeWriteTimeoutMs ?? 2000,
-      bindPersistWaitMs: opts.bindPersistWaitMs ?? 300,
       startupPatienceMs: opts.startupPatienceMs,
       inUseOpenWaitMs: opts.inUseOpenWaitMs,
       inUseProgressWindowMs: opts.inUseProgressWindowMs,
@@ -1626,15 +1619,15 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7；2026-11-27 
     rmSync(h.agentRoot, { recursive: true, force: true })
   }
 
-  test("(a) 门禁开 + 绑定会话是新建的 → open 后落盘校验通过 → ready，单次 spawn，只发过一次绑定 open（不再另开探针）", async () => {
-    const h = makeGateHarness({ probeGate: true })
+  test("(a) 绑定会话是新建的（open 前文件不存在）→ open 认领即 ready，单次 spawn，只发过一次绑定 open（不再另开探针）", async () => {
+    const h = makeGateHarness()
     try {
       expect(existsSync(h.sess)).toBe(false)
       const snap = await h.m.ensureRunning(h.sess, PROJ)
       expect(snap.state).toBe("ready")
       expect(h.fakes.length).toBe(1)
       expect(h.fakes[0].boundOpened).toEqual([h.sess])
-      expect(existsSync(h.sess)).toBe(true)
+      expect(existsSync(h.sess)).toBe(true) // 假引擎 open 即写盘（旧引擎形态）
       // 不污染注册表：只登 eid 引擎 pid
       const rows = new PidRegistry(h.registryPath).load()
       expect(rows.map((r) => r.pid)).toEqual([h.fakes[0].pid])
@@ -1644,26 +1637,20 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7；2026-11-27 
     }
   })
 
-  test("(b) 门禁开 + 认领不落盘（t1 病态）→ 不 ready，崩溃重拉语义 + 结构化错误；重拉的健康引擎 ready", async () => {
+  test("(b) 认领不落盘（omo-ai 5.1.158 起引擎懒落盘：新会话首条消息前文件不存在）→ 照常 ready，不判死不重拉", async () => {
     const h = makeGateHarness({
-      probeGate: true,
-      fakeSetup: (fake, n) => {
-        if (n === 0) fake.bindClaimOnly = true // 首个引擎：口头认领不写盘
+      fakeSetup: (fake) => {
+        fake.bindClaimOnly = true
       },
     })
     try {
       const snap = await h.m.ensureRunning(h.sess, PROJ)
-      expect(snap.state).not.toBe("ready") // 不标 ready
-      expect(snap.state).toBe("backoff") // 崩溃重拉语义：退避已调度
-      expect(snap.lastError).toContain("probe_gate_failed") // 结构化码（t6 同族约定）
-      expect(snap.lastError).toContain("就绪门禁")
-      expect(h.events.some((e) => e.type === "process_crashed" && e.pid === h.fakes[0].pid)).toBe(true)
-      // 调用方拿不到 ready 引擎（getClient 未开放）
-      expect(h.m.getClient(h.sess)).toBeUndefined()
-      // 重拉：第二个（健康）引擎真实落盘后 ready
-      await waitFor(() => h.fakes.length === 2 && h.m.getStatus(h.sess)?.state === "ready")
-      expect(h.m.getStatus(h.sess)?.pid).toBe(h.fakes[1].pid)
-      expect(existsSync(h.sess)).toBe(true)
+      expect(snap.state).toBe("ready")
+      expect(h.fakes.length).toBe(1) // 没有判死换代重拉
+      expect(h.fakes[0].boundOpened).toEqual([h.sess])
+      expect(existsSync(h.sess)).toBe(false)
+      expect(h.events.some((e) => e.type === "process_crashed")).toBe(false)
+      expect(h.m.getClient(h.sess)).toBeDefined()
     } finally {
       await cleanupGate(h)
     }
@@ -1675,7 +1662,6 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7；2026-11-27 
     ["认领其它路径（误导性成功）", (f: FakeRpcClient): void => { f.bindClaimOtherPath = true }],
   ] as const)("(b 变体) 绑定 open %s → 不 ready + session_bind_failed（响应校验在绑定段拦截）", async (label: string, setup: (f: FakeRpcClient) => void) => {
     const h = makeGateHarness({
-      probeGate: true,
       probeWriteTimeoutMs: 300, // 挂死臂有界
       fakeSetup: (fake, n) => {
         if (n === 0) setup(fake)
@@ -1692,28 +1678,8 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7；2026-11-27 
     }
   })
 
-  test("(c) 门禁关 → 旁路：认领不落盘的引擎照常 ready（绑定文件始终不存在），与 main 行为一致", async () => {
+  test("(c 续) 绑定文件已存在（老会话）→ open 认领即 ready（与新建会话同口径）", async () => {
     const h = makeGateHarness({
-      probeGate: false,
-      fakeSetup: (fake) => {
-        fake.bindClaimOnly = true // 若门禁误开，此引擎必被拦
-      },
-    })
-    try {
-      const snap = await h.m.ensureRunning(h.sess, PROJ)
-      expect(snap.state).toBe("ready")
-      expect(h.fakes.length).toBe(1)
-      expect(h.fakes[0].boundOpened).toEqual([h.sess])
-      expect(existsSync(h.sess)).toBe(false)
-      expect(h.events.some((e) => e.type === "process_crashed")).toBe(false)
-    } finally {
-      await cleanupGate(h)
-    }
-  })
-
-  test("(c 续) 门禁开 + 绑定文件已存在（老会话）→ 启动期无从验写：认领不落盘也 ready", async () => {
-    const h = makeGateHarness({
-      probeGate: true,
       fakeSetup: (fake) => {
         fake.bindClaimOnly = true
       },
@@ -1729,49 +1695,9 @@ describe("就绪试写门禁（docs08-2026-10-23-24-batch 任务 7；2026-11-27 
     }
   })
 
-  test("(d) 开关环境变量解析：合法值、非法值告警一次、默认开", async () => {
-    expect(parseProbeGateEnv(undefined)).toBe(true) // 默认开（计划书任务 7）
-    expect(parseProbeGateEnv("")).toBe(true)
-    expect(parseProbeGateEnv("1")).toBe(true)
-    expect(parseProbeGateEnv("true")).toBe(true)
-    expect(parseProbeGateEnv("ON")).toBe(true)
-    expect(parseProbeGateEnv("0")).toBe(false)
-    expect(parseProbeGateEnv("false")).toBe(false)
-    expect(parseProbeGateEnv("Off")).toBe(false)
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
-    try {
-      expect(parseProbeGateEnv("banana")).toBe(true) // 非法 → 默认开
-      expect(parseProbeGateEnv("banana")).toBe(true)
-      expect(parseProbeGateEnv("42")).toBe(true)
-      const warns = warnSpy.mock.calls.map((args) => String(args[0]))
-      expect(warns.filter((w) => w.includes("SENPI_ENGINE_PROBE_GATE"))).toHaveLength(2) // 每个不同非法值只告警一次
-      expect(warns[0]).toContain("banana")
-    } finally {
-      warnSpy.mockRestore()
-    }
-  })
-
-  test("(d 续) 构造缺省走环境变量：SENPI_ENGINE_PROBE_GATE=0 → 门禁关旁路生效", async () => {
-    const h = makeGateHarness({
-      fakeSetup: (fake) => {
-        fake.bindClaimOnly = true
-      },
-    })
-    try {
-      // setup.ts 已把 env 设为 "0"：未显式传 probeGate 的构造走 env 解析
-      const snap = await h.m.ensureRunning(h.sess, PROJ)
-      expect(snap.state).toBe("ready")
-      expect(h.fakes[0].boundOpened).toEqual([h.sess])
-      expect(existsSync(h.sess)).toBe(false)
-    } finally {
-      await cleanupGate(h)
-    }
-  })
-
   describe("启动看进展：open 撞引擎未应答超时（2026-11-26 原地重发；2026-11-27 改看进展）", () => {
     test("(e) 绑定 open 首次引擎未应答 → 不杀引擎，同进程立即重发，单次 spawn 到 ready", async () => {
       const h = makeGateHarness({
-        probeGate: true,
         startupPatienceMs: 5_000,
         fakeSetup: (fake) => {
           fake.boundOpenReplyTimeouts = 1

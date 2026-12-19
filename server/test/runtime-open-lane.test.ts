@@ -11,8 +11,8 @@
  *    拒 session_path_in_use，t9 诊断的引擎面语义），单车道下守卫零触发（无
  *    already-in-flight 风暴、无 path 撞路）；
  * 3. 扇出固定清单：activeId 点亮、handleToDurable 即时回填（无 MISS）、
- *    reportSessionActive 恰一次（routingId 口径）、unpersistedClaims 磁盘复核
- *    （认领未落盘登记 / 落盘后重开解除，t1 铁律：口头认领不可信）；
+ *    reportSessionActive 恰一次（routingId 口径）、unpersistedClaims 只在首条消息
+ *    回执复核失败时登记（2026-12-19 起引擎懒落盘，开门认领未落盘是正常态）；
  * 4. createSession 参数随车道直达首开（单次 open 携参，替代旧「裸开+参数开」两连发）；
  * 5. 绑定丢失五路并发兜底重开合并为恰好一次（重开撞路消弭，open 持锁门确定性推进）。
  * 确定性（对抗 flaky_tests）：并发窗口用 setClientInfo / open 持锁门（委派面）+
@@ -360,23 +360,21 @@ describe("扇出固定清单（任务 6：handleToDurable 无 MISS + 点亮 + cl
     }
   })
 
-  test("认领未落盘 → unpersistedClaims 登记；落盘后下一次开门复核解除（existsSync 复核）", async () => {
+  test("认领未落盘（懒落盘新会话）→ 不登记 unpersistedClaims、durable=false 进别名，首条消息前正常解析；落盘后重开仍无认领残留", async () => {
     const root = mkdtempSync(join(tmpdir(), "rt-open-lane-claim-"))
     try {
       const agentDir = join(root, "agent")
       const rpc = new FakeLaneRpc()
       const manager = new SpyManager(rpc)
       const registry = makeRegistry(manager, agentDir)
-      // 新会话（引擎认领 durableSessionId 但不写盘，t1 形态）：claim 登记 + durable=false
+      // 新会话（引擎认领 durableSessionId 但不写盘，omo-ai 5.1.158 起的正常形态）：durable=false 进别名
       const created = await registry.createSession(PROJECT, {})
       expect(created.durable).toBe(false)
       expect(created.id).toBe(DURABLE_ID)
-      const err = await registry.sessionPath(DURABLE_ID).then(
-        () => null,
-        (e: unknown) => e as { code?: string },
-      )
-      expect(err?.code).toBe("session_not_persisted")
-      // 引擎此后补写文件（懒落盘）+ 绑定丢失触发重开 → 扇出复核 existsSync 解除 claim
+      expect((runtimeOf(registry) as unknown as { unpersistedClaims: Map<string, string> }).unpersistedClaims.size).toBe(0)
+      // 首条消息前正常解析（不报 409 session_not_persisted）
+      expect(await registry.sessionPath(DURABLE_ID)).toBe(created.sessionPath)
+      // 引擎首条消息后补写文件（懒落盘）+ 绑定丢失触发重开 → 扇出复核 existsSync：无认领残留
       mkdirSync(dirname(created.sessionPath), { recursive: true })
       writeFileSync(created.sessionPath, SESSION_FILE_BODY)
       const st = runtimeOf(registry).engines.get(created.sessionPath)!
@@ -384,9 +382,8 @@ describe("扇出固定清单（任务 6：handleToDurable 无 MISS + 点亮 + cl
       const page = await registry.messages(DURABLE_ID)
       expect(page.entries).toEqual([])
       expect(rpc.openCalls).toBe(2) // 首开 1 + 兜底重开 1
-      // 解除后正常解析（不再 409 session_not_persisted）
-      const path = await registry.sessionPath(DURABLE_ID)
-      expect(path).toBe(created.sessionPath)
+      expect((runtimeOf(registry) as unknown as { unpersistedClaims: Map<string, string> }).unpersistedClaims.size).toBe(0)
+      expect(await registry.sessionPath(DURABLE_ID)).toBe(created.sessionPath)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

@@ -163,7 +163,7 @@ export function deriveActivityWindowExposure(
 
 /**
  * 日志环 → 引擎最近错误尾（纯函数）：mod=engine 且 warn/error 且 f.sess 等于
- * 引擎键（process-manager 发射点均带 sess 字段——probe_gate/warmup_fail 已随
+ * 引擎键（process-manager 发射点均带 sess 字段——start_failed/warmup_fail 已随
  * 本任务补齐）。detail 优先 msg/reason，否则结构化字段拼 k=v。
  */
 export function deriveRecentErrors(

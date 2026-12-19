@@ -477,7 +477,6 @@ describe("冷态零 spawn 与生命周期跟踪（真 EngineProcessManager）", 
     const registryPath = join(tmpdir(), `euv-metrics-registry-${Math.random().toString(36).slice(2)}.json`)
     const manager = new EngineProcessManager({
       registryPath,
-      probeGate: false,
       probe,
       backoffBaseMs: 20,
       backoffMaxMs: 100,
@@ -692,7 +691,7 @@ describe("探活窗暴露端到端（真 manager + 假时钟 + 路由，engine-u
     const registryPath = join(tmpdir(), `euv-metrics-fc-registry-${Math.random().toString(36).slice(2)}.json`)
     const manager = new EngineProcessManager({
       registryPath,
-      probeGate: false, // 首次 ping 即就绪：ensureRunning 纯微任务落定，无需推进定时器
+      // 首次 ping 即就绪：ensureRunning 纯微任务落定，无需推进定时器
       probe,
       idleTimeoutMs: 10 * 60_000, // 正常档 10min（与探活窗 5min 错开）
       activityWindowMs: 5 * 60_000,

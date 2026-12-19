@@ -2,15 +2,15 @@
  * docs08-2026-10-23-24-batch 任务 6：会话落盘消静默 + durable 误判修复（t1 根因靶点）。
  * 覆盖（真实 ProjectRuntime 链路，fake 引擎 RPC 面）：
  * 1. createSession：引擎 list_sessions 认领 durableSessionId 但会话文件不存在
- *    → durable=false + 进别名表，resolveSession 报结构化 409 session_not_persisted
- *    （而非笼统 404 session_not_found——t1 事发现场形态）；
- * 2. 落盘补齐自愈：认领后文件补写 → resolveSession 恢复正常解析；
+ *    → durable=false + 进别名表，resolveSession 正常解析（2026-12-19 起：引擎懒落盘，
+ *    新会话首条消息前文件不存在是正常态，不再在开门时报 session_not_persisted）；
+ * 2. 落盘补齐自愈：认领后文件补写 → durable 升级、无认领残留；
  * 3. prompt 回执落盘复核：认领仍无文件 → prompt 回传结构化错误（消静默，
  *    404 不再是下游第一症状）；
  * 4. 对照：文件存在（真实落盘）→ durable=true，无认领报错。
  */
 import { describe, expect, test } from "vitest"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import type { EngineProcessManager } from "../src/engine/process-manager"
@@ -29,6 +29,9 @@ class FakeEngineRpc {
   claimDurable = false
   /** open_session 是否落盘（真实引擎 open 即写盘；false = t1 认领不写盘形态） */
   persistOnOpen = false
+  /** 首条消息 prompt 后稍晚写盘（omo-ai 5.1.158 起真实引擎的懒落盘形态：open 不建文件，
+   *  首条用户消息才写，且可能晚于 prompt 回执） */
+  persistOnPrompt = false
   promptCalls = 0
   private routing = 1
   /** 最近一次 open 的目标路径 */
@@ -72,6 +75,13 @@ class FakeEngineRpc {
 
   async prompt(): Promise<string> {
     this.promptCalls += 1
+    if (this.persistOnPrompt) {
+      const path = this.lastOpenPath || this.sessionPath
+      setTimeout(() => {
+        mkdirSync(dirname(path), { recursive: true })
+        writeFileSync(path, `${JSON.stringify({ type: "session", version: 3, id: DURABLE_ID, cwd: PROJECT })}\n`)
+      }, 20)
+    }
     return "started"
   }
 
@@ -114,6 +124,7 @@ function makeRegistry(rpc: FakeEngineRpc, agentDir: string): EngineRuntimeRegist
   return new EngineRuntimeRegistry(fakeManager, {
     listProjects: () => [PROJECT],
     agentDir,
+    persistReceiptWaitMs: 200,
   })
 }
 
@@ -128,21 +139,40 @@ function setup(): { root: string; agentDir: string; sessionPath: string; rpc: Fa
 }
 
 describe("durable 落盘判定与消静默（docs08 任务 6，t1 根因）", () => {
-  test("认领 durable 但文件未落盘 → durable=false 进别名，resolveSession 报结构化 session_not_persisted", async () => {
+  test("认领 durable 但文件未落盘（懒落盘新会话）→ durable=false 进别名，resolveSession 正常解析不报错", async () => {
     const h = setup()
     try {
-      h.rpc.claimDurable = true // 引擎口头认领，但磁盘无 JSONL（t1 复现形态）
+      h.rpc.claimDurable = true // 引擎口头认领，磁盘无 JSONL（omo-ai 5.1.158 起的新会话形态）
       const created = await h.registry.createSession(PROJECT, {})
       expect(created.durable).toBe(false) // 不再误判 durable
       expect(created.id).toBe(DURABLE_ID) // 别名表已进入该 id
 
-      const err = await h.registry.sessionPath(DURABLE_ID).then(
-        () => null,
+      // 首条消息前可正常解析（不报 409，也不报 404）
+      const path = await h.registry.sessionPath(DURABLE_ID)
+      expect(path).toBe(created.sessionPath)
+      const err = await h.registry.resolveSessionRow(DURABLE_ID).then(
+        (row) => (row?.id === DURABLE_ID ? null : new Error("row id mismatch")),
         (e: unknown) => e,
       )
-      expect(err).toBeInstanceOf(ApiError)
-      expect((err as ApiError).status).toBe(409)
-      expect((err as ApiError).code).toBe("session_not_persisted") // 可与 404 区分
+      expect(err).toBeNull()
+    } finally {
+      rmSync(h.root, { recursive: true, force: true })
+    }
+  })
+
+  test("懒落盘新会话：认领未落盘 → prompt 放行；首条消息写盘略晚于回执 → 回执带 durableSessionId，无认领残留", async () => {
+    const h = setup()
+    try {
+      h.rpc.claimDurable = true
+      h.rpc.persistOnPrompt = true
+      const created = await h.registry.createSession(PROJECT, {})
+      expect(created.durable).toBe(false)
+      const receipt = (await h.registry.prompt(created.id, { text: "hello" })) as { durableSessionId?: string }
+      expect(h.rpc.promptCalls).toBe(1) // 回合已发出（首条消息前不再 409）
+      expect(existsSync(created.sessionPath)).toBe(true) // 回执复核等到了写盘
+      expect(receipt.durableSessionId).toBe(DURABLE_ID)
+      const path = await h.registry.sessionPath(DURABLE_ID)
+      expect(path).toBe(created.sessionPath)
     } finally {
       rmSync(h.root, { recursive: true, force: true })
     }

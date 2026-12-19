@@ -97,7 +97,6 @@ sudo "$(which ul-omo-webui)" startup disable --system
 | UL_OMO_WEBUI_TITLE_LANG | 缺省随设置（zh） | 自动命名语言，仅接受 zh/en |
 | UL_OMO_WEBUI_SCHEDULE_DELIVER_URL | 未设置 | 计划任务结果投递的 Webhook 地址 |
 | UL_OMO_WEBUI_SCHEDULE_DELIVER_TOKEN | 未设置 | 投递 Webhook 的 Bearer Token |
-| SENPI_ENGINE_PROBE_GATE | 关闭 | 引擎进程探针门控开关（引擎子进程管理器读取） |
 | OMO_MEMORY_HOME | ~/.omo/memory | 记忆目录（记忆路由与运行期保留读取） |
 
 另：`XDG_DATA_HOME`（Linux）与 `APPDATA`（Windows）会间接影响数据目录默认值；systemd 用户单元会显式带入 enable 时的 `PATH`（引擎子进程 spawn node 需要）。

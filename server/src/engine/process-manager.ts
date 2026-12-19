@@ -133,16 +133,9 @@ export interface EngineManagerOptions {
   now?: () => number
   /** 进程探针（测试注入；默认 Linux /proc）。 */
   probe?: ProcProbe
-  /** 就绪试写门禁开关（docs08-2026-10-23-24-batch 任务 7）：on=会话绑定 open 时校验
-   * 落盘（绑定文件在 open 前不存在则 open 后须落盘）通过才标 ready；off=现行为（t5
-   * 健康检查 + 绑定通过即 ready）。缺省按环境变量 SENPI_ENGINE_PROBE_GATE 解析（默认
-   * 开，见 parseProbeGateEnv）。2026-11-27 起不再另开一次性探针会话。 */
-  probeGate?: boolean
   /** 启动期 open 调用的有界等待上限（默认 90s）：只兜引擎 RPC 客户端自带 30s 应答
    *  超时失效的悬挂，正常冷启动轮不到它（等待长短见 startupPatienceMs）。 */
   probeWriteTimeoutMs?: number
-  /** 绑定会话落盘校验的有界等待（默认 5s）：open 成功后等绑定文件落盘的上限。 */
-  bindPersistWaitMs?: number
   /** 启动兜底上限（默认 STARTUP_PATIENCE_MS）：从进入 starting 起算。慢不算失败——引擎
    *  进程 CPU 时间在涨就一直等（同进程重发 open）；超过本上限仍未就绪、或一个应答窗内
    *  CPU 时间不涨（卡死）才判失败走崩溃重拉。读不到 CPU 时间时退回
@@ -308,8 +301,6 @@ const DEFAULTS = {
   // 2026-11-26 更正：11-22 至 11-26 真实服务 19 次门禁失败全部走"异常"路径（引擎内
   // 30s 应答超时），本窗一次都没轮到；冷启动的等待改由 startupPatienceMs 承担。
   probeWriteTimeoutMs: 90000,
-  // 绑定会话落盘校验的有界等待：引擎在 open 应答前后写会话文件，正常毫秒级
-  bindPersistWaitMs: 5000,
   startupPatienceMs: STARTUP_PATIENCE_MS,
   inUseOpenWaitMs: 60_000,
   inUseProgressWindowMs: 10_000,
@@ -461,26 +452,6 @@ export function isRegistrableProjectPath(projectPath: string): boolean {
   return resolve(projectPath) !== "/"
 }
 
-/** 就绪门禁环境变量解析（任务 7）：
- * - "0"/"false"/"off" → 关（一键逃生口）；
- * - "1"/"true"/"on" → 开；
- * - 未设置/空 → 默认开（计划书任务 7：开关默认开启但必须可一键关闭）；
- * - 其它值 → 按默认开处理并告警（每个不同非法值只告警一次，防日志刷屏）。 */
-const probeGateWarnedValues = new Set<string>()
-export function parseProbeGateEnv(value: string | undefined): boolean {
-  const v = (value ?? "").trim().toLowerCase()
-  if (v === "" ) return true
-  if (["0", "false", "off"].includes(v)) return false
-  if (["1", "true", "on"].includes(v)) return true
-  if (!probeGateWarnedValues.has(v)) {
-    probeGateWarnedValues.add(v)
-    console.warn(
-      `[process-manager] SENPI_ENGINE_PROBE_GATE 非法值 ${JSON.stringify(value)}，按默认（开）处理；合法值：1/true/on 开，0/false/off 关`,
-    )
-  }
-  return true
-}
-
 /** 引擎 RPC 客户端等宿主应答超时（senpi rpc-request-deadline.js REQUEST_DEADLINE_MS=30s，
  *  硬编码）：宿主在期限内既没回结果也没回 queued 确认。按 code 或报文识别——错误经
  *  openBoundSession 包装成 "[session_bind_failed] …：<原文>" 后原文仍在 message 里。
@@ -515,10 +486,9 @@ function refusalOf(err: unknown): EngineRefusal | undefined {
 const DEFAULT_FACTORY: EngineClientFactory = (opts) => new RpcClient(opts)
 
 export class EngineProcessManager {
-  private readonly opts: Required<Pick<EngineManagerOptions, "idleTimeoutMs" | "activityWindowMs" | "backoffBaseMs" | "backoffMaxMs" | "maxConsecutiveFailures" | "readyProbeIntervalMs" | "readyProbeMaxAttempts" | "healthPingTimeoutMs" | "stopGraceMs" | "probeWriteTimeoutMs" | "bindPersistWaitMs" | "startupPatienceMs" | "maxStalledStarts" | "inUseOpenWaitMs" | "inUseProgressWindowMs">> & EngineManagerOptions
+  private readonly opts: Required<Pick<EngineManagerOptions, "idleTimeoutMs" | "activityWindowMs" | "backoffBaseMs" | "backoffMaxMs" | "maxConsecutiveFailures" | "readyProbeIntervalMs" | "readyProbeMaxAttempts" | "healthPingTimeoutMs" | "stopGraceMs" | "probeWriteTimeoutMs" | "startupPatienceMs" | "maxStalledStarts" | "inUseOpenWaitMs" | "inUseProgressWindowMs">> & EngineManagerOptions
   private readonly registry: PidRegistry
   private readonly probe: ProcProbe
-  private readonly probeGateEnabled: boolean
   private readonly engines = new Map<string, ProjectEngine>()
   private readonly listeners = new Set<(e: EngineManagerEvent) => void>()
   private warmupHook: WarmupHook | null = null
@@ -538,14 +508,12 @@ export class EngineProcessManager {
       healthPingTimeoutMs: options.healthPingTimeoutMs ?? DEFAULTS.healthPingTimeoutMs,
       stopGraceMs: options.stopGraceMs ?? DEFAULTS.stopGraceMs,
       probeWriteTimeoutMs: options.probeWriteTimeoutMs ?? DEFAULTS.probeWriteTimeoutMs,
-      bindPersistWaitMs: options.bindPersistWaitMs ?? DEFAULTS.bindPersistWaitMs,
       startupPatienceMs: options.startupPatienceMs ?? DEFAULTS.startupPatienceMs,
       maxStalledStarts: options.maxStalledStarts ?? DEFAULTS.maxStalledStarts,
       inUseOpenWaitMs: options.inUseOpenWaitMs ?? DEFAULTS.inUseOpenWaitMs,
       inUseProgressWindowMs: options.inUseProgressWindowMs ?? DEFAULTS.inUseProgressWindowMs,
     }
     this.probe = options.probe ?? linuxProcProbe
-    this.probeGateEnabled = options.probeGate ?? parseProbeGateEnv(process.env.SENPI_ENGINE_PROBE_GATE)
     // 缺省锚点：源码态 server/data；编译态发行包 data/（组合根恒显式传入，此处兜底）
     const defaultRegistryPath = isCompiledBinary()
       ? join(releaseRoot(), "data", "engine-processes.json")
@@ -919,10 +887,10 @@ export class EngineProcessManager {
           `健康检查失败：get_protocol_info 轮询 ${this.opts.readyProbeMaxAttempts} 次未就绪${engine.pid ? `，stderr: ${client.getStderr().slice(-200)}` : ""}`,
         )
       }
-      // 会话绑定 open（multi-session-parallel T1）兼就绪试写门禁（docs08-2026-10-23-24-batch
-      // 任务 7）：健康检查过后立即 open 本引擎键定的会话——每引擎只驾驶自己会话
-      // （D14）；绑定文件是新建的则顺带校验真实落盘（t1 根因：引擎口头认领不写盘）。
-      // 2026-11-27 起不再另开一次性探针会话（冷启动每次少一个 open，省约 9s）。失败抛错
+      // 会话绑定 open（multi-session-parallel T1）：健康检查过后立即 open 本引擎键定的会话
+      // ——每引擎只驾驶自己会话（D14）。2026-11-27 起不再另开一次性探针会话（冷启动
+      // 每次少一个 open，省约 9s）；2026-12-19 起不再要求新会话文件在 open 后落盘（引擎
+      // 懒落盘：首条消息才写盘，落盘复核改在首条消息回执后）。失败抛错
       // 走下方既有 catch（退避→连续失败达上限 unavailable），引擎换代重拉时随 doStart
       // 重新 open；「引擎未应答」超时按进展判断是否同进程原地重发。
       enter("session_bind")
@@ -950,15 +918,6 @@ export class EngineProcessManager {
       // 都直接转 unavailable（UA3 01a212ac 实录）。
       engine.stalledStarts = !bind.ok && doomed ? engine.stalledStarts + 1 : 0
       if (!bind.ok) {
-        if (bindError instanceof Error && bindError.message.startsWith("[probe_gate_failed]")) {
-          this.emit({
-            type: "process_crashed",
-            projectPath: engine.projectPath,
-            sessionPath: engine.sessionPath,
-            pid: engine.pid,
-            consecutiveRestarts: engine.consecutiveRestarts + 1,
-          })
-        }
         if (bind.stalled) {
           throw new Error(
             `[startup_stalled] 引擎启动卡死：会话绑定 open 未应答，且引擎进程在一个应答窗内无进展（CPU 时间未增长）。上次错误：${
@@ -1036,22 +995,20 @@ export class EngineProcessManager {
    * 「引擎未应答」超时（看进展决定原地重发），否则 → doStart 既有 catch → 退避 →
    * 连续失败达上限 unavailable。
    *
-   * 兼就绪试写门禁（任务 7；2026-11-27 起并入，不再另开一次性探针会话）：绑定文件在
-   * open 前不存在（新会话，由引擎在 open 时创建）才有验写条件——open 成功后有界等待
-   * 它落盘，磁盘为准不以口头认领为准（t1 根因）；不落盘抛 probe_gate_failed（与 t6
-   * session_not_persisted 同族的机器可读码）。已存在的会话文件无从在启动期验写，由
-   * 发消息后的 session_not_persisted 校验兜底。开关 probeGate 关闭即跳过。 */
+   * 新会话不在启动期验写（2026-12-19）：omo-ai 5.1.158 / senpi 2026.12.19-2 起，open 新
+   * 会话不再立即在磁盘建空文件，首条消息才落盘；此前「open 后 5 秒内文件必须出现」的
+   * 就绪门禁会把每个新会话的引擎判死重拉。对「引擎口头认领不写盘」的防护改由发消息后
+   * 的 session_not_persisted 复核承担（engine-runtime）。 */
   private async openBoundSession(engine: ProjectEngine, client: EngineClientLike, afterReplyTimeout: boolean): Promise<void> {
     const send = (client as unknown as { send?: (m: unknown) => Promise<unknown> }).send
     if (typeof send !== "function") {
       throw new Error(`[session_bind_failed] 引擎 client 无 send 面，无法绑定会话：${engine.sessionPath}`)
     }
-    const mustPersist = this.probeGateEnabled && !existsSync(engine.sessionPath)
     let res: { success?: unknown; data?: { state?: { sessionId?: unknown; sessionFile?: unknown } | null } | null } | null | undefined
     try {
       res = (await this.bounded(send.call(client, { type: "open_session", sessionPath: engine.sessionPath }))) as typeof res
     } catch (err) {
-      // RPC 级失败（引擎拒绝/超时悬挂有界化）同归结构化码族，与 probe_gate_failed 同约定
+      // RPC 级失败（引擎拒绝/超时悬挂有界化）同归结构化码族 session_bind_failed
       const detail = err instanceof Error ? err.message : String(err)
       throw new Error(`[session_bind_failed] 会话绑定 open 调用失败（${engine.sessionPath}）：${detail.slice(0, 200)}`)
     }
@@ -1123,23 +1080,6 @@ export class EngineProcessManager {
         `[session_bind_failed] 会话绑定 open 未认领绑定路径（${engine.sessionPath}）：${JSON.stringify(res)?.slice(0, 300)}`,
       )
       throw refused ? withRefusal(err, String(refused.error), refused.errorData) : err
-    }
-    if (!mustPersist) return
-    // 有界等待绑定文件落盘（时钟可注入 now，等待步进走 probe.sleep 可注入；真实时钟
-    // 同步兜底，防注入时钟不走时死循环）
-    const deadline = this.now() + this.opts.bindPersistWaitMs
-    const realDeadline = Date.now() + this.opts.bindPersistWaitMs
-    while (!existsSync(engine.sessionPath) && this.now() < deadline && Date.now() < realDeadline) {
-      await this.probe.sleep(25)
-    }
-    if (!existsSync(engine.sessionPath)) {
-      log.warn("engine", "probe_gate", {
-        proj: engine.projectPath,
-        sess: engine.sessionPath,
-        step: "绑定会话文件未落盘",
-        waitedMs: this.opts.bindPersistWaitMs,
-      })
-      throw new Error(`[probe_gate_failed] 就绪门禁：会话绑定已认领但未落盘（${engine.sessionPath}）`)
     }
   }
 

@@ -31,7 +31,7 @@ export class FakeRpcClient implements EngineClientLike {
   /** send 永不落定（测健康守卫 ping 超时臂）。 */
   probeHang = false
   probeAttempts = 0
-  /** 会话绑定 open：认领成功但不写盘（t1 病态——口头认领；绑定文件是新建的才被门禁拦）。 */
+  /** 会话绑定 open：认领成功但不写盘（omo-ai 5.1.158 起引擎懒落盘：新会话首条消息前文件不存在）。 */
   bindClaimOnly = false
   /** 会话绑定 open：回垃圾响应（非规范结构）。 */
   bindOpenGarbage = false
