@@ -142,4 +142,5 @@ export const errors = {
   treeUnsupported: "当前网关未实现会话树通道",
   staleLeaf: "会话分支位置已变化，请重试切换",
   superseded: "有新消息排队，分支切换已让位，请回合结束后重试",
+  invalidMaxBytes: "读取上限无效（须为 1 字节到 2 MB 之间的整数）",
 } as const;

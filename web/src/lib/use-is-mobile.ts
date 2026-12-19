@@ -6,9 +6,15 @@ import { useEffect, useState } from "react";
 
 const MOBILE_QUERY = "(max-width: 1023.98px)";
 
+/** 无 window.matchMedia（SSR 渲染 / 极简测试环境）按非移动端处理 */
+function matchesNow(query: string): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia(query).matches : false;
+}
+
 export function useIsMobile(query: string = MOBILE_QUERY): boolean {
-  const [isMobile, setIsMobile] = useState(() => window.matchMedia(query).matches);
+  const [isMobile, setIsMobile] = useState(() => matchesNow(query));
   useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
     const mql = window.matchMedia(query);
     const onChange = (e: MediaQueryListEvent) => setIsMobile(e.matches);
     mql.addEventListener("change", onChange);

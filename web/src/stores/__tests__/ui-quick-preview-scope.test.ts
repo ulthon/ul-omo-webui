@@ -111,3 +111,71 @@ describe("会话范围只收已加载的消息", () => {
     expect(sessionStateHasOlder(useMessagesStore.getState().bySession["s-not-loaded"])).toBe(false);
   });
 });
+
+// ---- 2026-12-18 右栏路径列表：全量表（正文路径含目录 + 工具卡片路径）与去重 ----
+const { collectSessionLinks, collectStoredLinks, collectStreamingLinks, dedupeLinks } = await import("@/lib/quick-preview-scope");
+
+/** 助手消息里的工具调用条目（定格形态：content[].type=toolCall，arguments 为对象） */
+function toolEntry(id: string, parentId: string | null, name: string, args: unknown) {
+  return {
+    type: "message",
+    id,
+    parentId,
+    timestamp: "2026-12-18T00:00:00.000Z",
+    message: { role: "assistant", content: [{ type: "toolCall", id: `tc-${id}`, name, arguments: args }] },
+  };
+}
+
+describe("会话路径全量表 collectSessionLinks", () => {
+  const FULL = [
+    ...TAIL,
+    toolEntry("e3", "e2", "read", { path: "package.json" }),
+    toolEntry("e4", "e3", "grep", { pattern: "foo", path: "src" }),
+    entry("e5", "e4", "目录 /p1/assets/ 里再放 /p1/assets/a.png"),
+  ];
+
+  beforeEach(() => {
+    load(FULL, { hasMore: false, oldestId: "e1" });
+  });
+
+  test("正文全部路径（含目录）+ 路径类工具的 path 参数，按消息顺序；grep 的 path 不收", () => {
+    const links = collectSessionLinks(SID, PROJECT);
+    expect(links.map((l) => [l.display, l.source, l.shape])).toEqual([
+      ["/p1/assets/a.png", "text", "file"],
+      ["/p1/assets/b.png", "text", "file"],
+      ["package.json", "read", "file"],
+      ["/p1/assets/", "text", "directory"],
+      ["/p1/assets/a.png", "text", "file"],
+    ]);
+    expect(links[2].target).toEqual({ kind: "project", project: PROJECT, path: "package.json" });
+    expect(links[2].entryId).toBe("e3");
+    expect(links[3].preview).toBeNull();
+  });
+
+  test("预览层的会话范围视图不变：只收正文里可预览的（重复出现照收，与原行为一致）", () => {
+    expect(collectSessionPreviewItems(SID, PROJECT).map((it) => it.display)).toEqual(["/p1/assets/a.png", "/p1/assets/b.png", "/p1/assets/a.png"]);
+  });
+
+  test("去重按目标身份只留第一次出现；项目内与绝对路径身份不同", () => {
+    const links = collectSessionLinks(SID, PROJECT);
+    const deduped = dedupeLinks(links);
+    expect(deduped.map((l) => l.display)).toEqual(["/p1/assets/a.png", "/p1/assets/b.png", "package.json", "/p1/assets/"]);
+    expect(dedupeLinks([{ target: { kind: "project", project: "/p1", path: "a" }, display: "a" }, { target: { kind: "absolute", path: "/p1/a" }, display: "/p1/a" }])).toHaveLength(2);
+  });
+
+  test("定格条目与流式消息分开收：流式里的路径挂在 __streaming 条目下", () => {
+    useMessagesStore.setState((s) => ({
+      bySession: { ...s.bySession, [SID]: { ...s.bySession[SID], streamingMessage: { role: "assistant", content: [{ type: "text", text: "流式里提到 /p1/assets/s.png" }] } } },
+    }));
+    const st = useMessagesStore.getState().bySession[SID];
+    const stored = collectStoredLinks(st.entries, st.viewLeafId ?? null, st.leafId ?? null, PROJECT);
+    const streaming = collectStreamingLinks(st.streamingMessage, PROJECT);
+    expect(stored).toHaveLength(5);
+    expect(streaming.map((l) => [l.display, l.entryId])).toEqual([["/p1/assets/s.png", "__streaming"]]);
+    expect(collectSessionLinks(SID, PROJECT).map((l) => l.display).slice(-1)).toEqual(["/p1/assets/s.png"]);
+  });
+
+  test("数据未就绪返回 null", () => {
+    expect(collectSessionLinks("s-not-loaded", PROJECT)).toBeNull();
+  });
+});

@@ -6,7 +6,7 @@
 // 2026-12-01 聊天路径预览：新增 absolutePath 模式（项目外文件，走 /api/fs/abs/*，无 git 徽标，
 // 只读）；enableImageInline 扩展为“媒体内联”：位图 + 音频/视频原生播放器 + PDF iframe。
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Ban, FileText, FileWarning, ImageIcon, LoaderCircle } from "lucide-react";
+import { Ban, ChevronLeft, ChevronRight, FileText, FileWarning, ImageIcon, LoaderCircle } from "lucide-react";
 import { api, type FsAbsFileResponse, type FsFileResponse } from "@/lib/api";
 import { useUiStore } from "@/stores/ui";
 // tSnap：异步续体（promise 回调）取词用快照态；渲染期文本走 useT 响应式
@@ -25,6 +25,56 @@ import {
 /** 超过该长度的文本不做 Shiki 高亮（与聊天侧 markdown.tsx 同阈值） */
 const PREVIEW_HIGHLIGHT_MAX_CHARS = 10_000;
 
+/** 目录内切换（2026-12-19）：index 为当前文件在序列里的位置；inline=false 时头部不渲染按钮
+ *  （窄栈布局把按钮放到返回钮一行），预览区聚焦时的左右键仍生效 */
+export interface PreviewNavigation {
+  index: number;
+  total: number;
+  onShift: (delta: number) => void;
+  inline?: boolean;
+}
+
+const NAV_BTN =
+  "flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40";
+
+/** 上一个 / 下一个 + 计数（面板预览头部与窄栈返回行共用）；到头停，不循环 */
+export function PreviewNav({ index, total, onShift }: Pick<PreviewNavigation, "index" | "total" | "onShift">) {
+  const t = useT();
+  return (
+    <div className="flex shrink-0 items-center gap-0.5" data-testid="preview-nav">
+      <button
+        type="button"
+        onClick={() => onShift(-1)}
+        disabled={index <= 0}
+        aria-label={t("filePath.preview.prev")}
+        title={t("filePath.preview.prev")}
+        data-testid="preview-prev"
+        data-track="file-preview.nav"
+        data-track-detail="prev"
+        className={NAV_BTN}
+      >
+        <ChevronLeft className="size-4" />
+      </button>
+      <span className="font-mono text-xs tabular-nums text-muted-foreground" data-testid="preview-nav-counter">
+        {index + 1} / {total}
+      </span>
+      <button
+        type="button"
+        onClick={() => onShift(1)}
+        disabled={index >= total - 1}
+        aria-label={t("filePath.preview.next")}
+        title={t("filePath.preview.next")}
+        data-testid="preview-next"
+        data-track="file-preview.nav"
+        data-track-detail="next"
+        className={NAV_BTN}
+      >
+        <ChevronRight className="size-4" />
+      </button>
+    </div>
+  );
+}
+
 type PreviewState =
   | { kind: "loading" }
   | { kind: "error"; message: string }
@@ -37,9 +87,12 @@ export function FilePreview({
   renderActions,
   enableImageInline,
   absolutePath,
+  navigation,
 }: {
   project?: string;
   path: string;
+  /** 目录内切换（2026-12-19）：传入即渲染上一个 / 下一个与计数，预览区本身聚焦时左右键切换 */
+  navigation?: PreviewNavigation;
   /** 传入时渲染「插入引用」按钮（@ 选择器场景）；独立预览可不传 */
   onInsert?: (path: string) => void;
   /** 文件就绪后渲染额外面板动作（文件管理页「编辑」钮，任务 8）；缺省不渲染零波及 */
@@ -125,7 +178,26 @@ export function FilePreview({
   const mime = imageMimeOf(path);
 
   return (
-    <div data-testid="file-preview" className="flex min-h-0 flex-col gap-2">
+    <div
+      data-testid="file-preview"
+      tabIndex={navigation ? 0 : undefined}
+      onKeyDown={
+        navigation
+          ? (e) => {
+              // 只响应预览区自身的按键：焦点在内部控件（音频播放器等）时不抢
+              if (e.target !== e.currentTarget) return;
+              if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                navigation.onShift(-1);
+              } else if (e.key === "ArrowRight") {
+                e.preventDefault();
+                navigation.onShift(1);
+              }
+            }
+          : undefined
+      }
+      className="flex min-h-0 flex-col gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+    >
       <div className="flex shrink-0 items-center gap-2 border-b pb-2">
         <div className="flex min-w-0 flex-1 flex-col">
           <span data-testid="preview-path" className="flex items-center gap-1.5 font-mono text-xs" title={path}>
@@ -159,6 +231,7 @@ export function FilePreview({
             </span>
           )}
         </div>
+        {navigation && navigation.inline !== false && <PreviewNav index={navigation.index} total={navigation.total} onShift={navigation.onShift} />}
         {onInsert && state.kind === "file" && (
           <button
             type="button"

@@ -89,6 +89,19 @@ export function detectPath(token: string): DetectedPath | null {
   return null;
 }
 
+/**
+ * 宽松形态判定（2026-12-18 工具卡片路径）：工具参数里的 path 字段本身就是路径，不走裸文本的
+ * 歧义排除（单段 package.json、无扩展名的中间目录等都认）；只排除空白与 URL，按前缀定 kind。
+ */
+export function detectLoosePath(raw: string): DetectedPath | null {
+  const token = raw.trim();
+  if (token === "" || /\s/.test(token) || token.includes("://")) return null;
+  if (WINDOWS_RE.test(token)) return finalize(token, "windows");
+  if (HOME_RE.test(token)) return finalize(token, "home");
+  if (token.startsWith("/")) return finalize(token, "absolute");
+  return finalize(token, "relative");
+}
+
 /** 路径 token 切分边界：空白 + 引号/括号/中英文标点（ASCII 冒号不是边界：Windows 盘符需要它；
  *  全角冒号“：”必须是边界——中文句子“见下列文件：/root/x.jpg”无空格直接接路径时不能被并进 token） */
 const DELIMITER_CLASS = "\\s`\"'()<>\\[\\]{},，。;；！？、「」『』【】《》（）“”‘’…|：—～";

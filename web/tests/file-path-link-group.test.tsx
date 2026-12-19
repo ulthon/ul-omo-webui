@@ -183,7 +183,10 @@ test("切到会话范围且还有更早的消息：不自动往回翻历史（20
   const originalFetch = globalThis.fetch;
   const fetched: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL) => {
-    fetched.push(String(input));
+    const url = String(input);
+    fetched.push(url);
+    // 2026-12-18 起点击先 stat：告诉链接“是文件”，才走开预览
+    if (url.includes("/api/fs/abs/stat")) return new Response(JSON.stringify({ kind: "file", size: 1 }), { status: 200 });
     return new Response(JSON.stringify({ ok: true }), { status: 200 });
   }) as typeof fetch;
   try {
@@ -194,6 +197,8 @@ test("切到会话范围且还有更早的消息：不自动往回翻历史（20
       await act(async () => {
         link!.click();
       });
+      // stat 回来后才开预览：冲刷几轮宏任务
+      for (let i = 0; i < 5; i += 1) await act(async () => new Promise((r) => setTimeout(r, 0)));
       expect(useUiStore.getState().quickPreview?.session?.items.length).toBe(4);
       await act(async () => {
         useUiStore.getState().setQuickPreviewScope("session");

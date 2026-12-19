@@ -273,3 +273,25 @@ export function codeTextOf(args: unknown): string {
   if (typeof a.command === "string") return a.command;
   return "";
 }
+
+// ---- 路径参数工具（2026-12-18 卡片路径接入预览 / 右栏路径列表）----
+
+/** 参数就是路径的工具；glob/grep 头部显示的是搜索词，不接 */
+export const PATH_ARG_TOOLS = new Set(["read", "write", "edit", "multi_edit", "ls"]);
+
+/** 工具调用的路径参数（非路径类工具 / 异形 args / 空串返回 null）。args 允许是 JSON 字符串（流式中间态） */
+export function pathArgOf(name: string, args: unknown): string | null {
+  if (!PATH_ARG_TOOLS.has(name)) return null;
+  const a = argsRecord(typeof args === "string" ? safeParse(args) : args);
+  if (!a) return null;
+  const path = a.path;
+  return typeof path === "string" && path.trim() !== "" ? path : null;
+}
+
+function safeParse(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}

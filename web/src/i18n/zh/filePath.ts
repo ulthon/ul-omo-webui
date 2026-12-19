@@ -46,6 +46,16 @@ export const filePath = {
     rotateLeft: "左转 90 度",
     rotateRight: "右转 90 度",
   },
+  // 悬停小窗预览（聊天路径链接 / 工具卡片路径）
+  hover: {
+    clickToOpen: "点击打开预览",
+    clickToReveal: "点击定位到文件面板",
+    directory: "这是一个目录",
+    openFull: "内容较长，点击打开完整预览",
+    kindPdf: "PDF 文档",
+    kindAudio: "音频文件",
+    kindVideo: "视频文件",
+  },
   // 面板项目外模式（侧面板 / 全屏页共用）
   panel: {
     outsideProject: "项目外",

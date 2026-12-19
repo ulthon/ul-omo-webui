@@ -102,6 +102,7 @@ const SCANNED_CODES = [
   "invalid_last_opened_at",
   "invalid_leaf",
   "invalid_limit",
+  "invalid_max_bytes",
   "invalid_model",
   "invalid_name",
   "invalid_old_path",
@@ -221,12 +222,12 @@ beforeEach(() => {
 });
 
 describe("任务11 ApiError code → 词典键映射", () => {
-  test("映射恰好覆盖 server 扫描集（123 个：活扫 == 留痕清单 == 映射键集，含计数断言；平铺直编批 +invalid_ids/duplicate_ids；session-branching todo 3 +invalid_intent/invalid_leaf/tree_unsupported；task-10 缺陷 C +stale_leaf；笔记附件 +attachment_missing/invalid_attachments/note_attachment_not_found；输入框 chip 草稿 +invalid_chips；分支切换 A1 +invalid_retried_stale；计划暂停收尾 +plan_completed；分支切换 C2 +superseded）", () => {
+  test("映射恰好覆盖 server 扫描集（124 个：活扫 == 留痕清单 == 映射键集，含计数断言；平铺直编批 +invalid_ids/duplicate_ids；session-branching todo 3 +invalid_intent/invalid_leaf/tree_unsupported；task-10 缺陷 C +stale_leaf；笔记附件 +attachment_missing/invalid_attachments/note_attachment_not_found；输入框 chip 草稿 +invalid_chips；分支切换 A1 +invalid_retried_stale；计划暂停收尾 +plan_completed；分支切换 C2 +superseded；悬停小窗读文件 +invalid_max_bytes）", () => {
     const scanned = scanServerCodes();
     expect(scanned).toEqual(SCANNED_CODES);
-    expect(scanned).toHaveLength(123);
+    expect(scanned).toHaveLength(124);
     expect(Object.keys(ERROR_CODE_KEYS).sort()).toEqual(scanned);
-    expect(Object.keys(ERROR_CODE_KEYS)).toHaveLength(123);
+    expect(Object.keys(ERROR_CODE_KEYS)).toHaveLength(124);
   });
 
   test("每个映射键在 zh/en 双语目录均存在且为非空字符串", () => {

@@ -11,7 +11,9 @@
 import { lazy, Suspense, useMemo, useState } from "react";
 import { useMessagesStore } from "@/stores/messages";
 import type { WireMessage } from "@/lib/api";
+import { pathArgOf } from "./tool-card-data";
 import { codeTextOf, RESULT_PREVIEW_CHARS, diffTextOf, prettyJson, resultTextOf, summarizeToolCall } from "./tool-card-data";
+import { ToolPathLink } from "./tool-path-link";
 import { toolDurationLabel } from "./step-duration";
 import { useT } from "@/i18n/i18n";
 import { ChevronDown, CircleCheck, CircleX, Loader2, Wrench } from "lucide-react";
@@ -76,6 +78,8 @@ export function ToolCard({
   const summary = useMemo(() => summarizeToolCall(name, args, resultMessage), [name, args, resultMessage]);
   // 代码类展开态直读原始代码/命令文本（eval.code / bash.command），缺字段回落 prettyJson
   const codeText = summary.kind === "code" ? codeTextOf(args) : "";
+  // 头部路径接入预览（2026-12-18）：read/write/edit/multi_edit/ls 的 path 参数可点 + 悬停小窗
+  const pathArg = summary.kind === "path" ? pathArgOf(name, args) : null;
   const argsPretty = args == null ? "" : prettyJson(args);
   const clipped = !showFull && resultText.length > RESULT_PREVIEW_CHARS;
   // 结果含可解析的 unified diff 时默认切 diff 渲染（todo 19）：
@@ -106,7 +110,11 @@ export function ToolCard({
         )}
         {/* 摘要区（docs08-r4 任务 9）：主标正常字重 + 副标 muted 小字，纵向堆叠、各自截断 */}
         <span className="min-w-0 flex-1">
-          {summary.primary && <span className="block truncate text-xs text-foreground/90">{summary.primary}</span>}
+          {summary.primary && (
+            <span className="block truncate text-xs text-foreground/90">
+              {pathArg !== null ? <ToolPathLink path={pathArg} /> : summary.primary}
+            </span>
+          )}
           {summary.secondary && <span className="block truncate text-[11px] text-muted-foreground">{summary.secondary}</span>}
         </span>
         {durationLabel && (

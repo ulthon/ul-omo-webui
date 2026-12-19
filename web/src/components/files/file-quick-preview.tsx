@@ -9,7 +9,9 @@
 // 把原因分成 not_found / forbidden / server_error / decode / network 记诊断 warn（filePath/preview_failed，
 // 含类型、扩展名、项目内外、状态码、content-type、大小，不含路径全文），并按原因给文案；成功记 info。
 // 成败各记一条 fe.filePath/preview（track=filePath.preview，detail=ok/failed），诊断页点击统计可见比例。
-// 媒体档位不先读文本（省 2MB 读），直接给 src；文本档位走 fsFile/fsAbsFile，目录（not_a_file）→ 提示并转面板定位。
+// 媒体档位不先读文本（省 2MB 读），直接给 src；文本档位走 fsFile/fsAbsFile。失败一律在框内显示文案
+// （2026-12-18：不存在 / 无权限不再关弹框 toast，左右切换到被删的文件不中断）；目录（not_a_file）
+// 是点击先 stat 后的竞态兕底：提示并转面板定位。
 // shell 挂载一次，ui store quickPreview 驱动，seq 变化重挂载。
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -153,14 +155,12 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
     const ok = await copyText(display);
     showToast(ok ? t("filePath.preview.pathCopied") : t("filePath.preview.copyFailed"), ok ? "info" : "error");
   };
-  const notifyAndClose = useCallback(
-    (message: string, reveal: boolean) => {
-      close();
-      showToast(message);
-      if (reveal) requestFileReveal(item.target);
-    },
-    [close, showToast, requestFileReveal, item.target],
-  );
+  // 目录目标（竞态兕底）：关预览、提示、转面板定位
+  const revealDirectory = useCallback(() => {
+    close();
+    showToast(t("filePath.preview.isDirectory"));
+    requestFileReveal(item.target);
+  }, [close, showToast, requestFileReveal, item.target, t]);
   // 手机档头部两行（2026-12-04）：第一行 徽标 + 路径 + 关闭，第二行 切换 + 范围开关 + 操作；靠 order 排序，
   // 换行用 basis-full 的空占位（桌面 sm 起隐藏并 nowrap 回一行：切换、开关、徽标、路径、操作、关闭）。
   // 手机档切换钮 36px、间距 4px，给“只看本消息”开关、未加载提示小图标和三个操作钮留出一行的宽度
@@ -336,7 +336,7 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
           </button>
         </header>
         <div className="flex min-h-0 flex-1 flex-col overflow-auto p-2 sm:p-6" data-testid="file-quick-preview-content">
-          <PreviewBody key={`${req.seq}:${quickPreviewItemKey(req.items, req.index)}`} item={item} inlineSrc={urls.inline} onError={notifyAndClose} />
+          <PreviewBody key={`${req.seq}:${quickPreviewItemKey(req.items, req.index)}`} item={item} inlineSrc={urls.inline} onDirectory={revealDirectory} />
         </div>
       </div>
     </div>,
@@ -367,21 +367,21 @@ type MediaState = "loading" | "ok" | { failed: string };
 function PreviewBody({
   item,
   inlineSrc,
-  onError,
+  onDirectory,
 }: {
   item: QuickPreviewItem;
   inlineSrc: string;
-  onError: (message: string, reveal: boolean) => void;
+  onDirectory: () => void;
 }) {
   const t = useT();
   if (item.preview === "image" && sourceViewModeOf(item.display) === "svg") {
-    return <TextFileBody req={item} path={item.display} inlineSrc={inlineSrc} onError={onError} />;
+    return <TextFileBody req={item} path={item.display} inlineSrc={inlineSrc} onDirectory={onDirectory} />;
   }
   if (item.preview === "image") return <MediaBody req={item} kind="image" src={inlineSrc} decodeMsg={t("filePath.preview.decode")} alt={item.display} />;
   if (item.preview === "audio") return <MediaBody req={item} kind="audio" src={inlineSrc} decodeMsg={t("filePath.preview.browserCannotPlay")} name={item.display} />;
   if (item.preview === "video") return <MediaBody req={item} kind="video" src={inlineSrc} decodeMsg={t("filePath.preview.browserCannotPlay")} />;
   if (item.preview === "pdf") return <PdfBody src={inlineSrc} req={item} />;
-  return <TextFileBody req={item} path={item.display} inlineSrc={inlineSrc} onError={onError} />;
+  return <TextFileBody req={item} path={item.display} inlineSrc={inlineSrc} onDirectory={onDirectory} />;
 }
 
 /** 图片 / 音频 / 视频：浏览器原生加载；出错后探测原因、记诊断、按原因给文案 */
@@ -502,18 +502,18 @@ type TextState =
 
 const TEXT_HIGHLIGHT_MAX_CHARS = 10_000;
 
-/** 文本类：拉文本；html / markdown / svg 给「预览 / 源码」页签，其余只显示源码 */
+/** 文本类：拉文本；html / markdown / svg 给「预览 / 源码」页签，其余只显示源码。
+ *  失败在框内显示（不存在 / 无权限 / 服务端错 / 网络）；目录目标转面板定位 */
 function TextFileBody({
   req,
   path,
   inlineSrc,
-  onError,
+  onDirectory,
 }: {
   req: QuickPreviewItem;
   path: string;
   inlineSrc: string;
-  /** 目录 / 不存在等：提示并关闭（目录同时转面板定位） */
-  onError: (message: string, reveal: boolean) => void;
+  onDirectory: () => void;
 }) {
   const t = useT();
   const [startedAt] = useState(() => Date.now());
@@ -535,13 +535,13 @@ function TextFileBody({
         if (cancelled) return;
         if (err instanceof ApiError) {
           if (err.code === "not_a_file") {
-            onError(t("filePath.preview.isDirectory"), true);
+            onDirectory();
             return;
           }
           if (err.code === "not_found" || err.code === "path_escape") {
             const reason: FailReason = err.status === 403 ? "forbidden" : "not_found";
             reportFail(req, reason, { stage: "text", status: err.status, code: err.code });
-            onError(t(reason === "forbidden" ? "filePath.preview.forbidden" : "filePath.preview.notFound", { path }), false);
+            setState({ kind: "error", message: t(reason === "forbidden" ? "filePath.preview.forbidden" : "filePath.preview.notFound", { path }) });
             return;
           }
           reportFail(req, "server_error", { stage: "text", status: err.status, code: err.code });
@@ -555,7 +555,7 @@ function TextFileBody({
     return () => {
       cancelled = true;
     };
-  }, [req, path, onError, t, startedAt]);
+  }, [req, path, onDirectory, t, startedAt]);
 
   useEffect(() => {
     if (state.kind !== "file" || state.data.binary || state.data.truncated) return;

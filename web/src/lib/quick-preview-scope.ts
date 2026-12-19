@@ -6,13 +6,27 @@
 // 2026-12-11 起只收已加载的消息，不再为了预览自动往回翻历史（口径：界面只展示最近的数据，任何路径都
 // 不把整个会话拉进页面）。尾窗之外还有没加载的更早消息时，预览层按 sessionStateHasOlder 给出提示，
 // 不补缺；消息列表自己往回翻页加载了更早的消息后，预览层重收会话组，提示随之消失。
+// 2026-12-18 增补 collectSessionLinks：右栏「文件」页签顶部的路径列表用的全量表——助手正文里的全部路径
+// （含目录 / 无扩展名的）+ read/write/edit/multi_edit/ls 工具卡片上的路径；collectSessionPreviewItems
+// 退化为它的一张过滤视图（正文 + 可预览），行为不变。
 import { filterEntriesToPath } from "@/components/chat/branch-path-data";
-import { splitFilePaths } from "@/components/chat/path-detect";
-import { resolveFileTarget, type QuickPreviewItem } from "@/lib/file-target";
+import { detectLoosePath, splitFilePaths, type DetectedPath, type PathPreview } from "@/components/chat/path-detect";
+import { pathArgOf } from "@/components/chat/tool-card-data";
+import { resolveFileTarget, type FileTarget, type QuickPreviewItem } from "@/lib/file-target";
 import type { WireEntry, WireMessage, WirePart } from "@/lib/api";
 import { useMessagesStore, type SessionMessages } from "@/stores/messages";
 
 const STREAMING_ENTRY_ID = "__streaming";
+
+/** 右栏路径列表的一条：来源 source 为 "text"（助手正文）或工具名；shape 是字面形态（file / directory / unknown） */
+export interface SessionPathLink {
+  target: FileTarget;
+  display: string;
+  preview: PathPreview | null;
+  shape: DetectedPath["target"];
+  entryId: string;
+  source: string;
+}
 
 /** 与 message-bubble.isRenderableEntry 同判：带 id 的 message 条目且 role 为字符串 */
 function isRenderableEntry(entry: WireEntry): entry is WireEntry & { id: string } {
@@ -27,33 +41,96 @@ function partsOf(message: WireMessage | null | undefined): WirePart[] {
   return Array.isArray(content) ? content : [];
 }
 
-function pushPaths(parts: WirePart[], entryId: string, project: string | null, out: QuickPreviewItem[]): void {
+/** 正文路径：所有能识别的路径段（含目录 / 无扩展名，它们没预览档位但能定位） */
+function pushTextPaths(parts: WirePart[], entryId: string, project: string | null, out: SessionPathLink[]): void {
   for (const part of parts) {
     if (part.type !== "text" || typeof part.text !== "string") continue;
     for (const seg of splitFilePaths(part.text)) {
-      if (seg.type !== "path" || seg.info.preview === null) continue;
+      if (seg.type !== "path") continue;
       const target = resolveFileTarget(seg.value, seg.info.kind, project);
       if (target === null) continue;
-      out.push({ target, display: seg.value, preview: seg.info.preview, entryId });
+      out.push({ target, display: seg.value, preview: seg.info.preview, shape: seg.info.target, entryId, source: "text" });
     }
   }
 }
 
-/**
- * 会话范围的可预览路径表（当前已加载的消息）。返回 null = 会话数据未就绪（store 里没有该会话）。
- */
-export function collectSessionPreviewItems(sessionId: string, project: string | null): QuickPreviewItem[] | null {
-  const state = useMessagesStore.getState().bySession[sessionId];
-  if (state === undefined) return null;
-  const { windowEntries } = filterEntriesToPath(state.entries, state.viewLeafId ?? null, state.leafId ?? null, isRenderableEntry);
-  const out: QuickPreviewItem[] = [];
+/** 工具卡片路径：read/write/edit/multi_edit/ls 的 path 参数（宽松形态判定：参数本身就是路径） */
+function pushToolPaths(parts: WirePart[], entryId: string, project: string | null, out: SessionPathLink[]): void {
+  for (const part of parts) {
+    if (part.type !== "toolCall") continue;
+    const raw = pathArgOf(String(part.name ?? ""), part.arguments);
+    if (raw === null) continue;
+    const info = detectLoosePath(raw);
+    if (info === null) continue;
+    const target = resolveFileTarget(raw, info.kind, project);
+    if (target === null) continue;
+    out.push({ target, display: raw, preview: info.preview, shape: info.target, entryId, source: String(part.name) });
+  }
+}
+
+function pushAll(parts: WirePart[], entryId: string, project: string | null, out: SessionPathLink[]): void {
+  pushTextPaths(parts, entryId, project, out);
+  pushToolPaths(parts, entryId, project, out);
+}
+
+/** 当前分支路径上已定格条目里的路径（不含流式消息）——右栏列表按 entries 引用做记忆 */
+export function collectStoredLinks(
+  entries: WireEntry[],
+  viewLeafId: string | null,
+  leafId: string | null,
+  project: string | null,
+): SessionPathLink[] {
+  const { windowEntries } = filterEntriesToPath(entries, viewLeafId, leafId, isRenderableEntry);
+  const out: SessionPathLink[] = [];
   for (const entry of windowEntries) {
     if (entry.type !== "message" || typeof entry.id !== "string") continue;
     const msg = entry.message as WireMessage | undefined;
     if (msg?.role !== "assistant") continue;
-    pushPaths(partsOf(msg), entry.id, project, out);
+    pushAll(partsOf(msg), entry.id, project, out);
   }
-  pushPaths(partsOf(state.streamingMessage), STREAMING_ENTRY_ID, project, out);
+  return out;
+}
+
+/** 流式中的助手消息里的路径 */
+export function collectStreamingLinks(streaming: WireMessage | null, project: string | null): SessionPathLink[] {
+  const out: SessionPathLink[] = [];
+  pushAll(partsOf(streaming), STREAMING_ENTRY_ID, project, out);
+  return out;
+}
+
+/**
+ * 会话里已加载的全部路径表（当前分支 + 流式）。返回 null = 会话数据未就绪（store 里没有该会话）。
+ */
+export function collectSessionLinks(sessionId: string, project: string | null): SessionPathLink[] | null {
+  const state = useMessagesStore.getState().bySession[sessionId];
+  if (state === undefined) return null;
+  const out = collectStoredLinks(state.entries, state.viewLeafId ?? null, state.leafId ?? null, project);
+  out.push(...collectStreamingLinks(state.streamingMessage, project));
+  return out;
+}
+
+/** 去重：同一路径（目标身份）只保留第一次出现 */
+export function dedupeLinks(links: readonly SessionPathLink[]): SessionPathLink[] {
+  const seen = new Set<string>();
+  return links.filter((l) => {
+    const key = l.target.kind === "project" ? `p|${l.target.project}|${l.target.path}` : `a|${l.target.path}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/**
+ * 会话范围的可预览路径表（当前已加载的消息；正文来源 + 可预览档位）。返回 null = 会话数据未就绪。
+ */
+export function collectSessionPreviewItems(sessionId: string, project: string | null): QuickPreviewItem[] | null {
+  const links = collectSessionLinks(sessionId, project);
+  if (links === null) return null;
+  const out: QuickPreviewItem[] = [];
+  for (const l of links) {
+    if (l.source !== "text" || l.preview === null) continue;
+    out.push({ target: l.target, display: l.display, preview: l.preview, entryId: l.entryId });
+  }
   return out;
 }
 

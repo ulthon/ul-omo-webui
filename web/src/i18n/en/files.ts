@@ -39,6 +39,15 @@ export const files = {
   preview: {
     empty: "Select a file to preview",
   },
+  // Top of the files tab: path list from the loaded messages of this session (2026-12-18)
+  sessionPaths: {
+    title: "Files mentioned in this session",
+    count: "{n}",
+    empty: "No file paths in the loaded messages",
+    dedupe: "Dedupe",
+    dedupeHint: "List each path only at its first occurrence",
+    olderUnloaded: "Older messages are not loaded, so files in them are not listed",
+  },
   edit: {
     button: "Edit",
     backAria: "Back to preview",

@@ -7,7 +7,7 @@
 //   GET /api/fs/abs/stat  ?path=          → {path, real, kind: file|directory|other, size, mtimeNs}
 //   GET /api/fs/abs/list  ?path=          → {path, real, entries:[{name,type,size,mtime}]}（形状同 /api/fs/tree；
 //                                            目录不可读 200 + error:"eacces"，口径同 browse）
-//   GET /api/fs/abs/file  ?path=          → 文本 JSON（形状同 /api/fs/file 去 project；2MB 截断；二进制 content=null）
+//   GET /api/fs/abs/file  ?path=&maxBytes= → 文本 JSON（形状同 /api/fs/file 去 project；缺省 2MB 截断，maxBytes 可调小；二进制 content=null）
 //   GET /api/fs/abs/raw   ?path=&inline=1 → 字节流（fs-stream：Range 206；inline 仅可内联类型，其余 attachment+sandbox）
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -15,7 +15,7 @@ import { Hono, type Context } from "hono";
 import { ApiError, route } from "./http";
 import type { ApiDeps } from "./deps";
 import { resolveAbsoluteFsPath } from "./paths";
-import { fsErrorCode, readTextPayload } from "./routes-fs";
+import { fsErrorCode, parseMaxBytes, readTextPayload } from "./routes-fs";
 import { fileStreamResponse } from "./fs-stream";
 
 type DirentLike = {
@@ -93,7 +93,7 @@ export function createFsAbsRoutes(deps: ApiDeps): Hono {
     if (!st.isFile()) {
       throw new ApiError(400, "not_a_file", `路径不是常规文件：${path}`);
     }
-    return c.json({ path, real, ...(await readTextPayload(real, st)) });
+    return c.json({ path, real, ...(await readTextPayload(real, st, parseMaxBytes(c.req.query("maxBytes")))) });
   }));
 
   // 字节流：inline=1 且可内联类型 → inline（<img>/<video>/<audio>/iframe 预览），其余 attachment+sandbox；

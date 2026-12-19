@@ -32,15 +32,16 @@ import { useActiveProject } from "@/stores/sessions";
 import { FileTree } from "@/components/file-tree/file-tree";
 import { dirsAfterOp, parentOf, useFileTreeController, type FsOpPlan } from "@/components/file-tree/file-tree-controller";
 import { invalidateGitStatusCache } from "@/components/file-tree/preview-git-badge";
-import { FilePreview } from "@/components/file-tree/file-preview";
+import { FilePreview, PreviewNav, type PreviewNavigation } from "@/components/file-tree/file-preview";
 import { FileEditor } from "@/components/files/file-editor";
 import { NarrowStack } from "@/components/files/narrow-stack";
+import { SessionPathList } from "@/components/files/session-path-list";
 import { QuickOpen } from "@/components/files/quick-open";
 import { editBlockReasonKey, isEditableFile } from "@/components/files/edit-eligibility";
 import { DeleteConfirmDialog, FsConflictDialog, FsMoveDialog } from "@/components/files/fs-dialogs";
 import { InlineRenameInput } from "@/components/files/inline-rename";
 import { extractDropFiles, useDragDropUpload } from "@/components/files/drop-upload";
-import { OutsideBreadcrumb, OutsideDownloadAction, OutsideList, OutsideToolbar, useOutsideFiles } from "@/components/files/outside-files";
+import { joinAbs, OutsideBreadcrumb, OutsideDownloadAction, OutsideList, OutsideToolbar, useOutsideFiles } from "@/components/files/outside-files";
 import {
   RAIL_FILES_LIST_DEFAULT,
   RAIL_FILES_LIST_MAX,
@@ -993,6 +994,35 @@ export function RailFilesPanel() {
       })}
     </>
   );
+  // 面板预览的目录内切换（2026-12-19）：当前面包屑目录下的文件按列表现有顺序（目录不进序列），到头停；
+  // 列表还在加载 / 加载失败时没有序列（按钮不渲染）。项目外模式按 outside.dir 下的文件。切换走列表行
+  // 同一通路（选中 + openSeq 自增 + 树定位），编辑态脏态守卫也在那条通路里
+  const dirFiles = useMemo(() => {
+    if (inOutside) {
+      const base = outside.outside?.dir ?? "/";
+      return outside.entries ? outside.entries.filter((e) => e.type !== "directory").map((e) => joinAbs(base, e.name)) : null;
+    }
+    return sorted ? sorted.filter((e) => e.type !== "directory").map((e) => joinRel(dir, e.name)) : null;
+  }, [inOutside, outside.outside?.dir, outside.entries, sorted, dir]);
+  const currentSelected = inOutside ? outsideSelected : selected;
+  const selectedIndex = dirFiles !== null && currentSelected !== null ? dirFiles.indexOf(currentSelected) : -1;
+  const shiftPreview = (delta: number) => {
+    if (dirFiles === null || selectedIndex < 0) return;
+    const next = dirFiles[selectedIndex + delta];
+    if (next === undefined) return;
+    if (inOutside) {
+      const name = next.slice(next.lastIndexOf("/") + 1);
+      outside.openEntry({ name, type: "file", size: null, mtime: null });
+      // 窄栈推入靠 selectionKey 变化：项目外模式的键也带 openSeq，切回刚看过的文件时同样重新推入
+      setOpenSeq((n) => n + 1);
+      return;
+    }
+    onQuickOpenPath(next);
+  };
+  const navigation: PreviewNavigation | undefined =
+    dirFiles !== null && selectedIndex >= 0
+      ? { index: selectedIndex, total: dirFiles.length, onShift: shiftPreview, inline: layout !== "stacked" }
+      : undefined;
   // 项目外模式：列表换只读绝对路径列表；树照旧渲染当前项目
   const listPane = inOutside ? (
     <OutsideList
@@ -1012,6 +1042,7 @@ export function RailFilesPanel() {
         key={outsideSelected}
         path={outsideSelected}
         absolutePath={outsideSelected}
+        navigation={navigation}
         renderActions={() => <OutsideDownloadAction path={outsideSelected ?? ""} />}
         enableImageInline
       />
@@ -1024,7 +1055,7 @@ export function RailFilesPanel() {
     editingPath === selected ? (
       <FileEditor key={selected} project={project} path={selected} dirtyRef={editDirtyRef} onBack={leaveEdit} onSave={saveEditingFile} />
     ) : (
-      <FilePreview key={selected} project={project} path={selected} renderActions={editAction} enableImageInline />
+      <FilePreview key={selected} project={project} path={selected} navigation={navigation} renderActions={editAction} enableImageInline />
     )
   ) : (
     <div className="flex flex-1 items-center justify-center p-2 text-sm text-muted-foreground">
@@ -1079,7 +1110,7 @@ export function RailFilesPanel() {
   const stackSelectionKey = inOutside
     ? outsideSelected === null
       ? null
-      : `${outsideSelected}#${fileRevealSeq}`
+      : `${outsideSelected}#${fileRevealSeq}#${openSeq}`
     : selected === null
       ? null
       : `${selected}#${openSeq}`;
@@ -1092,6 +1123,8 @@ export function RailFilesPanel() {
 
   return (
     <div ref={rootRef} data-testid="rail-files-panel" data-layout={layout} className="flex h-full min-h-0 flex-col" {...drop.dragHandlers}>
+      {/* 会话路径列表（2026-12-18）：已加载消息里的文件路径总览，各布局档都在最顶部 */}
+      <SessionPathList />
       {layout === "stacked" ? (
         project || inOutside ? (
           // 窄档单列推入式（files-ux-revamp 任务 5）：list -> preview -> edit 三层由
@@ -1103,6 +1136,7 @@ export function RailFilesPanel() {
             toolbar={activeToolbar}
             list={stackedListPane}
             preview={previewContent}
+            previewTools={navigation ? <PreviewNav index={navigation.index} total={navigation.total} onShift={navigation.onShift} /> : undefined}
             editing={editingPath !== null && selected !== null}
             selectionKey={stackSelectionKey}
             onBackGuard={guardDirty}

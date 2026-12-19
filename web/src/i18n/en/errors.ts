@@ -140,4 +140,5 @@ export const errors = {
   treeUnsupported: "The current gateway does not implement the session tree channel",
   staleLeaf: "The branch position changed; please retry the switch",
   superseded: "A new message is queued; the branch switch gave way. Retry after the turn ends",
+  invalidMaxBytes: "Invalid read limit (must be an integer between 1 byte and 2 MB)",
 } as const;

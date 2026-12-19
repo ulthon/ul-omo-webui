@@ -114,6 +114,8 @@ vi.mock("@/lib/api", () => {
 let activeProjectMock: string | null = null;
 vi.mock("@/stores/sessions", () => ({
   useActiveProject: () => activeProjectMock,
+  // 会话路径列表（2026-12-18）读选中会话；本文件不覆盖该列表，给空会话即渲染空态头部
+  useSessionsStore: () => null,
 }));
 
 // code-mirror-loader mock（files-ux-revamp 任务 5）：X2 用例进入编辑层，
@@ -556,5 +558,103 @@ describe("聊天路径定位（2026-12-01 聊天路径预览）：ui store fileR
     await reveal({ kind: "project", project: "/repo/alpha", path: "README.md" });
     await waitFor(() => q("[data-testid='rail-files-outside-badge']") === null, "back to project");
     await waitFor(() => q("[data-testid='preview-path']")?.textContent?.includes("README.md") ?? false, "preview README");
+  });
+});
+
+// 面板预览的目录内切换（2026-12-19）：面包屑当前目录下的文件按列表顺序，上一个 / 下一个 + 计数，到头停；
+// 窄栈布局按钮在返回钮一行，预览区自身聚焦时左右键切换；项目外模式同理。环境与辅助同上。
+describe("面板预览目录内切换", () => {
+  async function revealLocal(target: { kind: "project"; project: string; path: string } | { kind: "absolute"; path: string }): Promise<void> {
+    const { useUiStore } = await import("@/stores/ui");
+    await act(async () => {
+      useUiStore.getState().requestFileReveal(target);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+
+  test("项目内：按列表顺序切换、到头停；左右键只在预览区聚焦时生效；切换后窄栈仍在预览层", async () => {
+    apiState.treeEntries = [
+      { name: "src", type: "directory" },
+      { name: "README.md", type: "file" },
+      { name: "b.txt", type: "file" },
+      { name: "a.txt", type: "file" },
+    ];
+    await renderPanelDirectly();
+    await clickButton("rail-files-row-name-README.md");
+    await waitFor(() => q("[data-testid='preview-path']")?.textContent?.includes("README.md") ?? false, "preview README");
+    // 目录不进序列：a.txt、b.txt、README.md 三个文件，README 在最后
+    expect(q("[data-testid='preview-nav-counter']")?.textContent).toBe("3 / 3");
+    expect((q("[data-testid='preview-next']") as HTMLButtonElement).disabled).toBe(true);
+    expect((q("[data-testid='preview-prev']") as HTMLButtonElement).disabled).toBe(false);
+    // 窄栈布局：按钮在返回钮一行（预览头部不重复渲染）
+    expect(all("[data-testid='preview-nav']")).toHaveLength(1);
+    expect(q("[data-testid='rail-files-narrow-stack-back']")?.parentElement?.querySelector("[data-testid='preview-nav']")).not.toBeNull();
+
+    await clickButton("preview-prev");
+    await waitFor(() => q("[data-testid='preview-path']")?.textContent?.includes("b.txt") ?? false, "prev to b.txt");
+    expect(q("[data-testid='preview-nav-counter']")?.textContent).toBe("2 / 3");
+    expect(q("[data-testid='rail-files-narrow-stack']")?.getAttribute("data-level")).toBe("preview");
+
+    // 预览区自身聚焦时的左右键：ArrowLeft 到 a.txt（到头），ArrowRight 回 b.txt（FilePreview 按选中重挂载，每次重新取节点）
+    const previewEl = () => q("[data-testid='file-preview']") as HTMLElement;
+    expect(previewEl().tabIndex).toBe(0);
+    await act(async () => {
+      previewEl().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    });
+    await waitFor(() => q("[data-testid='preview-path']")?.textContent?.includes("a.txt") ?? false, "ArrowLeft to a.txt");
+    expect(q("[data-testid='preview-nav-counter']")?.textContent).toBe("1 / 3");
+    await act(async () => {
+      previewEl().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(q("[data-testid='preview-path']")?.textContent).toContain("a.txt");
+    await act(async () => {
+      previewEl().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    await waitFor(() => q("[data-testid='preview-path']")?.textContent?.includes("b.txt") ?? false, "ArrowRight to b.txt");
+    // 焦点在预览区内部控件上的按键不抢
+    await act(async () => {
+      previewEl().querySelector("[data-testid='preview-path']")?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(q("[data-testid='preview-path']")?.textContent).toContain("b.txt");
+
+    // 切换与点列表行同一通路：返回列表层后选中行跟着是 b.txt
+    await clickButton("rail-files-narrow-stack-back");
+    expect(q("[data-testid='rail-files-narrow-stack']")?.getAttribute("data-level")).toBe("list");
+  });
+
+  test("目录里只有它一个文件：计数 1 / 1，两头都禁用", async () => {
+    apiState.treeEntries = [{ name: "README.md", type: "file" }];
+    await renderPanelDirectly();
+    await revealLocal({ kind: "project", project: "/repo/alpha", path: "README.md" });
+    await waitFor(() => q("[data-testid='preview-path']")?.textContent?.includes("README.md") ?? false, "preview README");
+    expect(q("[data-testid='preview-nav']")?.textContent).toBe("1 / 1");
+    expect((q("[data-testid='preview-prev']") as HTMLButtonElement).disabled).toBe(true);
+    expect((q("[data-testid='preview-next']") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  test("项目外模式：按 outside.dir 下的文件顺序切换", async () => {
+    apiState.absEntries = [
+      { name: "note.txt", type: "file", size: 3, mtime: 1 },
+      { name: "z.txt", type: "file", size: 1, mtime: 1 },
+      { name: "sub", type: "directory", size: 0, mtime: 0 },
+    ];
+    await renderPanelDirectly();
+    await revealLocal({ kind: "absolute", path: "/tmp/outside/note.txt" });
+    await waitFor(() => q("[data-testid='preview-path']")?.textContent?.includes("note.txt") ?? false, "outside preview");
+    expect(q("[data-testid='preview-nav-counter']")?.textContent).toBe("1 / 2");
+    expect((q("[data-testid='preview-prev']") as HTMLButtonElement).disabled).toBe(true);
+    await clickButton("preview-next");
+    await waitFor(() => q("[data-testid='preview-path']")?.textContent?.includes("z.txt") ?? false, "next to z.txt");
+    expect(q("[data-testid='preview-nav-counter']")?.textContent).toBe("2 / 2");
+    expect((q("[data-testid='preview-next']") as HTMLButtonElement).disabled).toBe(true);
+    expect(q("[data-testid='preview-outside-badge']")).not.toBeNull();
   });
 });

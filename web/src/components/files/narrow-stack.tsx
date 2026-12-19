@@ -28,6 +28,7 @@ export function NarrowStack({
   toolbar,
   list,
   preview,
+  previewTools,
   editing,
   selectionKey,
   // onBackGuard 为宿主未来用途透传，预览->列表只读返回不消费：不参与渲染派生，
@@ -40,6 +41,8 @@ export function NarrowStack({
   toolbar: ReactNode;
   list: ReactNode;
   preview: ReactNode;
+  /** 预览层返回钮同一行右侧的工具区（2026-12-19 面板预览目录内切换的上一个 / 下一个） */
+  previewTools?: ReactNode;
   editing: boolean;
   /** 宿主复合键 `${selected}#${openSeq}`，见文件头契约说明；null = 未选中 */
   selectionKey: string | null;
@@ -73,7 +76,7 @@ export function NarrowStack({
       {level === "preview" && (
         <>
           {breadcrumb}
-          <div className="shrink-0">
+          <div className="flex shrink-0 items-center justify-between">
             <button
               type="button"
               data-testid={`${testId}-back`}
@@ -84,6 +87,7 @@ export function NarrowStack({
             >
               <ArrowLeft className="size-4" aria-hidden />
             </button>
+            {previewTools}
           </div>
           <div data-testid={`${testId}-preview`} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
             {preview}

@@ -46,6 +46,16 @@ export const filePath = {
     rotateLeft: "Rotate 90° left",
     rotateRight: "Rotate 90° right",
   },
+  // Hover preview (chat path links / tool card paths)
+  hover: {
+    clickToOpen: "Click to open preview",
+    clickToReveal: "Click to reveal in the file panel",
+    directory: "This is a directory",
+    openFull: "Longer content; click to open the full preview",
+    kindPdf: "PDF document",
+    kindAudio: "Audio file",
+    kindVideo: "Video file",
+  },
   // Panel outside-project mode (shared by side panel and full page)
   panel: {
     outsideProject: "Outside project",

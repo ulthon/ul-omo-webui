@@ -9,6 +9,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { createFsAbsRoutes } from "../src/api/routes-fs-abs";
+import { FILE_MAX_BYTES, parseMaxBytes } from "../src/api/routes-fs";
 import { parseRangeHeader } from "../src/api/fs-stream";
 import type { ApiDeps } from "../src/api/deps";
 
@@ -144,6 +145,33 @@ describe("GET /api/fs/abs/file", () => {
       const dir = await buildApp().request(abs(`file?path=${encodeURIComponent(join(root, "d"))}`));
       expect(dir.status).toBe(400);
       expect(await errCode(dir)).toBe("not_a_file");
+    } finally {
+      cleanup(root);
+    }
+  });
+
+  // 2026-12-18 悬停小窗预览：maxBytes 只读前缀（与 /api/fs/file 共用 parseMaxBytes / readTextPayload）
+  test("maxBytes：只回前缀且 truncated=true、size 仍是完整大小；缺省整读；越界 / 非整数 → 400 invalid_max_bytes", async () => {
+    const root = makeRoot("fs-abs-file-max-");
+    try {
+      writeFileSync(join(root, "big.txt"), "0123456789");
+      const cut = await buildApp().request(abs(`file?path=${encodeURIComponent(join(root, "big.txt"))}&maxBytes=4`));
+      expect(cut.status).toBe(200);
+      const cb = (await cut.json()) as { content: string; binary: boolean; truncated: boolean; size: number };
+      expect(cb).toMatchObject({ content: "0123", binary: false, truncated: true, size: 10 });
+
+      const whole = await buildApp().request(abs(`file?path=${encodeURIComponent(join(root, "big.txt"))}&maxBytes=10`));
+      expect(((await whole.json()) as { truncated: boolean }).truncated).toBe(false);
+
+      for (const bad of ["0", "-1", "1.5", "abc", String(FILE_MAX_BYTES + 1)]) {
+        const res = await buildApp().request(abs(`file?path=${encodeURIComponent(join(root, "big.txt"))}&maxBytes=${bad}`));
+        expect(res.status).toBe(400);
+        expect(await errCode(res)).toBe("invalid_max_bytes");
+      }
+      expect(parseMaxBytes(undefined)).toBe(FILE_MAX_BYTES);
+      expect(parseMaxBytes("1")).toBe(1);
+      expect(parseMaxBytes(String(FILE_MAX_BYTES))).toBe(FILE_MAX_BYTES);
+      expect(() => parseMaxBytes("0")).toThrow();
     } finally {
       cleanup(root);
     }

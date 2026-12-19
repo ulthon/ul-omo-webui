@@ -14,16 +14,17 @@ import { ApiError, route } from "./http";
 import type { ApiDeps } from "./deps";
 import { resolveInsideProject, validateProjectInput } from "./paths";
 
-const FILE_MAX_BYTES = 2 * 1024 * 1024;
+export const FILE_MAX_BYTES = 2 * 1024 * 1024;
 
-/** 文本读取体（/api/fs/file 与 /api/fs/abs/file 共用）：按 stat 快照读至多 FILE_MAX_BYTES
- *  （截断时只读前段，不整载大文件），前 8000 字节 NUL 探测二进制则 content=null。 */
+/** 文本读取体（/api/fs/file 与 /api/fs/abs/file 共用）：按 stat 快照读至多 maxBytes（缺省 FILE_MAX_BYTES；
+ *  截断时只读前段，不整载大文件），前 8000 字节 NUL 探测二进制则 content=null。 */
 export async function readTextPayload(
   real: string,
   stat: { size: bigint; mtimeNs: bigint },
+  maxBytes: number = FILE_MAX_BYTES,
 ): Promise<{ size: number; mtimeNs: string; truncated: boolean; binary: boolean; content: string | null }> {
-  const truncated = Number(stat.size) > FILE_MAX_BYTES;
-  const readLen = truncated ? FILE_MAX_BYTES : Number(stat.size);
+  const truncated = Number(stat.size) > maxBytes;
+  const readLen = truncated ? maxBytes : Number(stat.size);
   const bytes = new Uint8Array(readLen);
   if (readLen > 0) {
     const fh = await open(real, "r");
@@ -47,6 +48,15 @@ export async function readTextPayload(
     binary,
     content: binary ? null : new TextDecoder().decode(bytes),
   };
+}
+
+/** 读文件端点的 maxBytes 查询参数（2026-12-18 悬停小窗预览）：缺省整读上限；须为 1..FILE_MAX_BYTES
+ *  的整数，否则 400 invalid_max_bytes。 */
+export function parseMaxBytes(raw: string | undefined): number {
+  if (raw === undefined) return FILE_MAX_BYTES;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > FILE_MAX_BYTES) throw new ApiError(400, "invalid_max_bytes", `maxBytes 须为 1..${FILE_MAX_BYTES} 的整数`);
+  return n;
 }
 
 type DirentLike = {
@@ -180,7 +190,7 @@ export function createFsRoutes(deps: ApiDeps, browseHome?: string): Hono {
     if (!stat.isFile()) {
       throw new ApiError(400, "not_a_file", `路径不是常规文件：${path}`);
     }
-    return c.json({ project, path, ...(await readTextPayload(real, stat)) });
+    return c.json({ project, path, ...(await readTextPayload(real, stat, parseMaxBytes(c.req.query("maxBytes")))) });
   }));
 
   // 目录浏览（todo 7，W5 todo 14 放开）：添加项目弹框消费。单层列出子目录（不递归，

@@ -257,7 +257,7 @@ describe("FileQuickPreview", () => {
     }
   });
 
-  test("文本拉取：目录（not_a_file）→ 提示并转面板定位后关闭；不存在 → 提示后关闭；服务端 500 → 带错误码文案", async () => {
+  test("文本拉取：目录（not_a_file）→ 提示并转面板定位后关闭；不存在 → 框内提示、不关闭不弹 toast（2026-12-18）；服务端 500 → 带错误码文案", async () => {
     const root = await mount();
     try {
       routes.push({ match: (u) => u.includes("/api/fs/file?") && u.includes("docs"), res: { status: 400, body: { error: { code: "not_a_file", message: "dir" } } } });
@@ -267,11 +267,13 @@ describe("FileQuickPreview", () => {
       expect(useUiStore.getState().quickPreview).toBeNull();
       expect(useUiStore.getState().notifications.some((n) => n.text.includes("目录"))).toBe(true);
 
+      const notificationsBefore = useUiStore.getState().notifications.length;
       routes.length = 0;
       routes.push({ match: (u) => u.includes("/api/fs/abs/file?") && u.includes("nope"), res: { status: 404, body: { error: { code: "not_found", message: "x" } } } });
       await open({ kind: "absolute", path: "/nope/x.txt" }, "/nope/x.txt", "text");
-      await waitFor(() => useUiStore.getState().quickPreview === null, "closed on 404");
-      expect(useUiStore.getState().notifications.some((n) => n.text.includes("/nope/x.txt"))).toBe(true);
+      await waitFor(() => (q("[data-testid='file-quick-preview-error']")?.textContent ?? "").includes("/nope/x.txt"), "not found copy in box");
+      expect(useUiStore.getState().quickPreview).not.toBeNull();
+      expect(useUiStore.getState().notifications.length).toBe(notificationsBefore);
 
       routes.length = 0;
       routes.push({ match: (u) => u.includes("/api/fs/abs/file?") && u.includes("boom"), res: { status: 500, body: { error: { code: "internal", message: "boom" } } } });

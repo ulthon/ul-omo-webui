@@ -113,6 +113,8 @@ export const ERROR_CODE_KEYS: Record<string, MessageKey> = {
   stale_leaf: "errors.staleLeaf",
   // 分支切换第二批 C2（2026-12-17）：启动期持有的导航被排队 prompt 抢占（prompt 优先）
   superseded: "errors.superseded",
+  // 读文件端点 maxBytes 参数越界（2026-12-18 悬停小窗预览）
+  invalid_max_bytes: "errors.invalidMaxBytes",
   purge_requires_deleted: "errors.purgeRequiresDeleted",
   rebind_conflict: "errors.rebindConflict",
   schedule_limit: "errors.scheduleLimit",

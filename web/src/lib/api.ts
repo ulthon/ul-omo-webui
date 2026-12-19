@@ -1307,8 +1307,11 @@ export const api = {
     if (path) qs.set("path", path);
     return request(`/api/fs/tree?${qs.toString()}`);
   },
-  async fsFile(project: string, path: string): Promise<FsFileResponse> {
-    return request(`/api/fs/file?project=${encodeURIComponent(project)}&path=${encodeURIComponent(path)}`);
+  /** 读文本（2MB 截断）；opts.maxBytes 调小读取上限（悬停小窗只取开头，2026-12-18） */
+  async fsFile(project: string, path: string, opts?: { maxBytes?: number }): Promise<FsFileResponse> {
+    const qs = new URLSearchParams({ project, path });
+    if (opts?.maxBytes !== undefined) qs.set("maxBytes", String(opts.maxBytes));
+    return request(`/api/fs/file?${qs.toString()}`);
   },
 
   /** 目录浏览（/api/fs/browse，添加项目弹框消费）：单层列出子目录（真目录 + 指向目录的
@@ -1407,8 +1410,10 @@ export const api = {
   async fsAbsList(path: string): Promise<FsAbsListResponse> {
     return request(`/api/fs/abs/list?path=${encodeURIComponent(path)}`);
   },
-  async fsAbsFile(path: string): Promise<FsAbsFileResponse> {
-    return request(`/api/fs/abs/file?path=${encodeURIComponent(path)}`);
+  async fsAbsFile(path: string, opts?: { maxBytes?: number }): Promise<FsAbsFileResponse> {
+    const qs = new URLSearchParams({ path });
+    if (opts?.maxBytes !== undefined) qs.set("maxBytes", String(opts.maxBytes));
+    return request(`/api/fs/abs/file?${qs.toString()}`);
   },
   /** 绝对路径字节流 URL（GET /api/fs/abs/raw；缺省 attachment 下载，inline=1 预览） */
   fsAbsRawUrl(path: string, opts?: { inline?: boolean }): string {
