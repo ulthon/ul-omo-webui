@@ -2,7 +2,8 @@
 // 的路径 + read/write/edit/multi_edit/ls 工具卡片上的路径（lib/quick-preview-scope collectSessionLinks），
 // 按消息出现顺序；只列已加载的，不自动翻历史（更早的没加载时给提示小图标，同预览层口径）。
 // 点击与聊天链接一致：先 stat（lib/path-open）——文件开预览（整张表当切换组）、目录定位到文件面板、不存在
-// 就地提示。去重开关（同一路径只列第一次出现）与开合状态记在 localStorage。
+// 就地提示。去重开关（同一路径只列第一次出现）、只看正文开关（隐藏工具卡片路径，2026-12-19）与开合状态
+// 记在 localStorage。
 // 「上次看到」（2026-12-19）：头下一行固定显示预览框里最后看过的那条（stores/preview-history 按会话记，
 // 不管还在不在列表里），点一下直接开预览框停在那一条——关掉预览去输入、回来一键接着看，不用翻消息。
 // 三种面板布局档（窄栈 / 分栏 / 三列）都渲染在最顶部，各档可见。
@@ -20,6 +21,7 @@ import { useT } from "@/i18n/i18n";
 
 const OPEN_KEY = "ul-omo-webui:session-paths-open";
 const DEDUPE_KEY = "ul-omo-webui:session-paths-dedupe";
+const TEXT_ONLY_KEY = "ul-omo-webui:session-paths-text-only";
 
 function readFlag(key: string, fallback: boolean): boolean {
   try {
@@ -63,6 +65,8 @@ function baseNameOf(display: string): string {
   return slash >= 0 ? display.slice(slash + 1) : display;
 }
 
+const SWITCH_CLASS = "min-h-9 shrink-0 rounded px-1.5 py-1 text-[11px] transition-colors";
+
 /** 可打开的条目（列表项与「上次看到」共用形状） */
 interface Openable {
   target: FileTarget;
@@ -80,6 +84,8 @@ export function SessionPathList() {
   const showToast = useUiStore((s) => s.showToast);
   const [open, setOpen] = useState(() => readFlag(OPEN_KEY, true));
   const [dedupe, setDedupe] = useState(() => readFlag(DEDUPE_KEY, true));
+  // 只看正文（2026-12-19）：隐藏工具卡片上的路径，只留模型正文里提到的
+  const [textOnly, setTextOnly] = useState(() => readFlag(TEXT_ONLY_KEY, false));
 
   // 已定格条目按 entries 引用记忆（追加 / 翻页才变），流式消息单独算，不用每个增量重扫全表
   const stored = useMessagesStore((s) => (sessionId === null ? undefined : s.bySession[sessionId]?.entries));
@@ -91,8 +97,14 @@ export function SessionPathList() {
   const storedLinks = useMemo(() => (stored === undefined ? null : collectStoredLinks(stored, viewLeafId, leafId, project)), [stored, viewLeafId, leafId, project]);
   const streamingLinks = useMemo(() => collectStreamingLinks(streaming, project), [streaming, project]);
   const links = useMemo(
-    () => (storedLinks === null ? null : dedupe ? dedupeLinks([...storedLinks, ...streamingLinks]) : [...storedLinks, ...streamingLinks]),
-    [storedLinks, streamingLinks, dedupe],
+    () => {
+      if (storedLinks === null) return null;
+      const all = [...storedLinks, ...streamingLinks];
+      // 先过滤再去重：同一路径正文与工具都出现过时，只看正文下仍保留正文那一条
+      const scoped = textOnly ? all.filter((l) => l.source === "text") : all;
+      return dedupe ? dedupeLinks(scoped) : scoped;
+    },
+    [storedLinks, streamingLinks, dedupe, textOnly],
   );
   // 没有选中会话：整块不渲染（空态排版不叠一个“0 个”的区块）
   if (sessionId === null) return null;
@@ -161,11 +173,28 @@ export function SessionPathList() {
           }}
           title={t("files.sessionPaths.dedupeHint")}
           data-testid="session-path-list-dedupe"
-          className={`min-h-9 shrink-0 rounded px-1.5 py-1 text-[11px] transition-colors ${
+          className={`${SWITCH_CLASS} ${
             dedupe ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
           }`}
         >
           {t("files.sessionPaths.dedupe")}
+        </button>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={textOnly}
+          onClick={() => {
+            const next = !textOnly;
+            setTextOnly(next);
+            writeFlag(TEXT_ONLY_KEY, next);
+          }}
+          title={t("files.sessionPaths.textOnlyHint")}
+          data-testid="session-path-list-text-only"
+          className={`${SWITCH_CLASS} ${
+            textOnly ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+          }`}
+        >
+          {t("files.sessionPaths.textOnly")}
         </button>
       </div>
       {/* 上次看到：折叠时也在，一点直接开预览框停在那一条 */}

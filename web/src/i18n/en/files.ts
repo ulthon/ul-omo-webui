@@ -48,6 +48,8 @@ export const files = {
     dedupeHint: "List each path only at its first occurrence",
     olderUnloaded: "Older messages are not loaded, so files in them are not listed",
     lastViewed: "Last viewed",
+    textOnly: "Text only",
+    textOnlyHint: "Hide paths from tool cards; keep only paths mentioned in replies",
   },
   edit: {
     button: "Edit",

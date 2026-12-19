@@ -122,6 +122,21 @@ describe("会话路径列表", () => {
     expect(itemPaths()).toEqual([]);
   });
 
+  test("只看正文：隐藏工具卡片路径（grep 的本来就不收），计数跟着变；关掉恢复；开关状态记在本地", async () => {
+    await mount();
+    expect(document.body.querySelector('[data-testid="session-path-list-text-only"]')?.getAttribute("aria-checked")).toBe("false");
+    await click('[data-testid="session-path-list-text-only"]');
+    expect(document.body.querySelector('[data-testid="session-path-list-text-only"]')?.getAttribute("aria-checked")).toBe("true");
+    expect(itemPaths()).toEqual(["/p1/assets/a.png", "/p1/docs/", "/p1/gone.md"]);
+    expect(document.body.querySelector('[data-testid="session-path-list-count"]')?.textContent).toContain("3");
+    expect(localStorage.getItem("ul-omo-webui:session-paths-text-only")).toBe("1");
+    // 过滤后点文件：切换组也只是过滤后的这些
+    await click('[data-file-path="/p1/assets/a.png"]');
+    expect(useUiStore.getState().quickPreview.items.map((it) => it.display)).toEqual(["/p1/assets/a.png", "/p1/gone.md"]);
+    await click('[data-testid="session-path-list-text-only"]');
+    expect(itemPaths()).toEqual(["/p1/assets/a.png", "/p1/docs/", "package.json", "/p1/gone.md"]);
+  });
+
   test("点文件：先 stat，是文件才开预览，整表（去重后、不含目录）当切换组、游标对上", async () => {
     await mount();
     await click('[data-file-path="package.json"]');
