@@ -1,5 +1,6 @@
 // 预览历史（2026-12-19）：按会话记“最后看过的那条”与“看过的路径集合”，浏览器本地持久化
-// （ul-omo-webui:preview-history:<sessionId>），刷新不丢、换会话互不影响。
+// （ul-omo-webui:preview-history:<sessionId>），刷新不丢、换会话互不影响；另持有右栏列表与预览框共用的
+// “去重 / 只看正文”两个偏好。
 // 写入点唯一：快速预览框打开与左右切换时（PreviewModal effect），预览请求带 context（sessionId）才算——
 // 笔记附件等非会话来源不记；文件面板里的预览不算（那是另一套选中状态，混进来“上次看到”含义就乱了）。
 // 读取方：右栏路径列表顶部“上次看到”一行（一点回到那一条）、聊天链接与工具卡片路径的“看过”底色。
@@ -20,6 +21,31 @@ interface PreviewHistoryState {
   bySession: Record<string, SessionPreviewHistory>;
   /** 记一次“看过”：更新最后一条，并把该路径提到看过集合最前 */
   record: (sessionId: string, item: QuickPreviewItem) => void;
+  /** 右栏列表与预览框共用的两个偏好：去重、只看正文（本地记忆，两处总是一致） */
+  dedupe: boolean;
+  textOnly: boolean;
+  setDedupe: (value: boolean) => void;
+  setTextOnly: (value: boolean) => void;
+}
+
+const DEDUPE_KEY = "ul-omo-webui:session-paths-dedupe";
+const TEXT_ONLY_KEY = "ul-omo-webui:session-paths-text-only";
+
+function readFlag(key: string, fallback: boolean): boolean {
+  try {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(key) : null;
+    return raw === null ? fallback : raw === "1";
+  } catch {
+    return fallback;
+  }
+}
+
+function writeFlag(key: string, value: boolean): void {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(key, value ? "1" : "0");
+  } catch {
+    // 存储不可用：仅本次有效
+  }
 }
 
 /** 本地记录的形状校验（旧数据 / 手改过的坏值一律丢，不让一条坏记录拖垮列表） */
@@ -72,6 +98,16 @@ function persist(sessionId: string, history: SessionPreviewHistory): void {
 
 export const usePreviewHistoryStore = create<PreviewHistoryState>((set) => ({
   bySession: typeof localStorage !== "undefined" ? readAll() : {},
+  dedupe: readFlag(DEDUPE_KEY, true),
+  textOnly: readFlag(TEXT_ONLY_KEY, false),
+  setDedupe: (value) => {
+    writeFlag(DEDUPE_KEY, value);
+    set({ dedupe: value });
+  },
+  setTextOnly: (value) => {
+    writeFlag(TEXT_ONLY_KEY, value);
+    set({ textOnly: value });
+  },
   record: (sessionId, item) =>
     set((s) => {
       const prev = s.bySession[sessionId] ?? empty();

@@ -134,6 +134,23 @@ export function collectSessionPreviewItems(sessionId: string, project: string | 
   return out;
 }
 
+/**
+ * 右栏路径列表 / 工具卡片路径共用的整表切换组（2026-12-19）：非目录条目带来源，先按“只看正文”过滤再按
+ * “去重”折叠（同一路径正文与工具都出现过时，只看正文下仍保留正文那一条）。返回 null = 会话数据未就绪。
+ */
+export function buildSessionPreviewGroup(
+  sessionId: string,
+  project: string | null,
+  prefs: { dedupe: boolean; textOnly: boolean },
+): QuickPreviewItem[] | null {
+  const links = collectSessionLinks(sessionId, project);
+  if (links === null) return null;
+  const scoped = links.filter((l) => l.shape !== "directory");
+  const filtered = prefs.textOnly ? scoped.filter((l) => l.source === "text") : scoped;
+  const ordered = prefs.dedupe ? dedupeLinks(filtered) : filtered;
+  return ordered.map((l) => ({ target: l.target, display: l.display, preview: l.preview ?? "text", entryId: l.entryId, source: l.source }));
+}
+
 /** 会话槽是否还有更早条目没加载（尾窗之外）；槽不在（数据未就绪）视为没有 */
 export function sessionStateHasOlder(st: SessionMessages | undefined): boolean {
   return st !== undefined && st.hasMore && st.oldestId !== null;

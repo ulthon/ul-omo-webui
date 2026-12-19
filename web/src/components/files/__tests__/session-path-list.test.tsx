@@ -91,6 +91,8 @@ beforeEach(() => {
     return Promise.resolve(new Response(JSON.stringify({ path, real: path, kind, size: 3, mtimeNs: "1" }), { status: 200, headers }));
   };
   localStorage.clear();
+  // 去重 / 只看正文两个偏好在 store 里跨用例存活，每个用例开头恢复默认（去重开、只看正文关）
+  usePreviewHistoryStore.setState({ dedupe: true, textOnly: false });
   useUiStore.setState({ quickPreview: null, fileReveal: null, toasts: [] });
   useMessagesStore.getState().setEntries(SID, ENTRIES, null, "e4", { hasMore: false, oldestId: "e1" });
 });

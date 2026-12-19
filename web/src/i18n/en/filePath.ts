@@ -37,6 +37,8 @@ export const filePath = {
     // Switching scope ("this message only" checkbox; unchecked = the whole session, older messages load automatically)
     scopeMessage: "This message",
     scopeHint: "Uncheck to switch across the loaded messages of the whole session",
+    textOnly: "Text only",
+    textOnlyHint: "Switch only among paths mentioned in replies; disabled while on a tool card path",
     olderUnloadedHint: "Older messages are not loaded, so files in them are not listed",
     // image zoom toolbar
     zoomToolbar: "Image zoom toolbar",

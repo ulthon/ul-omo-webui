@@ -2,19 +2,20 @@
 // 行为与聊天路径链接一致（先 stat：文件开预览、目录定位到文件面板、不存在就地提示）。
 // 卡片头整行是展开/折叠 <button>，不能嵌 button/a，这里用 span role=link；点击与 Enter 都 stopPropagation，
 // 不触发折叠。形态判定用 detectLoosePath（工具参数本身就是路径，单段 package.json 等也认）。
-import { useMemo, type KeyboardEvent } from "react";
+import { useMemo, type KeyboardEvent, type MouseEvent } from "react";
 import { detectLoosePath } from "./path-detect";
 import { PathHoverCard } from "./path-hover-card";
-import { resolveFileTarget } from "@/lib/file-target";
+import { buildSessionPreviewGroup } from "@/lib/quick-preview-scope";
+import { resolveFileTarget, targetKeyOf, type QuickPreviewItem } from "@/lib/file-target";
 import { openPathTarget } from "@/lib/path-open";
+import { usePreviewHistoryStore, useViewedPath } from "@/stores/preview-history";
 import { useActiveProject, useSessionsStore } from "@/stores/sessions";
 import { useUiStore } from "@/stores/ui";
-import { useViewedPath } from "@/stores/preview-history";
 import { useT } from "@/i18n/i18n";
 
 const LINK_CLASS = "rounded text-primary underline decoration-dotted underline-offset-2 hover:decoration-solid";
 
-export function ToolPathLink({ path }: { path: string }) {
+export function ToolPathLink({ path, name }: { path: string; name?: string }) {
   const t = useT();
   const project = useActiveProject();
   const sessionId = useSessionsStore((s) => s.selectedId);
@@ -26,11 +27,24 @@ export function ToolPathLink({ path }: { path: string }) {
   const kind = info?.kind ?? null;
   const target = useMemo(() => (kind === null ? null : resolveFileTarget(path, kind, project)), [path, kind, project]);
   const viewed = useViewedPath(sessionId, target);
-  const open = () => {
+  const open = (anchor: HTMLElement | null) => {
     if (info === null) return;
     void openPathTarget(path, info, project, {
-      onFile: (fileTarget, preview) =>
-        openQuickPreview({ target: fileTarget, display: path, preview }, 0, sessionId === null ? undefined : { sessionId, project }),
+      onFile: (fileTarget, preview) => {
+        // 整表打开（2026-12-19）：与右栏列表同一组（同样的去重 / 只看正文），点哪里游标落哪里；表里没有它就单开
+        const context = sessionId === null ? undefined : { sessionId, project };
+        const single: QuickPreviewItem = { target: fileTarget, display: path, preview, source: name };
+        const prefs = usePreviewHistoryStore.getState();
+        const group = sessionId === null ? null : buildSessionPreviewGroup(sessionId, project, { dedupe: prefs.dedupe, textOnly: prefs.textOnly });
+        if (group === null) {
+          openQuickPreview([single], 0, context);
+          return;
+        }
+        const entryId = anchor?.closest("[data-entry-key]")?.getAttribute("data-entry-key") ?? null;
+        let index = group.findIndex((it) => it.entryId !== undefined && it.entryId === entryId && it.display === path);
+        if (index < 0) index = group.findIndex((it) => targetKeyOf(it.target) === targetKeyOf(fileTarget));
+        openQuickPreview(index >= 0 ? group : [single], Math.max(index, 0), context);
+      },
       onDirectory: (dirTarget) => requestFileReveal(dirTarget),
       onMissing: () => showToast(t("filePath.preview.notFound", { path }), "error"),
       onUnresolvable: () => showToast(t("filePath.link.noProject"), "error"),
@@ -46,17 +60,17 @@ export function ToolPathLink({ path }: { path: string }) {
     if (e.key !== "Enter") return;
     e.preventDefault();
     e.stopPropagation();
-    open();
+    open(e.currentTarget);
   };
   return (
-    <PathHoverCard target={target} display={path} preview={info?.preview ?? null} onOpen={open}>
+    <PathHoverCard target={target} display={path} preview={info?.preview ?? null} onOpen={() => open(null)}>
       <span
         role="link"
         tabIndex={0}
-        onClick={(e) => {
+        onClick={(e: MouseEvent<HTMLSpanElement>) => {
           e.preventDefault();
           e.stopPropagation();
-          open();
+          open(e.currentTarget);
         }}
         onKeyDown={onKeyDown}
         title={info?.preview ? t("filePath.link.preview") : t("filePath.link.open")}

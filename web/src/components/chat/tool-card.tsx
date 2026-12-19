@@ -112,7 +112,7 @@ export function ToolCard({
         <span className="min-w-0 flex-1">
           {summary.primary && (
             <span className="block truncate text-xs text-foreground/90">
-              {pathArg !== null ? <ToolPathLink path={pathArg} /> : summary.primary}
+              {pathArg !== null ? <ToolPathLink path={pathArg} name={name} /> : summary.primary}
             </span>
           )}
           {summary.secondary && <span className="block truncate text-[11px] text-muted-foreground">{summary.secondary}</span>}

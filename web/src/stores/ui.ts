@@ -285,6 +285,8 @@ interface UiState {
   /** 会话组刷新（预览层发现已加载的消息窗口变了时调）：重收会话组，当前条目对齐 */
   refreshQuickPreviewSession(): void;
   shiftQuickPreview(delta: number): void;
+  /** 跳到当前范围组内的指定游标（2026-12-19 预览框“只看正文”跳过工具条目用）；越界夹紧，同位不动 */
+  jumpQuickPreview(index: number): void;
   setQuickPreviewScope(scope: QuickPreviewScope): void;
   closeQuickPreview(): void;
   setExternalLinks(links: ExternalLinks): void;
@@ -355,6 +357,22 @@ function clearToastTimer(id: number): void {
     clearTimeout(timer);
     toastTimers.delete(id);
   }
+}
+
+/** 左右切换与跳转共用：当前范围组内换游标（夹紧、同位不动），并把所在范围的组游标同步 */
+function setQuickPreviewIndex(cur: QuickPreviewRequest, requested: number): void {
+  if (cur.items.length < 2) return;
+  const next = Math.min(Math.max(0, requested), cur.items.length - 1);
+  if (next === cur.index) return;
+  const group = { items: cur.items, index: next };
+  useUiStore.setState({
+    quickPreview: {
+      ...cur,
+      index: next,
+      message: cur.scope === "message" ? group : cur.message,
+      session: cur.scope === "session" && cur.session !== null ? group : cur.session,
+    },
+  });
 }
 
 export const useUiStore = create<UiState>()((set, get) => ({
@@ -442,22 +460,16 @@ export const useUiStore = create<UiState>()((set, get) => ({
     // 2026-12-11：会话范围只收已加载的消息，不再为预览自动往回翻历史——更早没加载的由预览层
     // 给提示小图标，不补缺（口径：界面只展示最近的数据，任何路径都不把整个会话拉进页面）
   },
-  shiftQuickPreview: (delta) =>
-    set((s) => {
-      const cur = s.quickPreview;
-      if (cur === null || cur.items.length < 2) return s;
-      const next = Math.min(Math.max(0, cur.index + delta), cur.items.length - 1);
-      if (next === cur.index) return s;
-      const group = { items: cur.items, index: next };
-      return {
-        quickPreview: {
-          ...cur,
-          index: next,
-          message: cur.scope === "message" ? group : cur.message,
-          session: cur.scope === "session" && cur.session !== null ? group : cur.session,
-        },
-      };
-    }),
+  shiftQuickPreview: (delta) => {
+    const cur = get().quickPreview;
+    if (cur === null) return;
+    setQuickPreviewIndex(cur, cur.index + delta);
+  },
+  jumpQuickPreview: (index) => {
+    const cur = get().quickPreview;
+    if (cur === null) return;
+    setQuickPreviewIndex(cur, index);
+  },
   setQuickPreviewScope: (scope) => {
     set((s) => {
       const cur = s.quickPreview;

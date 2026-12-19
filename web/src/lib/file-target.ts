@@ -21,6 +21,8 @@ export interface QuickPreviewItem {
   display: string;
   preview: "image" | "audio" | "video" | "pdf" | "text";
   entryId?: string;
+  /** 来源（2026-12-19）："text" = 助手正文；工具名 = read/write/edit/multi_edit/ls 卡片；缺省按正文 */
+  source?: string;
 }
 
 /** 一个范围（本消息 / 整个会话）的可切换条目与当前游标 */

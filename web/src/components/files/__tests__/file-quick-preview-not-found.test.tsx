@@ -134,6 +134,65 @@ describe("预览框内的「路径不存在」", () => {
     }
   });
 
+  test("只看正文勾选项：组里有工具条目才显示；停在工具条目上禁用；勾上后左右切换跳过工具条目、计数只算正文", async () => {
+    usePreviewHistoryStore.setState({ textOnly: false });
+    const A = { ...OK, display: "/p1/docs/a.txt", target: { kind: "project", project: "/p1", path: "docs/a.txt" }, source: "text" };
+    const B = { ...OK, display: "/p1/docs/b.txt", target: { kind: "project", project: "/p1", path: "docs/b.txt" }, source: "read" };
+    const C = { ...OK, display: "/p1/docs/c.txt", target: { kind: "project", project: "/p1", path: "docs/c.txt" }, source: "text" };
+    useUiStore.setState({ quickPreview: makeQuickPreviewRequest({ items: [A, B, C], index: 0 }, null, 1, "message", { sessionId: "s-hist", project: "/p1" }) });
+    const { root, container } = await mountPreview();
+    const counter = () => document.body.querySelector('[data-testid="file-quick-preview-counter"]')?.textContent;
+    const box = () => document.body.querySelector('[data-testid="file-quick-preview-text-only"] input');
+    try {
+      await settle();
+      expect(box()).not.toBeNull();
+      expect(box().checked).toBe(false);
+      expect(box().disabled).toBe(false);
+      expect(counter()).toBe("1 / 3");
+      await act(async () => {
+        useUiStore.getState().shiftQuickPreview(1);
+      });
+      await settle();
+      expect(counter()).toBe("2 / 3");
+      // 停在工具条目上：勾选项禁用
+      expect(box().disabled).toBe(true);
+      expect(box().checked).toBe(false);
+      await act(async () => {
+        useUiStore.getState().shiftQuickPreview(1);
+      });
+      await settle();
+      expect(counter()).toBe("3 / 3");
+      expect(box().disabled).toBe(false);
+      // 勾上：计数只算正文（C 是第 2 条正文），左键跳过 B 直接到 A，到头后 prev 禁用
+      await act(async () => {
+        box().click();
+      });
+      await settle();
+      expect(box().checked).toBe(true);
+      expect(counter()).toBe("2 / 2");
+      await act(async () => {
+        document.body.querySelector('[data-testid="file-quick-preview-prev"]')?.click();
+      });
+      await settle();
+      expect(counter()).toBe("1 / 2");
+      expect(useUiStore.getState().quickPreview.index).toBe(0);
+      expect(document.body.querySelector('[data-testid="file-quick-preview-prev"]')?.disabled).toBe(true);
+      // 右键：跳过 B 到 C
+      await act(async () => {
+        document.body.querySelector('[data-testid="file-quick-preview-next"]')?.click();
+      });
+      await settle();
+      expect(useUiStore.getState().quickPreview.index).toBe(2);
+      expect(counter()).toBe("2 / 2");
+      // 与右栏开关共用记忆
+      expect(usePreviewHistoryStore.getState().textOnly).toBe(true);
+    } finally {
+      usePreviewHistoryStore.setState({ textOnly: false });
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
   test("带会话打开：打开与左右切换都记“上次看到”（按会话）；不带会话（笔记附件）不记", async () => {
     usePreviewHistoryStore.setState({ bySession: {} });
     useUiStore.setState({ quickPreview: makeQuickPreviewRequest({ items: [OK, GONE], index: 0 }, null, 1, "message", { sessionId: "s-hist", project: "/p1" }) });
