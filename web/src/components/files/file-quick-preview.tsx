@@ -21,6 +21,7 @@ import { quickPreviewItemKey, type FileTarget, type QuickPreviewItem, type Quick
 import { copyText } from "@/lib/clipboard";
 import { useT } from "@/i18n/i18n";
 import { useUiStore } from "@/stores/ui";
+import { usePreviewHistoryStore } from "@/stores/preview-history";
 import { useMessagesStore } from "@/stores/messages";
 import { sessionStateHasOlder } from "@/lib/quick-preview-scope";
 import { highlight } from "@/lib/highlight-client";
@@ -183,6 +184,14 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
     if (loadedKey !== null) refreshSession();
   }, [loadedKey, refreshSession]);
   const showOlderHint = req.scope === "session" && contextSession !== null && hasOlder;
+  // 上次看到 / 看过集合（2026-12-19）：预览请求带会话（聊天链接、右栏列表）才记；打开与左右切换切到哪条记哪条
+  const recordViewed = usePreviewHistoryStore((s) => s.record);
+  const historySessionId = req.context?.sessionId ?? null;
+  const currentItem = req.items[req.index] ?? null;
+  useEffect(() => {
+    if (historySessionId === null || currentItem === null) return;
+    recordViewed(historySessionId, currentItem);
+  }, [historySessionId, currentItem, recordViewed]);
 
   return createPortal(
     <div

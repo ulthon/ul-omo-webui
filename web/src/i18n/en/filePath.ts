@@ -6,6 +6,7 @@ export const filePath = {
     preview: "Preview",
     quickView: "Quick view",
     noProject: "No active project; cannot resolve a relative path",
+    viewed: "Viewed",
   },
   // Quick preview overlay (full-screen modal)
   preview: {

@@ -47,6 +47,7 @@ export const files = {
     dedupe: "Dedupe",
     dedupeHint: "List each path only at its first occurrence",
     olderUnloaded: "Older messages are not loaded, so files in them are not listed",
+    lastViewed: "Last viewed",
   },
   edit: {
     button: "Edit",

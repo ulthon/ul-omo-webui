@@ -12,7 +12,7 @@
 import { filterEntriesToPath } from "@/components/chat/branch-path-data";
 import { detectLoosePath, splitFilePaths, type DetectedPath, type PathPreview } from "@/components/chat/path-detect";
 import { pathArgOf } from "@/components/chat/tool-card-data";
-import { resolveFileTarget, type FileTarget, type QuickPreviewItem } from "@/lib/file-target";
+import { resolveFileTarget, targetKeyOf, type FileTarget, type QuickPreviewItem } from "@/lib/file-target";
 import type { WireEntry, WireMessage, WirePart } from "@/lib/api";
 import { useMessagesStore, type SessionMessages } from "@/stores/messages";
 
@@ -113,7 +113,7 @@ export function collectSessionLinks(sessionId: string, project: string | null): 
 export function dedupeLinks(links: readonly SessionPathLink[]): SessionPathLink[] {
   const seen = new Set<string>();
   return links.filter((l) => {
-    const key = l.target.kind === "project" ? `p|${l.target.project}|${l.target.path}` : `a|${l.target.path}`;
+    const key = targetKeyOf(l.target);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;

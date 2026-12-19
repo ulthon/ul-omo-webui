@@ -280,7 +280,7 @@ interface UiState {
    *  （聊天路径跨消息切换）；shiftQuickPreview 左右切换当前范围，到头停；setQuickPreviewScope 切换范围
    *  （记住选择），当前条目在新范围里对齐 */
   quickPreview: QuickPreviewRequest | null;
-  openQuickPreview(item: QuickPreviewItem | QuickPreviewItem[], index?: number): void;
+  openQuickPreview(item: QuickPreviewItem | QuickPreviewItem[], index?: number, context?: QuickPreviewContext): void;
   openQuickPreviewGroups(message: QuickPreviewGroup, session: QuickPreviewGroup | null, context?: QuickPreviewContext): void;
   /** 会话组刷新（预览层发现已加载的消息窗口变了时调）：重收会话组，当前条目对齐 */
   refreshQuickPreviewSession(): void;
@@ -424,12 +424,14 @@ export const useUiStore = create<UiState>()((set, get) => ({
   setFilesPageOpen: (open) => set({ filesPageOpen: open }),
   requestFileReveal: (target) => set((s) => ({ fileReveal: { target, seq: (s.fileReveal?.seq ?? 0) + 1 } })),
   requestBranchReveal: () => set((s) => ({ branchReveal: { seq: (s.branchReveal?.seq ?? 0) + 1 } })),
-  openQuickPreview: (item, index = 0) =>
+  openQuickPreview: (item, index = 0, context) =>
     set((s) => ({
       quickPreview: makeQuickPreviewRequest(
         { items: Array.isArray(item) ? item : [item], index },
         null,
         (s.quickPreview?.seq ?? 0) + 1,
+        "message",
+        context ?? null,
       ),
     })),
   openQuickPreviewGroups: (message, session, context) => {

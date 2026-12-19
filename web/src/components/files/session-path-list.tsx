@@ -3,12 +3,16 @@
 // 按消息出现顺序；只列已加载的，不自动翻历史（更早的没加载时给提示小图标，同预览层口径）。
 // 点击与聊天链接一致：先 stat（lib/path-open）——文件开预览（整张表当切换组）、目录定位到文件面板、不存在
 // 就地提示。去重开关（同一路径只列第一次出现）与开合状态记在 localStorage。
+// 「上次看到」（2026-12-19）：头下一行固定显示预览框里最后看过的那条（stores/preview-history 按会话记，
+// 不管还在不在列表里），点一下直接开预览框停在那一条——关掉预览去输入、回来一键接着看，不用翻消息。
 // 三种面板布局档（窄栈 / 分栏 / 三列）都渲染在最顶部，各档可见。
 import { useMemo, useState } from "react";
 import { ChevronDown, File, FileAudio, FileImage, FileText, FileVideo, Folder, History, Layers } from "lucide-react";
 import { collectStoredLinks, collectStreamingLinks, dedupeLinks, sessionStateHasOlder, type SessionPathLink } from "@/lib/quick-preview-scope";
 import { openTarget } from "@/lib/path-open";
-import type { QuickPreviewItem } from "@/lib/file-target";
+import { targetKeyOf, type FileTarget, type QuickPreviewItem } from "@/lib/file-target";
+import type { PathPreview } from "@/components/chat/path-detect";
+import { usePreviewHistoryStore } from "@/stores/preview-history";
 import { useActiveProject, useSessionsStore } from "@/stores/sessions";
 import { useMessagesStore } from "@/stores/messages";
 import { useUiStore } from "@/stores/ui";
@@ -54,6 +58,19 @@ function linkKey(link: SessionPathLink, index: number): string {
   return `${link.entryId}|${link.source}|${link.display}|${index}`;
 }
 
+function baseNameOf(display: string): string {
+  const slash = Math.max(display.lastIndexOf("/"), display.lastIndexOf("\\"));
+  return slash >= 0 ? display.slice(slash + 1) : display;
+}
+
+/** 可打开的条目（列表项与「上次看到」共用形状） */
+interface Openable {
+  target: FileTarget;
+  display: string;
+  preview: PathPreview | null;
+  entryId?: string;
+}
+
 export function SessionPathList() {
   const t = useT();
   const sessionId = useSessionsStore((s) => s.selectedId);
@@ -70,6 +87,7 @@ export function SessionPathList() {
   const leafId = useMessagesStore((s) => (sessionId === null ? null : (s.bySession[sessionId]?.leafId ?? null)));
   const streaming = useMessagesStore((s) => (sessionId === null ? null : (s.bySession[sessionId]?.streamingMessage ?? null)));
   const hasOlder = useMessagesStore((s) => sessionId !== null && sessionStateHasOlder(s.bySession[sessionId]));
+  const last = usePreviewHistoryStore((s) => (sessionId === null ? undefined : (s.bySession[sessionId]?.last ?? null)));
   const storedLinks = useMemo(() => (stored === undefined ? null : collectStoredLinks(stored, viewLeafId, leafId, project)), [stored, viewLeafId, leafId, project]);
   const streamingLinks = useMemo(() => collectStreamingLinks(streaming, project), [streaming, project]);
   const links = useMemo(
@@ -79,24 +97,25 @@ export function SessionPathList() {
   // 没有选中会话：整块不渲染（空态排版不叠一个“0 个”的区块）
   if (sessionId === null) return null;
 
-  const openLink = (link: SessionPathLink) => {
+  const context = { sessionId, project };
+  // 先 stat 再分发；是文件开预览，整表（去重后的非目录项）当切换组、游标对上，掉出列表的（上次看到）单开
+  const openEntry = (entry: Openable) => {
     const group: QuickPreviewItem[] = (links ?? [])
       .filter((l) => l.shape !== "directory")
       .map((l) => ({ target: l.target, display: l.display, preview: l.preview ?? "text", entryId: l.entryId }));
-    const index = Math.max(
-      0,
-      group.findIndex((it) => it.display === link.display && it.entryId === link.entryId),
-    );
-    void openTarget(link.target, link.preview, {
-      // 目录形态的链接不在切换组里；stat 说是目录走 onDirectory，不会到这里
-      onFile: () => openQuickPreview(group, index),
+    const key = targetKeyOf(entry.target);
+    const index = group.findIndex((it) => targetKeyOf(it.target) === key);
+    void openTarget(entry.target, entry.preview, {
+      // 目录形态的条目不在切换组里；stat 说是目录走 onDirectory，不会到这里
+      onFile: () => openQuickPreview(index >= 0 ? group : [{ target: entry.target, display: entry.display, preview: entry.preview ?? "text", ...(entry.entryId === undefined ? {} : { entryId: entry.entryId }) }], Math.max(index, 0), context),
       onDirectory: (target) => requestFileReveal(target),
-      onMissing: () => showToast(t("filePath.preview.notFound", { path: link.display }), "error"),
+      onMissing: () => showToast(t("filePath.preview.notFound", { path: entry.display }), "error"),
       onUnresolvable: () => showToast(t("filePath.link.noProject"), "error"),
     });
   };
 
   const count = links?.length ?? 0;
+  const lastItem: Openable | null = last === undefined || last === null ? null : last;
   return (
     <section data-testid="session-path-list" data-open={open ? "1" : "0"} className="shrink-0 border-b">
       <div className="flex items-center gap-1 pr-2">
@@ -149,6 +168,21 @@ export function SessionPathList() {
           {t("files.sessionPaths.dedupe")}
         </button>
       </div>
+      {/* 上次看到：折叠时也在，一点直接开预览框停在那一条 */}
+      {lastItem !== null && (
+        <button
+          type="button"
+          onClick={() => openEntry(lastItem)}
+          title={lastItem.display}
+          data-testid="session-path-last"
+          data-file-path={lastItem.display}
+          className="flex min-h-9 w-full items-center gap-2 px-2 py-1 text-left text-xs transition-colors hover:bg-muted/50"
+        >
+          <History className="size-3.5 shrink-0 text-primary" aria-hidden />
+          <span className="shrink-0 rounded bg-primary/10 px-1 py-px text-[10px] font-medium leading-4 text-primary">{t("files.sessionPaths.lastViewed")}</span>
+          <span className="min-w-0 flex-1 truncate text-foreground/90">{baseNameOf(lastItem.display)}</span>
+        </button>
+      )}
       {open && (
         <ul className="max-h-56 overflow-y-auto px-1 pb-1" data-testid="session-path-list-items">
           {links !== null && count === 0 ? (
@@ -156,14 +190,14 @@ export function SessionPathList() {
           ) : (
             links?.map((link, i) => {
               const Icon = iconOf(link);
+              const fileName = baseNameOf(link.display);
               const slash = Math.max(link.display.lastIndexOf("/"), link.display.lastIndexOf("\\"));
-              const fileName = slash >= 0 ? link.display.slice(slash + 1) : link.display;
               const dirPath = slash > 0 ? link.display.slice(0, slash) : "";
               return (
                 <li key={linkKey(link, i)}>
                   <button
                     type="button"
-                    onClick={() => openLink(link)}
+                    onClick={() => openEntry(link)}
                     title={link.display}
                     data-testid="session-path-item"
                     data-file-path={link.display}

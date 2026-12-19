@@ -20,6 +20,7 @@ const { createRoot } = await import("react-dom/client");
 const { FilePathLink } = await import("../file-path-link");
 const { useUiStore } = await import("@/stores/ui");
 const { t } = await import("@/i18n/i18n");
+const { usePreviewHistoryStore } = await import("@/stores/preview-history");
 
 const fetchCalls: string[] = [];
 const originalFetch = globalThis.fetch;
@@ -124,5 +125,20 @@ describe("聊天路径链接点击先 stat", () => {
     expect(useUiStore.getState().toasts.map((it) => it.text)).toEqual([t("filePath.preview.notFound", { path: "/p1/docs/gone.md" })]);
     await click("/p1/docs/gone.md");
     expect(fetchCalls).toHaveLength(1);
+  });
+
+  test("看过的链接（预览框里记过）：加底色并标 data-viewed，悬停提示带“已看过”；没看过的没有", async () => {
+    const a = container.querySelector('[data-file-path="/p1/docs/a.md"]');
+    expect(a.getAttribute("data-viewed")).toBeNull();
+    expect(a.className).not.toContain("bg-primary/10");
+    await act(async () => {
+      usePreviewHistoryStore.getState().record("s-links", { target: { kind: "project", project: "/p1", path: "docs/a.md" }, display: "/p1/docs/a.md", preview: "text" });
+    });
+    await settle();
+    const marked = container.querySelector('[data-file-path="/p1/docs/a.md"]');
+    expect(marked.getAttribute("data-viewed")).toBe("1");
+    expect(marked.className).toContain("bg-primary/10");
+    expect(marked.getAttribute("title")).toContain(t("filePath.link.viewed"));
+    expect(container.querySelector('[data-file-path="/p1/docs/dir/"]').getAttribute("data-viewed")).toBeNull();
   });
 });

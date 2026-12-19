@@ -55,6 +55,7 @@ export const files = {
     dedupe: "去重",
     dedupeHint: "同一路径只列第一次出现",
     olderUnloaded: "更早的消息还没加载，那里的文件不在列表里",
+    lastViewed: "上次看到",
   },
   // 在线编辑（任务 8）：资格三条件、脏态守卫、保存状态条
   edit: {

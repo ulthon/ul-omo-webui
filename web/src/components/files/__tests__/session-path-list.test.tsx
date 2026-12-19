@@ -21,6 +21,7 @@ const { SessionPathList } = await import("../session-path-list");
 const { useUiStore } = await import("@/stores/ui");
 const { useMessagesStore } = await import("@/stores/messages");
 const { t } = await import("@/i18n/i18n");
+const { usePreviewHistoryStore } = await import("@/stores/preview-history");
 
 const SID = "s-paths";
 
@@ -145,5 +146,47 @@ describe("会话路径列表", () => {
     expect(useUiStore.getState().quickPreview).toBeNull();
     expect(useUiStore.getState().fileReveal).toBeNull();
     expect(useUiStore.getState().toasts.map((it) => it.text)).toEqual([t("filePath.preview.notFound", { path: "/p1/gone.md" })]);
+  });
+});
+
+// ---- 上次看到（2026-12-19）：预览框里最后看过的那条固定在头下一行，一点直接开预览框停在那一条 ----
+describe("会话路径列表的「上次看到」", () => {
+  beforeEach(() => {
+    usePreviewHistoryStore.setState({ bySession: {} });
+  });
+
+  afterEach(() => {
+    usePreviewHistoryStore.setState({ bySession: {} });
+  });
+
+  test("没有记录不渲染这一行；记过之后出现，点一下开预览框停在那一条（在列表里时整表当组，预览请求带会话）", async () => {
+    await mount();
+    expect(document.body.querySelector('[data-testid="session-path-last"]')).toBeNull();
+    await act(async () => mounted.root.unmount());
+    mounted.container.remove();
+    mounted = null;
+    usePreviewHistoryStore.getState().record(SID, { target: { kind: "project", project: "/p1", path: "package.json" }, display: "package.json", preview: "text", entryId: "e2" });
+    await mount();
+    const row = document.body.querySelector('[data-testid="session-path-last"]');
+    expect(row?.textContent).toContain(t("files.sessionPaths.lastViewed"));
+    expect(row?.textContent).toContain("package.json");
+    await click('[data-testid="session-path-last"]');
+    const req = useUiStore.getState().quickPreview;
+    expect(req).not.toBeNull();
+    expect(req.items.map((it) => it.display)).toEqual(["/p1/assets/a.png", "package.json", "/p1/gone.md"]);
+    expect(req.items[req.index].display).toBe("package.json");
+    expect(req.context).toEqual({ sessionId: SID, project: "/p1" });
+  });
+
+  test("上次看过的已掉出列表：单开它一个；列表折叠时这一行仍在", async () => {
+    usePreviewHistoryStore.getState().record(SID, { target: { kind: "absolute", path: "/tmp/old/x.png" }, display: "/tmp/old/x.png", preview: "image" });
+    await mount();
+    await click('[data-testid="session-path-list-toggle"]');
+    expect(itemPaths()).toEqual([]);
+    expect(document.body.querySelector('[data-testid="session-path-last"]')).not.toBeNull();
+    await click('[data-testid="session-path-last"]');
+    const req = useUiStore.getState().quickPreview;
+    expect(req.items.map((it) => it.display)).toEqual(["/tmp/old/x.png"]);
+    expect(req.index).toBe(0);
   });
 });

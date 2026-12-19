@@ -16,6 +16,7 @@ const { FileQuickPreview } = await import("../file-quick-preview");
 const { useUiStore } = await import("@/stores/ui");
 const { makeQuickPreviewRequest } = await import("@/lib/file-target");
 const { t } = await import("@/i18n/i18n");
+const { usePreviewHistoryStore } = await import("@/stores/preview-history");
 
 const GONE = { target: { kind: "project", project: "/p1", path: "docs/gone.md" }, display: "/p1/docs/gone.md", preview: "text", entryId: "e1" };
 const LOCKED = { target: { kind: "project", project: "/p1", path: "docs/locked.md" }, display: "/p1/docs/locked.md", preview: "text", entryId: "e2" };
@@ -127,6 +128,31 @@ describe("预览框内的「路径不存在」", () => {
       expect(errorBox()?.textContent).toContain(t("filePath.preview.forbidden"));
       expect(useUiStore.getState().quickPreview).not.toBeNull();
       expect(useUiStore.getState().toasts).toEqual([]);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  test("带会话打开：打开与左右切换都记“上次看到”（按会话）；不带会话（笔记附件）不记", async () => {
+    usePreviewHistoryStore.setState({ bySession: {} });
+    useUiStore.setState({ quickPreview: makeQuickPreviewRequest({ items: [OK, GONE], index: 0 }, null, 1, "message", { sessionId: "s-hist", project: "/p1" }) });
+    const { root, container } = await mountPreview();
+    try {
+      await settle();
+      expect(usePreviewHistoryStore.getState().bySession["s-hist"]?.last?.display).toBe("/p1/docs/ok.txt");
+      await act(async () => {
+        useUiStore.getState().shiftQuickPreview(1);
+      });
+      await settle();
+      expect(usePreviewHistoryStore.getState().bySession["s-hist"]?.last?.display).toBe("/p1/docs/gone.md");
+      expect(usePreviewHistoryStore.getState().bySession["s-hist"]?.viewed).toEqual(["p|/p1|docs/gone.md", "p|/p1|docs/ok.txt"]);
+      // 换成不带会话的请求（笔记附件等）：不记
+      await act(async () => {
+        useUiStore.setState({ quickPreview: makeQuickPreviewRequest({ items: [OK], index: 0 }, null, 2, "message", null) });
+      });
+      await settle();
+      expect(usePreviewHistoryStore.getState().bySession["s-hist"]?.last?.display).toBe("/p1/docs/gone.md");
     } finally {
       await act(async () => root.unmount());
       container.remove();

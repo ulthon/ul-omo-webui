@@ -6,6 +6,7 @@ export const filePath = {
     preview: "预览",
     quickView: "快速查看",
     noProject: "没有活跃项目，无法定位相对路径",
+    viewed: "已看过",
   },
   // 快速预览层（全屏模态）
   preview: {

@@ -18,6 +18,7 @@ import { openPathTarget } from "@/lib/path-open";
 import { collectSessionPreviewItems } from "@/lib/quick-preview-scope";
 import { useActiveProject, useSessionsStore } from "@/stores/sessions";
 import { useUiStore } from "@/stores/ui";
+import { useViewedPath } from "@/stores/preview-history";
 import { useT } from "@/i18n/i18n";
 
 const LINK_CLASS =
@@ -82,6 +83,8 @@ export function FilePathLink({ raw, label }: { raw: string; label?: ReactNode })
   const info = useMemo(() => detectPath(raw), [raw]);
   const kind = info?.kind ?? null;
   const target = useMemo(() => (kind === null ? null : resolveFileTarget(raw, kind, project)), [raw, kind, project]);
+  // 看过的链接加底色（2026-12-19，按会话记在本地）
+  const viewed = useViewedPath(sessionId, target);
 
   const openInPanel = (e: MouseEvent) => {
     e.preventDefault();
@@ -99,12 +102,14 @@ export function FilePathLink({ raw, label }: { raw: string; label?: ReactNode })
     const session = message.items.length > 0 && sessionId !== null ? collectSessionGroup(sessionId, messageId, message, message.index, project) : null;
     void openPathTarget(raw, info, project, {
       onFile: (fileTarget, preview) => {
+        // 预览请求带会话：预览框靠它记“上次看到”与“看过”集合
+        const context = sessionId === null ? undefined : { sessionId, project };
         if (message.items.length === 0) {
           // 字面判不出档位（无扩展名文件）的链接没有图标、不在 DOM 组里，单开
-          openQuickPreview({ target: fileTarget, display: raw, preview, ...(messageId === null ? {} : { entryId: messageId }) });
+          openQuickPreview({ target: fileTarget, display: raw, preview, ...(messageId === null ? {} : { entryId: messageId }) }, 0, context);
           return;
         }
-        openQuickPreviewGroups(message, session, sessionId === null || session === null ? undefined : { sessionId, project });
+        openQuickPreviewGroups(message, session, context);
       },
       onDirectory: (dirTarget) => requestFileReveal(dirTarget),
       onMissing: () => showToast(t("filePath.preview.notFound", { path: raw }), "error"),
@@ -138,12 +143,13 @@ export function FilePathLink({ raw, label }: { raw: string; label?: ReactNode })
             e.stopPropagation();
             activate(e.currentTarget);
           }}
-          title={linkTitle}
+          title={viewed ? `${linkTitle} · ${t("filePath.link.viewed")}` : linkTitle}
           data-file-path={raw}
           data-testid="file-path-link"
+          data-viewed={viewed ? "1" : undefined}
           data-track={previewable ? "filePath.preview" : "filePath.open-panel"}
           data-track-detail={detail}
-          className={LINK_CLASS}
+          className={viewed ? `${LINK_CLASS} bg-primary/10` : LINK_CLASS}
         >
           {label ?? raw}
         </a>

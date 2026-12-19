@@ -7,8 +7,9 @@ import { detectLoosePath } from "./path-detect";
 import { PathHoverCard } from "./path-hover-card";
 import { resolveFileTarget } from "@/lib/file-target";
 import { openPathTarget } from "@/lib/path-open";
-import { useActiveProject } from "@/stores/sessions";
+import { useActiveProject, useSessionsStore } from "@/stores/sessions";
 import { useUiStore } from "@/stores/ui";
+import { useViewedPath } from "@/stores/preview-history";
 import { useT } from "@/i18n/i18n";
 
 const LINK_CLASS = "rounded text-primary underline decoration-dotted underline-offset-2 hover:decoration-solid";
@@ -16,6 +17,7 @@ const LINK_CLASS = "rounded text-primary underline decoration-dotted underline-o
 export function ToolPathLink({ path }: { path: string }) {
   const t = useT();
   const project = useActiveProject();
+  const sessionId = useSessionsStore((s) => s.selectedId);
   const requestFileReveal = useUiStore((s) => s.requestFileReveal);
   const openQuickPreview = useUiStore((s) => s.openQuickPreview);
   const showToast = useUiStore((s) => s.showToast);
@@ -23,10 +25,12 @@ export function ToolPathLink({ path }: { path: string }) {
   const info = useMemo(() => detectLoosePath(path), [path]);
   const kind = info?.kind ?? null;
   const target = useMemo(() => (kind === null ? null : resolveFileTarget(path, kind, project)), [path, kind, project]);
+  const viewed = useViewedPath(sessionId, target);
   const open = () => {
     if (info === null) return;
     void openPathTarget(path, info, project, {
-      onFile: (fileTarget, preview) => openQuickPreview({ target: fileTarget, display: path, preview }),
+      onFile: (fileTarget, preview) =>
+        openQuickPreview({ target: fileTarget, display: path, preview }, 0, sessionId === null ? undefined : { sessionId, project }),
       onDirectory: (dirTarget) => requestFileReveal(dirTarget),
       onMissing: () => showToast(t("filePath.preview.notFound", { path }), "error"),
       onUnresolvable: () => showToast(t("filePath.link.noProject"), "error"),
@@ -58,7 +62,8 @@ export function ToolPathLink({ path }: { path: string }) {
         title={info?.preview ? t("filePath.link.preview") : t("filePath.link.open")}
         data-testid="tool-card-path"
         data-file-path={path}
-        className={LINK_CLASS}
+        data-viewed={viewed ? "1" : undefined}
+        className={viewed ? `${LINK_CLASS} bg-primary/10` : LINK_CLASS}
       >
         {path}
       </span>

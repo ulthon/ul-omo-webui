@@ -91,7 +91,9 @@ export function makeQuickPreviewRequest(
     scope: effective,
     message: { items: message.items, index: clampIndex(message.index, message) },
     session: sessionGroup,
-    context: sessionGroup === null ? null : context,
+    // context 与会话组解耦（2026-12-19）：没有会话组（数据未就绪 / 右栏列表单组打开）也带上会话 id，
+    // 预览框靠它记“上次看到”与“看过”集合
+    context: context ?? null,
   };
 }
 
@@ -118,6 +120,11 @@ export function quickPreviewItemKey(items: readonly QuickPreviewItem[], index: n
     if (other.display === it.display && other.entryId === it.entryId) occurrence += 1;
   }
   return `${it.entryId ?? ""}|${it.display}|${occurrence}`;
+}
+
+/** 目标身份字符串（列表去重 / 看过集合的键）：项目内目标按项目 + 路径，绝对目标按路径 */
+export function targetKeyOf(target: FileTarget): string {
+  return target.kind === "project" ? `p|${target.project}|${target.path}` : `a|${target.path}`;
 }
 
 /** 折叠相对路径里的 . 与 .. 段；返回以 "/" 连接的段数组，开头的 ".." 表示出项目 */
