@@ -74,9 +74,10 @@ function mount(props) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
-  // R2（2026-12-18）：有分叉的树缺省进分支视图；本文件断言的是全部节点视图，钉死 nodes
+  // 第三轮模式合一（2026-12-19）：浮层 = 一棵可折叠的树；本文件多数用例断言展开后的逐轮行，
+  // 挂载前清掉展开记忆，flush 里自动把全部段展开
   act(() => {
-    useUiStore.setState((s) => ({ treeViewBySession: { ...s.treeViewBySession, [props.sessionId]: "nodes" } }));
+    useUiStore.setState({ treeExpandedBySession: {} });
   });
   act(() => {
     root.render(createElement(SessionTreeOverlay, props));
@@ -93,9 +94,18 @@ afterEach(() => {
   }
 });
 
-/** 微任务冲刷：挂载/置位后的异步 fetch 落定进 act（无真实定时器） */
+/** 微任务冲刷：挂载/置位后的异步 fetch 落定进 act（无真实定时器）；随后把全部折叠段展开
+ *  （循环到没有折叠的段行为止，段行展开是 store 状态更新，再冲刷一次） */
 async function flush() {
   await act(async () => {});
+  for (let i = 0; i < 10; i++) {
+    const toggles = [...document.querySelectorAll('[data-testid="branch-segment-toggle"][aria-expanded="false"]')];
+    if (toggles.length === 0) break;
+    act(() => {
+      for (const b of toggles) b.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await act(async () => {});
+  }
 }
 
 function clickNode(id) {
@@ -316,10 +326,11 @@ describe("SessionTreeOverlay（todo 7）", () => {
     });
     await flush();
     // 当前叶标记落在嫁接位（零消息路径），点可达叶 asst1 → 切换出网路径在场
+    // （2026-12-19 对齐 CLI Enter：非用户条目 raw 直达，叶停该条）
     expect(q('[data-node-id="graft"] button').textContent).toContain(tSnap("chat.tree.leafHere"));
     clickNode("asst1");
     expect(onSwitchLeaf).toHaveBeenCalledTimes(1);
-    expect(onSwitchLeaf).toHaveBeenCalledWith("asst1", "resume");
+    expect(onSwitchLeaf).toHaveBeenCalledWith("asst1", "resume", true);
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(q('[data-testid="session-tree-overlay"]')).toBeNull();
   });

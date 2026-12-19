@@ -51,6 +51,10 @@ describe("buildBranchSegments", () => {
     expect(root.children[0].onPath).toBe(true);
     expect(root.children[0].hasLeaf).toBe(true);
     expect(root.children[1].onPath).toBe(false);
+    // P2（2026-12-19）：分叉点 = 首轮的父节点（根段没有）；行主体落点始终是 last
+    expect(root.fork).toBeNull();
+    expect(root.children[0].fork?.id).toBe("a1");
+    expect(root.children[1].fork?.id).toBe("a1");
   });
 
   test("嵌套分叉：子段自身以分叉点结尾并再有子段；叶落在段中间时 hasLeaf 只在该段", () => {

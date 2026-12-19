@@ -60,7 +60,7 @@ afterEach(() => {
   globalThis.fetch = realFetch;
   window.localStorage.clear();
   useMessagesStore.setState({ bySession: {}, treeBySession: {} });
-  useUiStore.setState({ branchReveal: null, treeViewBySession: {} });
+  useUiStore.setState({ branchReveal: null, treeExpandedBySession: {} });
 });
 
 describe("右栏页签", () => {
@@ -218,20 +218,39 @@ describe("右栏分支页签的分支视图", () => {
     expect(host.querySelector('[data-testid="rail-branches-search"]')).not.toBeNull();
     // 右栏在桌面栏与手机抽屉各渲染一份面板：断言只看第一份
     const panel = host.querySelector('[data-testid="rail-branches-panel"]');
-    expect(panel.querySelector('[data-testid="session-tree-view-segments"]').getAttribute("aria-selected")).toBe("true");
+    // 第三轮模式合一（2026-12-19）：没有模式切换，标题栏 = 搜索 + 四档筛选；内容 = 折叠树
+    expect(panel.querySelector('[data-testid="session-tree-view-segments"]')).toBeNull();
+    expect(panel.querySelector('[data-testid="rail-branches-filter-noTools"]').textContent).toBe("不含工具");
     expect([...panel.querySelectorAll("[data-testid=branch-segment]")].map((e) => e.getAttribute("data-segment-id"))).toEqual(["u1", "u2", "u2b"]);
-    // 点旁支段 [u2b,a2b]：目标 = 段末 a2b（resume，未经 resolveBranchLeaf 也未经角色分流）
+    // 点旁支段 [u2b,a2b] 主体：目标 = 段末 a2b（resume + raw，未经 resolveBranchLeaf 也未经角色分流）
     act(() => {
-      panel.querySelector('[data-segment-id="u2b"] [data-testid="branch-segment-pick"]').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      panel.querySelector('[data-segment-id="u2b"] [data-testid="branch-segment-end"]').dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     await act(async () => {});
     expect(nav).toEqual([{ entryId: "a2b", intent: "resume", expectedLeafId: "a1" }]);
-    // 切到全部节点：按会话记忆，重进页签仍为全部节点
+    // P2：「分叉点」小钮 → 切到这段首轮之前那条（a1），同样 raw 直达 resume（本桩的窗口回包叶恒为 a1，
+    // 所以第二次的 CAS 仍是 a1）
     act(() => {
-      panel.querySelector('[data-testid="session-tree-view-nodes"]').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      panel.querySelector('[data-segment-id="u2b"] [data-testid="branch-segment-start"]').dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
-    expect(panel.querySelector("[data-testid=branch-segment]")).toBeNull();
-    expect(panel.querySelectorAll("[data-testid=session-tree-node]").length).toBe(6);
-    expect(useUiStore.getState().treeViewBySession[SID]).toBe("nodes");
+    await act(async () => {});
+    expect(nav[1]).toEqual({ entryId: "a1", intent: "resume", expectedLeafId: "a1" });
+    // 展开段 → 逐轮行；点助手行 = CLI Enter：resume + raw 停在该条（不解析到分支终点）；点自己消息 = select
+    act(() => {
+      panel.querySelector('[data-segment-id="u2"] [data-testid="branch-segment-toggle"]').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(useUiStore.getState().treeExpandedBySession[SID]).toEqual(["u2"]);
+    const nodes = [...panel.querySelectorAll('[data-segment-id="u2"] [data-testid="session-tree-node"]')].map((e) => e.getAttribute("data-node-id"));
+    expect(nodes).toEqual(["u2", "a2"]);
+    act(() => {
+      panel.querySelector('[data-segment-id="u2"] [data-node-id="a2"] button').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await act(async () => {});
+    expect(nav[2]).toEqual({ entryId: "a2", intent: "resume", expectedLeafId: "a1" });
+    act(() => {
+      panel.querySelector('[data-segment-id="u2"] [data-node-id="u2"] button').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await act(async () => {});
+    expect(nav[3]).toEqual({ entryId: "u2", intent: "select", expectedLeafId: "a1" });
   });
 });

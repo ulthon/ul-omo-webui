@@ -85,9 +85,6 @@ export const PASTE_IMAGE_MODE_KV = "composer.pasteImageMode";
 
 export type PasteImageMode = "auto" | "attach" | "inline";
 
-/** 树视图模式（2026-12-18 分支视图）：segments = 分支段折叠总览；nodes = 全部节点平铺 */
-export type TreeViewMode = "segments" | "nodes";
-
 /** 仅精确 "attach"/"inline" 视为对应档；键缺失/其他任何值回退 attach（2026-11-08 用户定调缺省不进模型） */
 export function parsePasteImageMode(raw: string | null | undefined): PasteImageMode {
   // #29：键缺失/非法回退 attach（2026-11-08 用户定调"优先不进模型"）；存量显式存的档位（含 auto）不动
@@ -311,10 +308,11 @@ interface UiState {
  *  非空时不写服务端草稿，避免守卫只保可见输入而草稿已被覆盖） */
   composerHasText: Record<string, boolean>;
   setComposerHasText(sessionId: string, hasText: boolean): void;
-  /** 树视图模式记忆（按会话，不持久化；2026-12-18 分支视图）：缺省按分叉数——有分叉进
- *  分支视图、无分叉直接全部节点；用户切过就以这里为准 */
-  treeViewBySession: Record<string, TreeViewMode>;
-  setTreeViewMode(sessionId: string, mode: TreeViewMode): void;
+  /** 分支树展开记忆（按会话，不持久化；2026-12-19 模式合一）：记的是展开的段（按段首轮 id）。
+ *  浮层与右栏页签共享同一份；无分叉会话首次加载时默认把唯一那段展开（ensureTreeExpanded） */
+  treeExpandedBySession: Record<string, string[]>;
+  toggleTreeExpanded(sessionId: string, segmentId: string): void;
+  ensureTreeExpanded(sessionId: string, segmentIds: string[]): void;
   showToast(text: string, kind?: "info" | "error"): void;
   dismissToast(id: number): void;
   clearNotifications(): void;
@@ -415,7 +413,7 @@ export const useUiStore = create<UiState>()((set, get) => ({
   composerInjectSeq: 0,
   draftRefill: null,
   composerHasText: {},
-  treeViewBySession: {},
+  treeExpandedBySession: {},
   toasts: [],
   notifications: [],
   globalNotifs: [],
@@ -535,11 +533,21 @@ export const useUiStore = create<UiState>()((set, get) => ({
         ? s
         : { composerHasText: { ...s.composerHasText, [sessionId]: hasText } },
     ),
-  setTreeViewMode: (sessionId, mode) =>
+  toggleTreeExpanded: (sessionId, segmentId) =>
+    set((s) => {
+      const cur = s.treeExpandedBySession[sessionId] ?? [];
+      return {
+        treeExpandedBySession: {
+          ...s.treeExpandedBySession,
+          [sessionId]: cur.includes(segmentId) ? cur.filter((x) => x !== segmentId) : [...cur, segmentId],
+        },
+      };
+    }),
+  ensureTreeExpanded: (sessionId, segmentIds) =>
     set((s) =>
-      s.treeViewBySession[sessionId] === mode
+      s.treeExpandedBySession[sessionId]
         ? s
-        : { treeViewBySession: { ...s.treeViewBySession, [sessionId]: mode } },
+        : { treeExpandedBySession: { ...s.treeExpandedBySession, [sessionId]: segmentIds } },
     ),
   showToast: (text, kind = "info") => {
     const id = ++toastSeq;

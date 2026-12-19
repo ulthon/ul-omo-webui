@@ -139,6 +139,17 @@ function mountChat() {
   mountedRoot = { host, root };
 }
 
+/** 把浮层里全部折叠段展开（循环到没有折叠段为止），让逐轮行出现在 DOM 里 */
+async function expandAll() {
+  for (let i = 0; i < 10; i++) {
+    const toggles = [...document.querySelectorAll('[data-testid="branch-segment-toggle"][aria-expanded="false"]')];
+    if (toggles.length === 0) break;
+    act(() => {
+      for (const b of toggles) b.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await flush(2);
+  }
+}
 async function flush(times = 4) {
   for (let i = 0; i < times; i++) await act(async () => {});
 }
@@ -156,7 +167,7 @@ describe("缺陷 G 集成：ChatView → 树浮层 → 可达叶点击 → navig
   beforeEach(() => {
     useMessagesStore.setState({ bySession: {} });
     useSessionsStore.setState({ selectedId: SID, runStates: {}, byProject: {} });
-    useUiStore.setState({ toasts: [], treeViewBySession: { [SID]: "nodes" } }); // R2：钉全部节点视图
+    useUiStore.setState({ toasts: [], treeExpandedBySession: {} }); // R2：钉全部节点视图
     nav = installFetch();
   });
   afterEach(() => {
@@ -178,6 +189,7 @@ describe("缺陷 G 集成：ChatView → 树浮层 → 可达叶点击 → navig
     click('[data-testid="session-tree-button"]');
     await flush();
     expect(document.querySelector('[data-testid="session-tree-overlay"]')).not.toBeNull();
+    await expandAll(); // 第三轮模式合一：浮层是折叠树，逐轮行要先展开段
     // 缺陷 G 结构前提（happy-dom 无命中测试，结构等价断言）：行 li 只含自身按钮
     const li = document.querySelector('[data-node-id="a1"]');
     expect(Array.from(li.children).some((c) => c.tagName === "UL")).toBe(false);
@@ -202,6 +214,7 @@ describe("缺陷 G 集成：ChatView → 树浮层 → 可达叶点击 → navig
     await flush();
     click('[data-testid="session-tree-button"]');
     await flush();
+    await expandAll(); // 第三轮模式合一：浮层是折叠树，逐轮行要先展开段
     // u2 是 user 节点：树/页签点击对自己发的消息走 select，目标就是该条（引擎把叶退到它之前
     // 并回传原文）；切换器/键盘传 user id 时仍是 resume（见 branch-switch.test）
     click('[data-node-id="u2"] button');

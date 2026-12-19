@@ -15,12 +15,6 @@ export function formatTimestamp(ts: string): string {
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleString();
 }
 
-/** 树视图缺省模式（2026-12-18 分支视图）：有分叉（任一节点 childCount > 1）进分支视图，
- *  无分叉直接全部节点（一段折叠没有信息量）；用户切过以 ui store 记忆为准 */
-export function defaultTreeView(nodes: SessionTreeNode[]): "segments" | "nodes" {
-  return nodes.some((n) => n.childCount > 1) ? "segments" : "nodes";
-}
-
 /** 扁平节点列表 → parentId 分组（孤儿/悬空 parentId 兜底挂根，绝不让节点消失：
  *  malformed 防护——空树/缺 activeLeafId 渲染空态提示，不白屏） */
 export function groupByParent(nodes: SessionTreeNode[]): Map<string | null, SessionTreeNode[]> {
@@ -73,7 +67,12 @@ export function deriveTreeRows(
 }
 
 /** 浮层过滤档（T6 口径：树只下发 message 条目，只做三档） */
-export type TreeFilterMode = "all" | "user" | "path";
+/** 筛选档：all 全部；noTools 不含工具结果（命令行版 /tree 的 no-tools 档，2026-12-19 对齐）；
+ *  user 只看用户消息；path 只看当前路径（网页保留） */
+export type TreeFilterMode = "all" | "noTools" | "user" | "path";
+
+/** 筛选档循环顺序（命令行版 Ctrl+O 同款循环；网页缺 labeled-only） */
+export const TREE_FILTER_ORDER: TreeFilterMode[] = ["all", "noTools", "user", "path"];
 
 /** 按预览文本/角色即时过滤：大小写不敏感的包含匹配；mode 叠加在文本匹配之上。
  *  空查询 + all 原样返回（引用不变）。 */
@@ -85,6 +84,7 @@ export function filterTreeRows(
   const q = opts.query.trim().toLowerCase();
   if (!q && opts.mode === "all") return rows;
   return rows.filter(({ node }) => {
+    if (opts.mode === "noTools" && node.role === "toolResult") return false;
     if (opts.mode === "user" && node.role !== "user") return false;
     if (opts.mode === "path" && !pathIds.has(node.id)) return false;
     if (!q) return true;

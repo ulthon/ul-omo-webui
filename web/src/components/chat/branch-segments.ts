@@ -28,6 +28,10 @@ export interface BranchSegment {
   hasLeaf: boolean;
   /** 末轮节点被压缩剪除：不可切（与树浮层"已压缩"口径一致） */
   lastUnreachable: boolean;
+  /** 分叉点：本段首轮的父节点（根段为 null）——段行"分叉点"小钮的落点，发送即从这里长新方向。
+   *  段行主体的落点始终是 last：叶段的 last 就是分支终点；分叉段的 last 是分叉节点本身
+   *  （分叉之后属于子分支，各有自己的段行），不另解析"子树最深"（那在多条子分支间是任意的） */
+  fork: SessionTreeNode | null;
 }
 
 /** 渲染用扁平行：嵌套段按先序展平，depth 只在真分叉处 +1（与树列表单链不缩进同口径） */
@@ -48,6 +52,8 @@ export function buildBranchSegments(
   const groups = groupByParent(nodes);
   const path = pathIdsOf(nodes, activeLeafId);
   const unreachable = new Set(unreachableIds);
+  const byId = new Map<string, SessionTreeNode>();
+  for (const n of nodes) byId.set(n.id, n);
 
   const walk = (start: SessionTreeNode): BranchSegment => {
     const nodeIds: string[] = [];
@@ -78,6 +84,7 @@ export function buildBranchSegments(
       onPath: nodeIds.some((id) => path.has(id)),
       hasLeaf: activeLeafId !== null && nodeIds.includes(activeLeafId),
       lastUnreachable: unreachable.has(last.id),
+      fork: typeof first.parentId === "string" ? (byId.get(first.parentId) ?? null) : null,
     };
   };
 
@@ -100,7 +107,7 @@ export function flattenSegments(segments: BranchSegment[]): SegmentRow[] {
   return out;
 }
 
-/** 过滤：首轮或末轮预览包含查询词（大小写不敏感）；空查询全部保留 */
+/** 过滤：首轮或分支终点预览包含查询词（大小写不敏感）；空查询全部保留 */
 export function filterSegments(rows: SegmentRow[], query: string): SegmentRow[] {
   const q = query.trim().toLowerCase();
   if (!q) return rows;

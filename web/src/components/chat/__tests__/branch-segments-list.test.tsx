@@ -62,14 +62,14 @@ function mount(props) {
   document.body.appendChild(host);
   const root = createRoot(host);
   act(() => {
-    root.render(createElement(BranchSegmentsList, { onPick: () => {}, onPickNode: () => {}, ...props }));
+    root.render(createElement(BranchSegmentsList, { sessionId: SID, onPickEnd: () => {}, onPickStart: () => {}, onPickNode: () => {}, ...props }));
   });
   mounted.push({ host, root });
   return { host, root };
 }
 function rerender(root, props) {
   act(() => {
-    root.render(createElement(BranchSegmentsList, { onPick: () => {}, onPickNode: () => {}, ...props }));
+    root.render(createElement(BranchSegmentsList, { sessionId: SID, onPickEnd: () => {}, onPickStart: () => {}, onPickNode: () => {}, ...props }));
   });
 }
 async function flush() {
@@ -83,7 +83,7 @@ function click(el) {
   });
 }
 afterEach(() => {
-  useUiStore.setState({ toasts: [] });
+  useUiStore.setState({ toasts: [], treeExpandedBySession: {} });
   while (mounted.length) {
     const { host, root } = mounted.pop();
     act(() => root.unmount());
@@ -104,12 +104,12 @@ describe("BranchSegmentsList", () => {
     expect(main.textContent).toContain(tFn("chat.tree.segTurns", { n: 1 }));
     expect(main.textContent).toContain(tFn("chat.tree.currentLeaf"));
     expect(main.querySelector('[data-testid="branch-segment-leaf"]')).toBeNull();
-    expect(main.querySelector('[data-testid="branch-segment-pick"]').textContent).toContain("开发那一路");
-    expect(main.querySelector('[data-testid="branch-segment-pick"]').textContent).toContain("第一轮回复");
+    expect(main.querySelector('[data-testid="branch-segment-end"]').textContent).toContain("开发那一路");
+    expect(main.querySelector('[data-testid="branch-segment-end"]').textContent).toContain("第一轮回复");
     // 叶段 [u2,a2]：当前位置、1 轮、时间范围两段
     const leafSeg = rs[1];
     expect(leafSeg.querySelector('[data-testid="branch-segment-leaf"]').textContent).toBe(tFn("chat.tree.leafHere"));
-    expect(leafSeg.querySelector('[data-testid="branch-segment-pick"]').className).not.toContain("opacity-50");
+    expect(leafSeg.querySelector('[data-testid="branch-segment-end"]').className).not.toContain("opacity-50");
     expect(leafSeg.textContent).toMatch(/11:30:00.*11:31/);
     // 离径段 [u2b,a2b]：半透明、无高亮、无当前位置
     const off = rs[2];
@@ -143,16 +143,23 @@ describe("BranchSegmentsList", () => {
     const picked = [];
     const payload = forked();
     payload.unreachableIds = ["a2b"];
-    const { host } = mount({ payload, state: "done", onPick: (n) => picked.push(n.id) });
+    const { host } = mount({ payload, state: "done", onPickEnd: (n) => picked.push(n.id), onPickStart: (n) => picked.push("fork:" + n.id) });
     const rs = rows(host);
-    click(rs[0].querySelector('[data-testid="branch-segment-pick"]'));
-    click(rs[1].querySelector('[data-testid="branch-segment-pick"]'));
+    click(rs[0].querySelector('[data-testid="branch-segment-end"]'));
+    click(rs[1].querySelector('[data-testid="branch-segment-end"]'));
     expect(picked).toEqual(["a1", "a2"]);
-    const compacted = rs[2].querySelector('[data-testid="branch-segment-pick"]');
+    // P2：「分叉点」小钮——根段没有；子段点了给首轮的父节点
+    expect(rs[0].querySelector('[data-testid="branch-segment-start"]')).toBeNull();
+    const start = rs[1].querySelector('[data-testid="branch-segment-start"]');
+    expect(start.getAttribute("data-fork-id")).toBe("a1");
+    expect(start.title).toContain("第一轮回复");
+    click(start);
+    expect(picked).toEqual(["a1", "a2", "fork:a1"]);
+    const compacted = rs[2].querySelector('[data-testid="branch-segment-end"]');
     expect(compacted.getAttribute("aria-disabled")).toBe("true");
     expect(rs[2].textContent).toContain(tFn("chat.tree.compacted"));
     click(compacted);
-    expect(picked).toEqual(["a1", "a2"]);
+    expect(picked).toEqual(["a1", "a2", "fork:a1"]);
     expect(useUiStore.getState().toasts.some((x) => x.text === tFn("chat.tree.compactedBlocked"))).toBe(true);
   });
 
@@ -178,8 +185,10 @@ describe("BranchSegmentsList", () => {
     single.unreachableIds = [];
     const { host: host2 } = mount({ payload: single, state: "done" });
     const off = rows(host2).find((r) => r.getAttribute("data-segment-id") === "u2b");
-    expect(off.querySelector('[data-testid="branch-segment-toggle"]')).toBeNull();
     expect(off.textContent).toContain(tFn("chat.tree.segPending"));
+    // 第三轮模式合一：单节点段也能展开成一行（逐轮行才是点自己消息撤回回填的落点）
+    click(off.querySelector('[data-testid="branch-segment-toggle"]'));
+    expect([...off.querySelectorAll('[data-testid="session-tree-node"]')].map((li) => li.getAttribute("data-node-id"))).toEqual(["u2b"]);
   });
 
   test("搜索：命中的段自动展开、其余淡出仍可见；无命中出空态；清空恢复", async () => {
@@ -213,9 +222,48 @@ describe("BranchSegmentsList", () => {
     expect(c.host.textContent).toContain(tFn("chat.tree.empty"));
   });
 
+  test("无分叉会话：首次加载默认展开唯一那段；展开记忆在 ui store（按会话）", () => {
+    const linear = {
+      sessionId: SID,
+      source: "disk",
+      nodes: [node("u1", null, { childCount: 1 }), node("a1", "u1", { role: "assistant" }), node("u2", "a1"), node("a2", "u2", { role: "assistant" })],
+      activeLeafId: "a2",
+    };
+    const { host } = mount({ payload: linear, state: "done" });
+    expect(useUiStore.getState().treeExpandedBySession[SID]).toEqual(["u1"]);
+    expect([...host.querySelectorAll('[data-testid="session-tree-node"]')].map((li) => li.getAttribute("data-node-id"))).toEqual(["u1", "a1", "u2", "a2"]);
+    // 收起后记忆更新
+    click(host.querySelector('[data-testid="branch-segment-toggle"]'));
+    expect(useUiStore.getState().treeExpandedBySession[SID]).toEqual([]);
+    expect(host.querySelector('[data-testid="session-tree-node"]')).toBeNull();
+  });
+
+  test("长段分段展开：先摊最近 40 条并给「展开更早的 N 条」，点开后全摊", () => {
+    const nodes = [];
+    for (let i = 1; i <= 46; i++) nodes.push(node("n" + i, i === 1 ? null : "n" + (i - 1), { role: i % 2 ? "user" : "assistant" }));
+    const { host } = mount({ payload: { sessionId: SID, source: "disk", nodes, activeLeafId: "n46" }, state: "done" });
+    expect(host.querySelectorAll('[data-testid="session-tree-node"]').length).toBe(40);
+    expect([...host.querySelectorAll('[data-testid="session-tree-node"]')][0].getAttribute("data-node-id")).toBe("n7");
+    const earlier = host.querySelector('[data-testid="branch-segment-show-earlier"]');
+    expect(earlier.textContent).toContain("6");
+    click(earlier);
+    expect(host.querySelectorAll('[data-testid="session-tree-node"]').length).toBe(46);
+    expect(host.querySelector('[data-testid="branch-segment-show-earlier"]')).toBeNull();
+  });
+
+  test("筛选档只作用于展开后的逐轮行：不含工具隐藏工具结果节点，段行不受影响", () => {
+    const payload = forked();
+    payload.nodes.push(node("t1", "a2", { role: "toolResult", preview: "工具结果" }));
+    const { host } = mount({ payload, state: "done", mode: "noTools" });
+    click(rows(host)[1].querySelector('[data-testid="branch-segment-toggle"]'));
+    const ids = [...rows(host)[1].querySelectorAll('[data-testid="session-tree-node"]')].map((li) => li.getAttribute("data-node-id"));
+    expect(ids).toEqual(["u2", "a2"]);
+    expect(rows(host)).toHaveLength(3);
+  });
+
   test("预览并排结构：首轮/末轮各占一份 min-w 14rem 的 flex 项，外层 flex-wrap（390px 自然纵排）", () => {
     const { host } = mount({ payload: forked(), state: "done" });
-    const pick = rows(host)[0].querySelector('[data-testid="branch-segment-pick"]');
+    const pick = rows(host)[0].querySelector('[data-testid="branch-segment-end"]');
     const wrap = pick.firstElementChild;
     expect(wrap.className).toContain("flex-wrap");
     const items = [...wrap.children];
