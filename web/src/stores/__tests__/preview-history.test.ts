@@ -1,6 +1,6 @@
 // @ts-nocheck
-// 预览历史（2026-12-19）：按会话记最后看过的一条与看过集合，本地持久化；刷新后从 localStorage 回读；
-// 集合最近在前、有上限；坏记录回读时丢掉不拖垮列表。
+// 预览历史（2026-12-19；2026-12-20 减法版只记“最后看过的一条”）：按会话记最后看过的一条，本地持久化；
+// 刷新后从 localStorage 回读；坏记录回读时丢掉不拖垮列表；去重 / 只看正文 / 预览框只看正文三个偏好本地记忆。
 // 环境：@happy-dom 全局注册（localStorage 可用），断言走 store 状态与 localStorage 原文。
 import { describe, expect, test, beforeEach } from "vitest";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
@@ -17,49 +17,46 @@ const item = (path: string, display: string) => ({ target: { kind: "absolute", p
 
 beforeEach(() => {
   localStorage.clear();
-  usePreviewHistoryStore.setState({ bySession: {} });
+  usePreviewHistoryStore.setState({ bySession: {}, dedupe: true, textOnly: false, previewTextOnly: false });
 });
 
-describe("预览历史按会话记录", () => {
-  test("记一次：last 更新、看过集合最近在前、同一路径不重复；两个会话互不影响", () => {
+describe("预览历史按会话记录最后看过的一条", () => {
+  test("记一次：last 更新为最新那条；两个会话互不影响", () => {
     const { record } = usePreviewHistoryStore.getState();
     record("s1", item("/a.md", "/a.md"));
     record("s1", item("/b.md", "/b.md"));
-    record("s1", item("/a.md", "/a.md"));
-    const s1 = usePreviewHistoryStore.getState().bySession.s1;
-    expect(s1.last.display).toBe("/a.md");
-    expect(s1.viewed).toEqual(["a|/a.md", "a|/b.md"]);
+    expect(usePreviewHistoryStore.getState().bySession.s1.last.display).toBe("/b.md");
     record("s2", item("/c.md", "/c.md"));
-    expect(usePreviewHistoryStore.getState().bySession.s1.viewed).toEqual(["a|/a.md", "a|/b.md"]);
-    expect(usePreviewHistoryStore.getState().bySession.s2.viewed).toEqual(["a|/c.md"]);
+    expect(usePreviewHistoryStore.getState().bySession.s1.last.display).toBe("/b.md");
+    expect(usePreviewHistoryStore.getState().bySession.s2.last.display).toBe("/c.md");
   });
 
-  test("写进 localStorage；重建 store 时回读；坏 JSON / 坏形状丢弃", () => {
+  test("写进 localStorage；重新执行模块时回读；坏 JSON / 坏形状丢弃", () => {
     usePreviewHistoryStore.getState().record("s1", item("/a.md", "/a.md"));
     const raw = localStorage.getItem("ul-omo-webui:preview-history:s1");
     expect(JSON.parse(raw).last.display).toBe("/a.md");
     localStorage.setItem("ul-omo-webui:preview-history:bad", "{not json");
-    localStorage.setItem("ul-omo-webui:preview-history:bad2", JSON.stringify({ last: { display: 3 }, viewed: "x" }));
-    // 重新执行模块初始化：动态 import 带 query 让模块重载
+    localStorage.setItem("ul-omo-webui:preview-history:bad2", JSON.stringify({ last: { display: 3 } }));
     return import(`@/stores/preview-history?reload=${Date.now()}`).then((mod) => {
       const bySession = mod.usePreviewHistoryStore.getState().bySession;
       expect(bySession.s1.last.display).toBe("/a.md");
       expect(bySession.bad).toBeUndefined();
-      expect(bySession.bad2).toEqual({ last: null, viewed: [] });
+      expect(bySession.bad2).toEqual({ last: null });
     });
   });
 
-  test("看过集合上限 200：超出后最旧的被挤掉", () => {
-    const { record } = usePreviewHistoryStore.getState();
-    for (let i = 0; i < 205; i += 1) record("s1", item(`/f${i}.md`, `/f${i}.md`));
-    const { viewed } = usePreviewHistoryStore.getState().bySession.s1;
-    expect(viewed).toHaveLength(200);
-    expect(viewed[0]).toBe("a|/f204.md");
-    expect(viewed).not.toContain("a|/f0.md");
-    expect(viewed).toContain("a|/f5.md");
+  test("三个偏好各自写进本地并互不影响", () => {
+    const s = usePreviewHistoryStore.getState();
+    s.setDedupe(false);
+    s.setTextOnly(true);
+    s.setPreviewTextOnly(true);
+    expect(usePreviewHistoryStore.getState()).toMatchObject({ dedupe: false, textOnly: true, previewTextOnly: true });
+    expect(localStorage.getItem("ul-omo-webui:session-paths-dedupe")).toBe("0");
+    expect(localStorage.getItem("ul-omo-webui:session-paths-text-only")).toBe("1");
+    expect(localStorage.getItem("ul-omo-webui:quick-preview-text-only")).toBe("1");
   });
 
-  test("useViewedPath：目标身份匹配才算看过；没有会话或没有目标为 false", () => {
+  test("useViewedPath：只有最后看过的那一个为 true（同文件不同写法也算同一个）；没有会话或没有目标为 false", () => {
     usePreviewHistoryStore.getState().record("s1", { target: { kind: "project", project: "/p", path: "a/b.ts" }, display: "a/b.ts", preview: "text" });
     const read = (sessionId, target) => {
       let result = null;
@@ -71,9 +68,13 @@ describe("预览历史按会话记录", () => {
       return result;
     };
     expect(read("s1", { kind: "project", project: "/p", path: "a/b.ts" })).toBe(true);
-    expect(read("s1", { kind: "absolute", path: "/p/a/b.ts" })).toBe(false);
+    expect(read("s1", { kind: "project", project: "/p", path: "c.ts" })).toBe(false);
     expect(read("s2", { kind: "project", project: "/p", path: "a/b.ts" })).toBe(false);
     expect(read(null, { kind: "project", project: "/p", path: "a/b.ts" })).toBe(false);
     expect(read("s1", null)).toBe(false);
+    // 换了最后看的那条：高亮跟着挪
+    usePreviewHistoryStore.getState().record("s1", { target: { kind: "project", project: "/p", path: "c.ts" }, display: "c.ts", preview: "text" });
+    expect(read("s1", { kind: "project", project: "/p", path: "a/b.ts" })).toBe(false);
+    expect(read("s1", { kind: "project", project: "/p", path: "c.ts" })).toBe(true);
   });
 });

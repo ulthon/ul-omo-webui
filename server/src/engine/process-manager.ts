@@ -342,6 +342,8 @@ interface ProjectEngine {
   unsubExit: (() => void) | null
   /** P1a：最近一次 exit 事件携带的死因（code/signal/uptime）；轮询检测路径无此信息 */
   lastExit: { code: number | null; signal: NodeJS.Signals | null; uptimeMs: number } | null
+  /** 已写入日志的引擎 stderr 字符数（增量落日志游标，见 flushEngineStderr） */
+  stderrLogged: number
   /** 连续卡死的启动失败次数（启动真失败且属卡死形态才累加；启动成功——包括重试后才
    *  成功——与其它结果都清零；达 maxStalledStarts 转 unavailable）。 */
   stalledStarts: number
@@ -481,6 +483,19 @@ function withRefusal(err: Error, code: string, data?: unknown): Error {
 function refusalOf(err: unknown): EngineRefusal | undefined {
   if (!(err instanceof Error)) return undefined
   return (err as Error & Record<string, unknown>)[ENGINE_REFUSAL] as EngineRefusal | undefined
+}
+
+/** wire 帧 error 字段的可读化（session_error 死因等）：字符串原样、Error 取 message、
+ *  其余 JSON 化截 500 字；不可序列化对象兜底 String()。 */
+function describeWireError(error: unknown): string {
+  if (typeof error === "string") return error.slice(0, 500)
+  if (error instanceof Error) return error.message.slice(0, 500)
+  if (error === undefined) return ""
+  try {
+    return JSON.stringify(error)?.slice(0, 500) ?? String(error)
+  } catch {
+    return String(error).slice(0, 500)
+  }
 }
 
 const DEFAULT_FACTORY: EngineClientFactory = (opts) => new RpcClient(opts)
@@ -767,6 +782,7 @@ export class EngineProcessManager {
       unsubEvent: null,
       unsubExit: null,
       lastExit: null,
+      stderrLogged: 0,
       stalledStarts: 0,
       startupPhases: { handshakeMs: 0, protocolMs: 0, bindMs: 0, retries: 0 },
       lastRssKb: undefined,
@@ -1385,6 +1401,7 @@ export class EngineProcessManager {
     const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
       // stopping/unavailable 下的退出是预期内路径（回收/手动停/关服），不计崩溃
       if (engine.state !== "ready") return
+      this.flushEngineStderr(engine)
       const startedAt = engine.startedAt
       engine.lastExit = {
         code,
@@ -1411,6 +1428,7 @@ export class EngineProcessManager {
     engine.supervisorTimer = setInterval(() => {
       if (engine.state !== "ready" || engine.pid === undefined) return
       this.sampleRss(engine) // 崩溃/回收日志的内存取值来源（进程在时每轮刷新）
+      this.flushEngineStderr(engine)
       if (!this.probe.alive(engine.pid)) {
         engine.lastError = `引擎子进程消失（pid=${engine.pid}，监督轮询检测）`
         void this.handleCrash(engine)
@@ -1704,13 +1722,26 @@ export class EngineProcessManager {
 
   private trackWireEvent(engine: ProjectEngine, event: RpcClientEvent): void {
     engine.lastActivityAt = this.now()
-    const anyE = event as { type?: string; sessionId?: string; method?: string; id?: string }
+    this.flushEngineStderr(engine)
+    const anyE = event as { type?: string; sessionId?: string; method?: string; id?: string; error?: unknown }
     switch (anyE.type) {
       case "agent_start":
         if (anyE.sessionId) {
           engine.runningSessions.add(anyE.sessionId)
           engine.agentRunning.add(anyE.sessionId)
         }
+        break
+      case "session_error":
+        // 引擎侧 session worker 失败（host fail() 发帧，error 即死因，如 16MB 单帧输出上限
+        // 隔离 session_worker_output_limit）；此后该会话命令全部 session_closing。死因只在
+        // 引擎 stderr 与本帧里，落一行结构化日志，排查不必再翻系统 journal（2026-12-20）
+        log.warn("engine", "session_error", {
+          proj: engine.projectPath,
+          sess: engine.sessionPath,
+          pid: engine.pid,
+          session: anyE.sessionId ?? "",
+          error: describeWireError(anyE.error),
+        })
         break
       case "agent_end":
       case "agent_settled":
@@ -1732,6 +1763,47 @@ export class EngineProcessManager {
     }
     this.emit({ type: "engine_event", projectPath: engine.projectPath, sessionPath: engine.sessionPath, event })
     this.rescheduleIdleCheck(engine)
+  }
+
+  /** 引擎 stderr 增量落日志（2026-12-20 worker 隔离排查）：SDK 把引擎 stderr 累积在
+   *  client.getStderr()（同时透传到本进程 stderr → 系统 journal），webui 日志文件里没有——
+   *  worker 被 16MB 单帧输出上限隔离这类死因只打在 stderr（"senpi rpc session rpc-N
+   *  quarantined: session_worker_output_limit"）。按字符游标增量写 [engine] stderr 行，每行
+   *  一条、单行截 2KB、单次最多取末 8KB；1 秒监督轮询 + 每个 wire 事件 + exit 各刷一次。 */
+  private flushEngineStderr(engine: ProjectEngine): void {
+    const client = engine.client
+    if (!client) return
+    let text: string
+    try {
+      text = client.getStderr()
+    } catch {
+      return
+    }
+    if (typeof text !== "string") return
+    // SDK 只追加不裁剪；长度回退（理论不发生）视为整段重写，从 0 重读
+    const offset = text.length >= engine.stderrLogged ? engine.stderrLogged : 0
+    const tail = text.slice(offset)
+    engine.stderrLogged = text.length
+    if (tail.length === 0) return
+    const MAX = 8 * 1024
+    if (tail.length > MAX) {
+      log.warn("engine", "stderr_truncated", {
+        proj: engine.projectPath,
+        sess: engine.sessionPath,
+        pid: engine.pid,
+        droppedChars: tail.length - MAX,
+      })
+    }
+    for (const line of tail.slice(-MAX).split("\n")) {
+      const trimmed = line.trimEnd()
+      if (trimmed === "") continue
+      log.info("engine", "stderr", {
+        proj: engine.projectPath,
+        sess: engine.sessionPath,
+        pid: engine.pid,
+        text: trimmed.slice(0, 2048),
+      })
+    }
   }
 
   // ---- 孤儿清扫 ----

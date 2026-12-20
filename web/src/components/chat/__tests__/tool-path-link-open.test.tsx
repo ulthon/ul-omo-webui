@@ -117,7 +117,6 @@ describe("工具卡片路径按整表打开", () => {
       ["/p1/gone.md", "text"],
     ]);
     expect(req.index).toBe(1);
-    expect(req.textOnlyOverride).toBeUndefined();
   });
 
   test("键盘：Enter 打开整表；Space 被拦住不冒泡到卡片头；看过的路径加底色", async () => {

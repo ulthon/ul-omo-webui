@@ -212,7 +212,6 @@ describe("预览框内的「路径不存在」", () => {
       });
       await settle();
       expect(usePreviewHistoryStore.getState().bySession["s-hist"]?.last?.display).toBe("/p1/docs/gone.md");
-      expect(usePreviewHistoryStore.getState().bySession["s-hist"]?.viewed).toEqual(["p|/p1|docs/gone.md", "p|/p1|docs/ok.txt"]);
       // 换成不带会话的请求（笔记附件等）：不记
       await act(async () => {
         useUiStore.setState({ quickPreview: makeQuickPreviewRequest({ items: [OK], index: 0 }, null, 2, "message", null) });

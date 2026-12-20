@@ -15,7 +15,7 @@ import { detectPath } from "./path-detect";
 import { PathHoverCard } from "./path-hover-card";
 import { alignGroupIndex, resolveFileTarget, type QuickPreviewGroup, type QuickPreviewItem } from "@/lib/file-target";
 import { openPathTarget } from "@/lib/path-open";
-import { buildSessionPreviewGroup } from "@/lib/quick-preview-scope";
+import { buildSessionSequence } from "@/lib/quick-preview-scope";
 import { useActiveProject, useSessionsStore } from "@/stores/sessions";
 import { useUiStore } from "@/stores/ui";
 import { useViewedPath } from "@/stores/preview-history";
@@ -57,11 +57,11 @@ function collectMessageGroup(anchor: HTMLAnchorElement, messageId: string | null
   return { items, index };
 }
 
-/** 会话范围组（2026-12-19 起为整表：正文 + 工具卡片路径，去重，与预览框开着时的刷新同一口径）：
+/** 会话范围序列（2026-12-20 起按出现顺序、不去重，正文 + 工具卡片，与预览框开着时的刷新同一口径）：
  *  按被点链接所属消息条目（列表行 data-entry-key）与“同路径第几次出现”在全表里对号 */
 function collectSessionGroup(sessionId: string, messageId: string | null, message: QuickPreviewGroup, index: number, project: string | null): QuickPreviewGroup | null {
   if (messageId === null) return null;
-  const items = buildSessionPreviewGroup(sessionId, project, { dedupe: true, textOnly: false });
+  const items = buildSessionSequence(sessionId, project);
   if (items === null) return null;
   const current = message.items[index] ?? null;
   if (current === null) return { items, index: 0 };

@@ -143,9 +143,11 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
   const jump = useUiStore((s) => s.jumpQuickPreview);
   const previewTextOnly = usePreviewHistoryStore((s) => s.previewTextOnly);
   const setQuickPreviewTextOnly = useUiStore((s) => s.setQuickPreviewTextOnly);
-  // 只看正文（2026-12-19，预览框自己的记忆；从右栏打开时本次等于右栏的开关）：固定显示；勾上后左右切换在
-  // 当前范围里跳过工具路径；停在工具条目上时左 / 右键跳到前 / 后最近的一条正文，计数显示 – / 正文数
-  const textOnly = req.textOnlyOverride ?? previewTextOnly;
+  // 只看正文（2026-12-20 减法版）：预览框自己的记忆，只在从消息列表打开（正文链接 / 工具卡片）时显示与生效；
+  // 从右栏打开的预览框照搬面板数据。勾上后左右切换在当前范围里跳过工具路径；停在工具条目上时左 / 右键
+  // 跳到前 / 后最近的一条正文，计数显示 – / 正文数
+  const fromPanel = req.origin === "panel";
+  const textOnly = !fromPanel && previewTextOnly;
   const allowed = useMemo(() => req.items.map((it, i) => (isToolSource(it.source) ? -1 : i)).filter((i) => i >= 0), [req.items]);
   const allowedPos = allowed.indexOf(req.index);
   const shift = useCallback(
@@ -299,7 +301,7 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
               <span className="whitespace-nowrap">{t("filePath.preview.scopeMessage")}</span>
             </label>
           )}
-          {(
+          {!fromPanel && (
             <label
               className="order-9 flex shrink-0 cursor-pointer select-none items-center gap-1 rounded-lg px-1 py-1.5 text-xs text-muted-foreground hover:text-foreground sm:order-5 sm:px-1.5 sm:py-1"
               title={t("filePath.preview.textOnlyHint")}

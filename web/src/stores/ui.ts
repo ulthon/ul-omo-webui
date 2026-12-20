@@ -20,7 +20,7 @@ import {
   makeQuickPreviewRequest,
   saveQuickPreviewScope,
 } from "@/lib/file-target";
-import { buildSessionPreviewGroup } from "@/lib/quick-preview-scope";
+import { buildSessionPreviewGroup, buildSessionSequence } from "@/lib/quick-preview-scope";
 import { usePreviewHistoryStore } from "@/stores/preview-history";
 
 export type ConnectionStatus = "online" | "reconnecting";
@@ -279,7 +279,7 @@ interface UiState {
    *  （聊天路径跨消息切换）；shiftQuickPreview 左右切换当前范围，到头停；setQuickPreviewScope 切换范围
    *  （记住选择），当前条目在新范围里对齐 */
   quickPreview: QuickPreviewRequest | null;
-  openQuickPreview(item: QuickPreviewItem | QuickPreviewItem[], index?: number, context?: QuickPreviewContext, origin?: QuickPreviewOrigin, textOnlyOverride?: boolean): void;
+  openQuickPreview(item: QuickPreviewItem | QuickPreviewItem[], index?: number, context?: QuickPreviewContext, origin?: QuickPreviewOrigin): void;
   openQuickPreviewGroups(message: QuickPreviewGroup, session: QuickPreviewGroup | null, context?: QuickPreviewContext): void;
   /** 会话组刷新（预览层发现已加载的消息窗口变了时调）：重收会话组，当前条目对齐 */
   refreshQuickPreviewSession(): void;
@@ -287,7 +287,7 @@ interface UiState {
   /** 跳到当前范围组内的指定游标（2026-12-19 预览框“只看正文”跳过工具条目用）；越界夹紧，同位不动 */
   jumpQuickPreview(index: number): void;
   setQuickPreviewScope(scope: QuickPreviewScope): void;
-  /** 预览框里改“只看正文”（2026-12-19）：写预览框自己的记忆，并清掉本次请求从右栏带入的初始勾选 */
+  /** 预览框里改“只看正文”（2026-12-19）：只写预览框自己的记忆（面板来源的预览框不显示这个勾选项） */
   setQuickPreviewTextOnly(value: boolean): void;
   closeQuickPreview(): void;
   setExternalLinks(links: ExternalLinks): void;
@@ -444,7 +444,7 @@ export const useUiStore = create<UiState>()((set, get) => ({
   setFilesPageOpen: (open) => set({ filesPageOpen: open }),
   requestFileReveal: (target) => set((s) => ({ fileReveal: { target, seq: (s.fileReveal?.seq ?? 0) + 1 } })),
   requestBranchReveal: () => set((s) => ({ branchReveal: { seq: (s.branchReveal?.seq ?? 0) + 1 } })),
-  openQuickPreview: (item, index = 0, context, origin = "message", textOnlyOverride) =>
+  openQuickPreview: (item, index = 0, context, origin = "message") =>
     set((s) => ({
       quickPreview: makeQuickPreviewRequest(
         { items: Array.isArray(item) ? item : [item], index },
@@ -453,7 +453,6 @@ export const useUiStore = create<UiState>()((set, get) => ({
         "message",
         context ?? null,
         origin,
-        textOnlyOverride,
       ),
     })),
   openQuickPreviewGroups: (message, session, context) => {
@@ -490,26 +489,32 @@ export const useUiStore = create<UiState>()((set, get) => ({
   },
   setQuickPreviewTextOnly: (value) => {
     usePreviewHistoryStore.getState().setPreviewTextOnly(value);
-    set((s) => (s.quickPreview === null ? s : { quickPreview: { ...s.quickPreview, textOnlyOverride: undefined } }));
   },
   refreshQuickPreviewSession: () =>
     set((s) => {
       const cur = s.quickPreview;
       if (cur === null || cur.context === null) return s;
-      if (cur.origin !== "message") {
-        // panel / tool 来源：条目就是整表，不维护本消息 / 会话双组；窗口边界变了重收，游标按当前条目身份对上。
-        // panel 按右栏当时的偏好（范围随列表，不改本次带入的勾选 override）；tool 按整表不受右栏开关影响。
+      if (cur.origin === "panel") {
+        // 右栏来源：序列 = 列表当前显示（按右栏的去重 / 只看正文），窗口边界变了重收，游标按当前条目身份对上；
         // 重收到空序列由 PreviewModalGate 兜底关框
         const prefs = usePreviewHistoryStore.getState();
-        const items = buildSessionPreviewGroup(cur.context.sessionId, cur.context.project, cur.origin === "panel" ? { dedupe: prefs.dedupe, textOnly: prefs.textOnly } : { dedupe: true, textOnly: false });
+        const items = buildSessionPreviewGroup(cur.context.sessionId, cur.context.project, { dedupe: prefs.dedupe, textOnly: prefs.textOnly });
         if (items === null) return s;
         const current = cur.items[cur.index] ?? null;
         const index = current === null ? 0 : alignGroupIndex({ items, index: 0 }, current, 0);
         return { quickPreview: { ...cur, items, index, message: { items, index } } };
       }
-      // 聊天链接来源的“整个会话”范围 = 整张路径表（正文 + 工具卡片，去重；2026-12-19 用户定稿），
+      if (cur.origin === "tool") {
+        // 工具卡片来源：整个会话序列（按出现顺序、不去重），游标按当前条目对上
+        const items = buildSessionSequence(cur.context.sessionId, cur.context.project);
+        if (items === null) return s;
+        const current = cur.items[cur.index] ?? null;
+        const index = current === null ? 0 : alignGroupIndex({ items, index: 0 }, current, 0);
+        return { quickPreview: { ...cur, items, index, message: { items, index } } };
+      }
+      // 聊天链接来源的“整个会话”范围 = 整个会话序列（正文 + 工具卡片，按出现顺序、不去重；2026-12-20 用户定稿），
       // 预览框自己的“只看正文”在切换时再过滤；窗口边界变了重收、游标按当前条目对上
-      const items = buildSessionPreviewGroup(cur.context.sessionId, cur.context.project, { dedupe: true, textOnly: false });
+      const items = buildSessionSequence(cur.context.sessionId, cur.context.project);
       if (items === null) return s;
       // 整表为空（已加载窗口里一条路径都没有）时不挂：挂了会多出一个“只看本消息”开关，勾了就切进空组
       if (items.length === 0) return { quickPreview: { ...cur, session: null, scope: "message" } };

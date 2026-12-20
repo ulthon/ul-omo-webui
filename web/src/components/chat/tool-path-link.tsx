@@ -5,7 +5,7 @@
 import { useMemo, type KeyboardEvent, type MouseEvent } from "react";
 import { detectLoosePath } from "./path-detect";
 import { PathHoverCard } from "./path-hover-card";
-import { buildSessionPreviewGroup } from "@/lib/quick-preview-scope";
+import { buildSessionSequence } from "@/lib/quick-preview-scope";
 import { resolveFileTarget, targetKeyOf, type QuickPreviewItem } from "@/lib/file-target";
 import { openPathTarget } from "@/lib/path-open";
 import { useViewedPath } from "@/stores/preview-history";
@@ -31,11 +31,11 @@ export function ToolPathLink({ path, name }: { path: string; name?: string }) {
     if (info === null) return;
     void openPathTarget(path, info, project, {
       onFile: (fileTarget, preview) => {
-        // 整表打开（2026-12-19）：整个会话全部路径（去重），不受右栏开关影响；预览框的“只看正文”按它自己的记忆。
+        // 整个会话序列打开（2026-12-20）：按出现顺序、不去重，不受右栏开关影响；预览框的“只看正文”按它自己的记忆。
         // 点哪里游标落哪里；表里没有它就单开
         const context = sessionId === null ? undefined : { sessionId, project };
         const single: QuickPreviewItem = { target: fileTarget, display: path, preview, source: name };
-        const group = sessionId === null ? null : buildSessionPreviewGroup(sessionId, project, { dedupe: true, textOnly: false });
+        const group = sessionId === null ? null : buildSessionSequence(sessionId, project);
         if (group === null) {
           openQuickPreview([single], 0, context);
           return;

@@ -86,8 +86,8 @@ afterEach(async () => {
   }
 });
 
-describe("来源 tool（工具卡片路径）：整表、不受右栏开关影响", () => {
-  test("没有“只看本消息”开关，“只看正文”固定显示且按预览框自己的记忆；硬切会话范围是空操作；不崩", async () => {
+describe("来源 tool（工具卡片路径）：整个会话序列、不受右栏开关影响", () => {
+  test("没有“只看本消息”开关，“只看正文”按预览框自己的记忆；硬切会话范围是空操作；不崩", async () => {
     usePreviewHistoryStore.setState({ textOnly: true });
     act(() => useUiStore.getState().openQuickPreview([TOOL_ITEM], 0, CTX, "tool"));
     await mountPreview();
@@ -107,62 +107,58 @@ describe("来源 tool（工具卡片路径）：整表、不受右栏开关影�
     expect(modal()).not.toBeNull();
   });
 
-  test("窗口边界变了（消息列表追加）：整表重收、游标按当前条目对上", async () => {
+  test("窗口边界变了（消息列表追加）：序列重收、游标按当前条目对上；同一路径再出现不去重", async () => {
     act(() => useUiStore.getState().openQuickPreview([TOOL_ITEM], 0, CTX, "tool"));
     await mountPreview();
     expect(useUiStore.getState().quickPreview?.items).toHaveLength(1);
     await act(async () => {
-      useMessagesStore.getState().appendEntries(SID, [textEntry("e3", "e2", "正文 /p1/docs/a.md")]);
+      useMessagesStore.getState().appendEntries(SID, [textEntry("e3", "e2", "正文 /p1/docs/a.md 和 /p1/package.json")]);
     });
     await settle();
     const req = useUiStore.getState().quickPreview;
-    expect(req.items.map((it) => it.display)).toEqual(["package.json", "/p1/docs/a.md"]);
+    // package.json 在工具卡片（相对路径）与正文（绝对路径）各算一条，同一个文件不合并
+    expect(req.items.map((it) => [it.display, it.source])).toEqual([
+      ["package.json", "read"],
+      ["/p1/docs/a.md", "text"],
+      ["/p1/package.json", "text"],
+    ]);
     expect(req.index).toBe(0);
-    expect(req.items[req.index].display).toBe("package.json");
   });
 });
 
-describe("来源 panel（右栏列表 / 上次看到）：范围与勾选态都跟右栏", () => {
+describe("来源 panel（右栏列表 / 上次看到）：序列照搬面板，不显示也不套用预览框自己的只看正文", () => {
   beforeEach(() => {
     // 右栏范围里要有正文路径，否则右栏勾着只看正文时列表为空、预览框会被兜底关掉
     useMessagesStore.getState().setEntries(SID, [toolEntry("e2", null, "read", { path: "package.json" }), textEntry("e3", "e2", "正文 /p1/docs/a.md")], null, "e3", { hasMore: false, oldestId: "e2" });
   });
 
-  test("右栏勾了只看正文：预览框打开就是勾上的；在预览框里取消只改预览框自己的记忆，右栏不变；override 清掉", async () => {
-    usePreviewHistoryStore.setState({ textOnly: true, previewTextOnly: false });
-    act(() => useUiStore.getState().openQuickPreview([TEXT_ITEM], 0, CTX, "panel", true));
+  test("右栏勾了只看正文：序列只有正文；预览框里没有只看正文勾选项，预览框自己的记忆不套用", async () => {
+    usePreviewHistoryStore.setState({ textOnly: true, previewTextOnly: true });
+    act(() => useUiStore.getState().openQuickPreview([TEXT_ITEM], 0, CTX, "panel"));
     await mountPreview();
     expect(useUiStore.getState().quickPreview?.origin).toBe("panel");
-    expect(textOnlyBox().checked).toBe(true);
+    expect(textOnlyBox()).toBeNull();
+    expect(useUiStore.getState().quickPreview?.items.map((it) => it.display)).toEqual(["/p1/docs/a.md"]);
     expect(modal()).not.toBeNull();
-    await act(async () => {
-      textOnlyBox().click();
-    });
-    await settle();
-    expect(textOnlyBox().checked).toBe(false);
-    expect(useUiStore.getState().quickPreview?.textOnlyOverride).toBeUndefined();
-    expect(usePreviewHistoryStore.getState().previewTextOnly).toBe(false);
-    expect(usePreviewHistoryStore.getState().textOnly).toBe(true);
     expect(scopeBox()).toBeNull();
   });
 
-  test("右栏没勾、预览框自己勾过：从右栏打开按右栏的（不勾）", async () => {
-    usePreviewHistoryStore.setState({ textOnly: false, previewTextOnly: true });
-    act(() => useUiStore.getState().openQuickPreview([TEXT_ITEM], 0, CTX, "panel", false));
+  test("右栏没勾：序列 = 列表全部（去重、含工具路径）", async () => {
+    act(() => useUiStore.getState().openQuickPreview([TEXT_ITEM], 0, CTX, "panel"));
     await mountPreview();
-    expect(textOnlyBox().checked).toBe(false);
+    expect(useUiStore.getState().quickPreview?.items.map((it) => it.display)).toEqual(["package.json", "/p1/docs/a.md"]);
   });
 
-  test("右栏开关在预览框开着时再变：开着的预览框不跟随；刷新按右栏新偏好重收范围", async () => {
+  test("右栏开关在预览框开着时再变：开着的预览框不跟随；刷新按右栏新偏好重收", async () => {
     usePreviewHistoryStore.setState({ textOnly: true });
-    act(() => useUiStore.getState().openQuickPreview([TEXT_ITEM], 0, CTX, "panel", true));
+    act(() => useUiStore.getState().openQuickPreview([TEXT_ITEM], 0, CTX, "panel"));
     await mountPreview();
+    expect(useUiStore.getState().quickPreview?.items.map((it) => it.display)).toEqual(["/p1/docs/a.md"]);
     await act(async () => {
       usePreviewHistoryStore.getState().setTextOnly(false);
       useMessagesStore.getState().appendEntries(SID, [toolEntry("e4", "e3", "read", { path: "package.json" })]);
     });
     await settle();
-    expect(textOnlyBox().checked).toBe(true);
     expect(useUiStore.getState().quickPreview?.items.map((it) => it.display)).toEqual(["package.json", "/p1/docs/a.md"]);
   });
 });

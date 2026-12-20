@@ -46,11 +46,9 @@ export interface QuickPreviewRequest {
   message: QuickPreviewGroup;
   session: QuickPreviewGroup | null;
   context: QuickPreviewContext | null;
-  /** 来源（2026-12-19）：message = 聊天链接（本消息组 + 整表会话组，有“只看本消息”开关）；
-   *  panel = 右栏列表 / 上次看到（范围 = 列表当时的筛选，刷新随列表）；tool = 工具卡片路径（整表，不受右栏开关影响） */
+  /** 来源（2026-12-19）：message = 聊天链接（本消息组 + 整个会话序列，有“只看本消息”开关）；
+   *  panel = 右栏列表 / 上次看到（序列 = 列表当前显示，去重 / 只看正文照搬面板）；tool = 工具卡片路径（整个会话序列） */
   origin: QuickPreviewOrigin;
-  /** 预览框“只看正文”的本次初始态（2026-12-19）：从右栏打开时等于右栏的开关；预览框里改勾选后清掉 */
-  textOnlyOverride?: boolean;
 }
 
 export type QuickPreviewOrigin = "message" | "panel" | "tool";
@@ -89,7 +87,6 @@ export function makeQuickPreviewRequest(
   scope: QuickPreviewScope = "message",
   context: QuickPreviewContext | null = null,
   origin: QuickPreviewOrigin = "message",
-  textOnlyOverride?: boolean,
 ): QuickPreviewRequest {
   const effective: QuickPreviewScope = session === null ? "message" : scope;
   const cur = message.items[clampIndex(message.index, message)] ?? null;
@@ -106,7 +103,6 @@ export function makeQuickPreviewRequest(
     // 预览框靠它记“上次看到”与“看过”集合
     context: context ?? null,
     origin,
-    ...(textOnlyOverride === undefined ? {} : { textOnlyOverride }),
   };
 }
 

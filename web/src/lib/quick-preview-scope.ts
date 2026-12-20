@@ -135,8 +135,21 @@ export function collectSessionPreviewItems(sessionId: string, project: string | 
 }
 
 /**
- * 右栏路径列表 / 工具卡片路径共用的整表切换组（2026-12-19）：非目录条目带来源，先按“只看正文”过滤再按
- * “去重”折叠（同一路径正文与工具都出现过时，只看正文下仍保留正文那一条）。返回 null = 会话数据未就绪。
+ * 消息列表打开（正文链接 / 工具卡片路径）的“整个会话”序列（2026-12-20 用户定稿）：按消息出现顺序，
+ * 每出现一次算一条，不去重（切范围时按“哪条消息 + 哪段路径文字”对号，预览不会跳）。非目录，带来源。
+ * 返回 null = 会话数据未就绪。
+ */
+export function buildSessionSequence(sessionId: string, project: string | null): QuickPreviewItem[] | null {
+  const links = collectSessionLinks(sessionId, project);
+  if (links === null) return null;
+  return links
+    .filter((l) => l.shape !== "directory")
+    .map((l) => ({ target: l.target, display: l.display, preview: l.preview ?? "text", entryId: l.entryId, source: l.source }));
+}
+
+/**
+ * 右栏路径列表 / 上次看到打开预览框时的序列（2026-12-19）：非目录条目带来源，先按“只看正文”过滤再按
+ * “去重”折叠，与列表当前显示一致（预览框照搬面板数据）。返回 null = 会话数据未就绪。
  */
 export function buildSessionPreviewGroup(
   sessionId: string,
