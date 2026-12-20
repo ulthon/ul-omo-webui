@@ -73,7 +73,8 @@ export function PathHoverCard({
   );
 }
 
-function HoverCardBody({ target, display, preview }: { target: FileTarget; display: string; preview: PathPreview }) {
+/** 小窗内容（导出供单测直渲染；悬停触发本身在真浏览器验证）：按 stat 结果分流 */
+export function HoverCardBody({ target, display, preview }: { target: FileTarget; display: string; preview: PathPreview }) {
   const t = useT();
   const [stat, setStat] = useState<PathStat | null | undefined>(undefined);
   useEffect(() => {

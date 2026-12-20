@@ -8,7 +8,7 @@ import { PathHoverCard } from "./path-hover-card";
 import { buildSessionPreviewGroup } from "@/lib/quick-preview-scope";
 import { resolveFileTarget, targetKeyOf, type QuickPreviewItem } from "@/lib/file-target";
 import { openPathTarget } from "@/lib/path-open";
-import { usePreviewHistoryStore, useViewedPath } from "@/stores/preview-history";
+import { useViewedPath } from "@/stores/preview-history";
 import { useActiveProject, useSessionsStore } from "@/stores/sessions";
 import { useUiStore } from "@/stores/ui";
 import { useT } from "@/i18n/i18n";
@@ -31,11 +31,11 @@ export function ToolPathLink({ path, name }: { path: string; name?: string }) {
     if (info === null) return;
     void openPathTarget(path, info, project, {
       onFile: (fileTarget, preview) => {
-        // 整表打开（2026-12-19）：与右栏列表同一组（同样的去重 / 只看正文），点哪里游标落哪里；表里没有它就单开
+        // 整表打开（2026-12-19）：整个会话全部路径（去重），不受右栏开关影响；预览框的“只看正文”按它自己的记忆。
+        // 点哪里游标落哪里；表里没有它就单开
         const context = sessionId === null ? undefined : { sessionId, project };
         const single: QuickPreviewItem = { target: fileTarget, display: path, preview, source: name };
-        const prefs = usePreviewHistoryStore.getState();
-        const group = sessionId === null ? null : buildSessionPreviewGroup(sessionId, project, { dedupe: prefs.dedupe, textOnly: prefs.textOnly });
+        const group = sessionId === null ? null : buildSessionPreviewGroup(sessionId, project, { dedupe: true, textOnly: false });
         if (group === null) {
           openQuickPreview([single], 0, context);
           return;
@@ -43,7 +43,7 @@ export function ToolPathLink({ path, name }: { path: string; name?: string }) {
         const entryId = anchor?.closest("[data-entry-key]")?.getAttribute("data-entry-key") ?? null;
         let index = group.findIndex((it) => it.entryId !== undefined && it.entryId === entryId && it.display === path);
         if (index < 0) index = group.findIndex((it) => targetKeyOf(it.target) === targetKeyOf(fileTarget));
-        openQuickPreview(index >= 0 ? group : [single], Math.max(index, 0), context);
+        openQuickPreview(index >= 0 ? group : [single], Math.max(index, 0), context, "tool");
       },
       onDirectory: (dirTarget) => requestFileReveal(dirTarget),
       onMissing: () => showToast(t("filePath.preview.notFound", { path }), "error"),

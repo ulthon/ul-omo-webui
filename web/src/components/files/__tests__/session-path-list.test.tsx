@@ -12,8 +12,9 @@ if (!(globalThis as { window?: unknown }).window) {
 
 vi.mock("@/stores/sessions", () => ({
   useActiveProject: () => "/p1",
-  useSessionsStore: (sel: (s: { selectedId: string | null }) => unknown) => sel({ selectedId: "s-paths" }),
+  useSessionsStore: (sel: (s: { selectedId: string | null }) => unknown) => sel({ selectedId: selectedIdMock }),
 }));
+let selectedIdMock: string | null = "s-paths";
 
 const { createElement, act } = await import("react");
 const { createRoot } = await import("react-dom/client");
@@ -79,6 +80,7 @@ async function mount() {
 
 beforeEach(() => {
   fetchCalls.length = 0;
+  selectedIdMock = "s-paths";
   globalThis.fetch = (input: unknown) => {
     const url = typeof input === "string" ? input : input.url;
     fetchCalls.push(url);
@@ -132,9 +134,10 @@ describe("会话路径列表", () => {
     expect(itemPaths()).toEqual(["/p1/assets/a.png", "/p1/docs/", "/p1/gone.md"]);
     expect(document.body.querySelector('[data-testid="session-path-list-count"]')?.textContent).toContain("3");
     expect(localStorage.getItem("ul-omo-webui:session-paths-text-only")).toBe("1");
-    // 过滤后点文件：切换组也只是过滤后的这些
+    // 过滤后点文件：切换组也只是过滤后的这些；勾选态本次跟着右栏（已勾）
     await click('[data-file-path="/p1/assets/a.png"]');
     expect(useUiStore.getState().quickPreview.items.map((it) => it.display)).toEqual(["/p1/assets/a.png", "/p1/gone.md"]);
+    expect(useUiStore.getState().quickPreview.textOnlyOverride).toBe(true);
     await click('[data-testid="session-path-list-text-only"]');
     expect(itemPaths()).toEqual(["/p1/assets/a.png", "/p1/docs/", "package.json", "/p1/gone.md"]);
   });
@@ -148,6 +151,9 @@ describe("会话路径列表", () => {
     expect(req.items.map((it) => it.display)).toEqual(["/p1/assets/a.png", "package.json", "/p1/gone.md"]);
     expect(req.items[req.index].display).toBe("package.json");
     expect(useUiStore.getState().fileReveal).toBeNull();
+    // 从右栏列表打开：来源 panel，勾选态本次等于右栏的（没勾）
+    expect(req.origin).toBe("panel");
+    expect(req.textOnlyOverride).toBe(false);
   });
 
   test("点目录：直接定位到文件面板，不开预览", async () => {
@@ -193,6 +199,8 @@ describe("会话路径列表的「上次看到」", () => {
     expect(req.items.map((it) => it.display)).toEqual(["/p1/assets/a.png", "package.json", "/p1/gone.md"]);
     expect(req.items[req.index].display).toBe("package.json");
     expect(req.context).toEqual({ sessionId: SID, project: "/p1" });
+    expect(req.origin).toBe("panel");
+    expect(req.textOnlyOverride).toBe(false);
   });
 
   test("上次看过的已掉出列表：单开它一个；列表折叠时这一行仍在", async () => {
@@ -205,5 +213,25 @@ describe("会话路径列表的「上次看到」", () => {
     const req = useUiStore.getState().quickPreview;
     expect(req.items.map((it) => it.display)).toEqual(["/tmp/old/x.png"]);
     expect(req.index).toBe(0);
+  });
+
+  test("没有选中会话：整块不渲染", async () => {
+    selectedIdMock = null;
+    await mount();
+    expect(document.body.querySelector('[data-testid="session-path-list"]')).toBeNull();
+  });
+
+  test("更早的消息没加载：头部有提示小图标；已加载消息里没有路径：空态文案", async () => {
+    useMessagesStore.getState().setEntries(SID, ENTRIES, null, "e4", { hasMore: true, oldestId: "e1" });
+    await mount();
+    const icon = document.body.querySelector('[data-testid="session-path-list-older-unloaded"]');
+    expect(icon?.getAttribute("title")).toBe(t("files.sessionPaths.olderUnloaded"));
+    await act(async () => mounted.root.unmount());
+    mounted.container.remove();
+    mounted = null;
+    useMessagesStore.getState().setEntries(SID, [entry("e9", null, "没有路径的一句话")], null, "e9", { hasMore: false, oldestId: "e9" });
+    await mount();
+    expect(document.body.querySelector('[data-testid="session-path-list-older-unloaded"]')).toBeNull();
+    expect(document.body.querySelector('[data-testid="session-path-list-items"]')?.textContent).toContain(t("files.sessionPaths.empty"));
   });
 });

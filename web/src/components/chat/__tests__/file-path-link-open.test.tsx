@@ -127,6 +127,19 @@ describe("聊天路径链接点击先 stat", () => {
     expect(fetchCalls).toHaveLength(1);
   });
 
+  test("链接后面的面板图标：不 stat 直接定位到文件面板", async () => {
+    const link = container.querySelector('[data-file-path="/p1/docs/a.md"]');
+    const btn = link.parentElement.querySelector('[data-testid="file-path-open-panel"]');
+    expect(btn).not.toBeNull();
+    await act(async () => {
+      btn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    });
+    await settle();
+    expect(fetchCalls).toEqual([]);
+    expect(useUiStore.getState().fileReveal?.target).toEqual({ kind: "project", project: "/p1", path: "docs/a.md" });
+    expect(useUiStore.getState().quickPreview).toBeNull();
+  });
+
   test("看过的链接（预览框里记过）：加底色并标 data-viewed，悬停提示带“已看过”；没看过的没有", async () => {
     const a = container.querySelector('[data-file-path="/p1/docs/a.md"]');
     expect(a.getAttribute("data-viewed")).toBeNull();

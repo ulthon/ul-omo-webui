@@ -118,7 +118,18 @@ function failMessage(t: ReturnType<typeof useT>, reason: FailReason, probe: Prob
 export function FileQuickPreview() {
   const req = useUiStore((s) => s.quickPreview);
   if (req === null) return null;
-  return <PreviewModal key={req.seq} req={req} />;
+  return <PreviewModalGate key={req.seq} req={req} />;
+}
+
+/** 兜底（2026-12-19 白屏事故：切到空的切换组后当前条目为 undefined，渲染异常拖垮整页）：
+ *  序列为空时关掉预览框，不渲染 */
+function PreviewModalGate({ req }: { req: QuickPreviewRequest }) {
+  const close = useUiStore((s) => s.closeQuickPreview);
+  const empty = (req.items[req.index] ?? req.items[0]) === undefined;
+  useEffect(() => {
+    if (empty) close();
+  }, [empty, close]);
+  return empty ? null : <PreviewModal req={req} />;
 }
 
 /** 工具卡片来源的条目（read/write/edit/multi_edit/ls）；缺省与 "text" 都算正文 */
@@ -130,25 +141,32 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
   const t = useT();
   const close = useUiStore((s) => s.closeQuickPreview);
   const jump = useUiStore((s) => s.jumpQuickPreview);
-  const textOnly = usePreviewHistoryStore((s) => s.textOnly);
-  const setTextOnly = usePreviewHistoryStore((s) => s.setTextOnly);
-  // 只看正文（2026-12-19，与右栏列表开关共用记忆）：当前组里有工具来源条目时才显示勾选项；勾上后左右切换
-  // 跳过工具条目、计数只算正文；停在工具条目上时勾选项禁用
-  const hasTool = req.items.some((it) => isToolSource(it.source));
+  const previewTextOnly = usePreviewHistoryStore((s) => s.previewTextOnly);
+  const setQuickPreviewTextOnly = useUiStore((s) => s.setQuickPreviewTextOnly);
+  // 只看正文（2026-12-19，预览框自己的记忆；从右栏打开时本次等于右栏的开关）：固定显示；勾上后左右切换在
+  // 当前范围里跳过工具路径；停在工具条目上时左 / 右键跳到前 / 后最近的一条正文，计数显示 – / 正文数
+  const textOnly = req.textOnlyOverride ?? previewTextOnly;
   const allowed = useMemo(() => req.items.map((it, i) => (isToolSource(it.source) ? -1 : i)).filter((i) => i >= 0), [req.items]);
   const allowedPos = allowed.indexOf(req.index);
   const shift = useCallback(
     (delta: number) => {
-      const seq = textOnly ? allowed : req.items.map((_, i) => i);
-      const pos = seq.indexOf(req.index);
-      const next = pos >= 0 ? seq[pos + delta] : undefined;
+      if (!textOnly) {
+        jump(req.index + delta);
+        return;
+      }
+      const next =
+        allowedPos >= 0
+          ? allowed[allowedPos + delta]
+          : delta > 0
+            ? allowed.find((i) => i > req.index)
+            : [...allowed].reverse().find((i) => i < req.index);
       if (next !== undefined) jump(next);
     },
-    [textOnly, allowed, req.items, req.index, jump],
+    [textOnly, allowed, allowedPos, req.index, jump],
   );
-  const canPrev = textOnly ? allowedPos > 0 : req.index > 0;
-  const canNext = textOnly ? allowedPos >= 0 && allowedPos < allowed.length - 1 : req.index < req.items.length - 1;
-  const counter = textOnly && hasTool && allowedPos >= 0 ? `${allowedPos + 1} / ${allowed.length}` : `${req.index + 1} / ${req.items.length}`;
+  const canPrev = textOnly ? (allowedPos >= 0 ? allowedPos > 0 : allowed.some((i) => i < req.index)) : req.index > 0;
+  const canNext = textOnly ? (allowedPos >= 0 ? allowedPos < allowed.length - 1 : allowed.some((i) => i > req.index)) : req.index < req.items.length - 1;
+  const counter = textOnly ? (allowedPos >= 0 ? `${allowedPos + 1} / ${allowed.length}` : `– / ${allowed.length}`) : `${req.index + 1} / ${req.items.length}`;
   const setScope = useUiStore((s) => s.setQuickPreviewScope);
   const requestFileReveal = useUiStore((s) => s.requestFileReveal);
   const showToast = useUiStore((s) => s.showToast);
@@ -281,17 +299,16 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
               <span className="whitespace-nowrap">{t("filePath.preview.scopeMessage")}</span>
             </label>
           )}
-          {hasTool && allowed.length > 0 && (
+          {(
             <label
-              className="order-9 flex shrink-0 cursor-pointer select-none items-center gap-1 rounded-lg px-1 py-1.5 text-xs text-muted-foreground hover:text-foreground has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60 has-[:disabled]:hover:text-muted-foreground sm:order-5 sm:px-1.5 sm:py-1"
+              className="order-9 flex shrink-0 cursor-pointer select-none items-center gap-1 rounded-lg px-1 py-1.5 text-xs text-muted-foreground hover:text-foreground sm:order-5 sm:px-1.5 sm:py-1"
               title={t("filePath.preview.textOnlyHint")}
               data-testid="file-quick-preview-text-only"
             >
               <input
                 type="checkbox"
                 checked={textOnly}
-                disabled={isToolSource(req.items[req.index]?.source)}
-                onChange={(e) => setTextOnly(e.target.checked)}
+                onChange={(e) => setQuickPreviewTextOnly(e.target.checked)}
                 data-track="file-preview.text-only"
                 className="size-3.5 accent-primary"
               />

@@ -115,12 +115,13 @@ test("跨消息：会话组按消息顺序收全部助手回复的可预览路�
     expect(opened.message?.items.map((it) => it.display)).toEqual(["/root/media-samples/docs/demo.md", "/root/media-samples/images/b.jpg"]);
     expect(opened.message?.index).toBe(0);
     expect(opened.message?.items[0].entryId).toBe("m2");
+    // 2026-12-19 起会话范围 = 整表去重：b.jpg 在 m2 再出现不重复收，保留首次出现（m1）
     expect(opened.session?.items.map((it) => [it.display, it.entryId])).toEqual([
       ["/root/media-samples/images/a.png", "m1"],
       ["/root/media-samples/images/b.jpg", "m1"],
       ["/root/media-samples/docs/demo.md", "m2"],
-      ["/root/media-samples/images/b.jpg", "m2"],
     ]);
+    // 当前是 m2 的 demo.md：按 entryId+display 在表里对到 2
     expect(opened.session?.index).toBe(2);
     expect(opened.items).toBe(opened.message.items);
 
@@ -147,7 +148,7 @@ test("跨消息：会话组按消息顺序收全部助手回复的可预览路�
     });
     const narrowed = useUiStore.getState().quickPreview!;
     expect(narrowed.scope).toBe("message");
-    // 当前条目是 m1 的 b.jpg（同路径在 m2 也出现过）：按 entryId+display 对号，回本消息组时落在 m2 自己的 b.jpg
+    // 当前条目是 m1 的 b.jpg（表里去重后只留首次出现）：按 entryId+display 对不上，按同路径落回本消息组 m2 自己的 b.jpg
     expect(narrowed.items).toBe(narrowed.message.items);
     expect(narrowed.index).toBe(1);
     expect(narrowed.items[1].display).toBe("/root/media-samples/images/b.jpg");
@@ -169,7 +170,7 @@ test("上次选了会话范围：再点链接直接按会话范围打开，游�
     });
     const req = useUiStore.getState().quickPreview!;
     expect(req.scope).toBe("session");
-    expect(req.items.map((it) => it.display)).toEqual(["/root/media-samples/images/a.png", "/root/media-samples/images/b.jpg", "/root/media-samples/docs/demo.md", "/root/media-samples/images/b.jpg"]);
+    expect(req.items.map((it) => it.display)).toEqual(["/root/media-samples/images/a.png", "/root/media-samples/images/b.jpg", "/root/media-samples/docs/demo.md"]);
     expect(req.index).toBe(1);
     expect(req.message.index).toBe(1);
   } finally {
@@ -199,21 +200,16 @@ test("切到会话范围且还有更早的消息：不自动往回翻历史（20
       });
       // stat 回来后才开预览：冲刷几轮宏任务
       for (let i = 0; i < 5; i += 1) await act(async () => new Promise((r) => setTimeout(r, 0)));
-      expect(useUiStore.getState().quickPreview?.session?.items.length).toBe(4);
+      expect(useUiStore.getState().quickPreview?.session?.items.length).toBe(3);
       await act(async () => {
         useUiStore.getState().setQuickPreviewScope("session");
       });
-      // 原先这里会按 ?before= 自动翻页；现在不发任何取数请求，会话组就是已加载的那 4 条
+      // 原先这里会按 ?before= 自动翻页；现在不发任何取数请求，会话组就是已加载的那 3 条（去重）
       for (let i = 0; i < 5; i += 1) await new Promise((r) => setTimeout(r, 0));
       expect(fetched.some((u) => u.includes("before="))).toBe(false);
       let req = useUiStore.getState().quickPreview!;
       expect(req.scope).toBe("session");
-      expect(req.items.map((it) => it.display)).toEqual([
-        "/root/media-samples/images/a.png",
-        "/root/media-samples/images/b.jpg",
-        "/root/media-samples/docs/demo.md",
-        "/root/media-samples/images/b.jpg",
-      ]);
+      expect(req.items.map((it) => it.display)).toEqual(["/root/media-samples/images/a.png", "/root/media-samples/images/b.jpg", "/root/media-samples/docs/demo.md"]);
       expect(req.index).toBe(2);
       // 消息列表自己往回翻了一页（预览层发现已加载窗口变了就重收会话组，这里直接调）：更早的那条排到最前，当前项对齐不丢
       await act(async () => {
@@ -236,7 +232,6 @@ test("切到会话范围且还有更早的消息：不自动往回翻历史（20
         ["/root/media-samples/images/a.png", "m1"],
         ["/root/media-samples/images/b.jpg", "m1"],
         ["/root/media-samples/docs/demo.md", "m2"],
-        ["/root/media-samples/images/b.jpg", "m2"],
       ]);
       expect(req.index).toBe(3);
       expect(useMessagesStore.getState().bySession[SID]?.hasMore).toBe(false);

@@ -40,14 +40,27 @@ async function settle() {
   }
 }
 
-async function mount() {
+async function mount(withHeader = false) {
   container = document.createElement("div");
   container.setAttribute("data-entry-key", "e2");
   document.body.appendChild(container);
   root = createRoot(container);
+  const link = createElement(ToolPathLink, { path: "package.json", name: "read" });
   await act(async () => {
-    root.render(createElement(ToolPathLink, { path: "package.json", name: "read" }));
+    // withHeader：模伃卡片头整行是 <button>，验证路径上的按键不冒泡触发折叠
+    root.render(withHeader ? createElement("button", { type: "button", id: "card-header", onClick: () => (headerClicks += 1) }, link) : link);
   });
+}
+
+let headerClicks = 0;
+
+async function key(keyName: string) {
+  const el = container.querySelector('[data-testid="tool-card-path"]');
+  await act(async () => {
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: keyName, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new KeyboardEvent("keyup", { key: keyName, bubbles: true, cancelable: true }));
+  });
+  await settle();
 }
 
 async function click() {
@@ -93,11 +106,40 @@ describe("工具卡片路径按整表打开", () => {
     expect(req.context).toEqual({ sessionId: SID, project: "/p1" });
   });
 
-  test("只看正文开着：工具条目不在组里，单开它一个（仍带来源，预览框里勾选项禁用）", async () => {
-    usePreviewHistoryStore.setState({ textOnly: true });
+  test("右栏只看正文开着也不影响：工具路径按整表打开（origin=tool），预览框的勾选按它自己的记忆", async () => {
+    usePreviewHistoryStore.setState({ textOnly: true, previewTextOnly: false });
     await click();
     const req = useUiStore.getState().quickPreview;
-    expect(req.items.map((it) => [it.display, it.source])).toEqual([["package.json", "read"]]);
-    expect(req.index).toBe(0);
+    expect(req.origin).toBe("tool");
+    expect(req.items.map((it) => [it.display, it.source])).toEqual([
+      ["/p1/assets/a.png", "text"],
+      ["package.json", "read"],
+      ["/p1/gone.md", "text"],
+    ]);
+    expect(req.index).toBe(1);
+    expect(req.textOnlyOverride).toBeUndefined();
+  });
+
+  test("键盘：Enter 打开整表；Space 被拦住不冒泡到卡片头；看过的路径加底色", async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    headerClicks = 0;
+    await mount(true);
+    await key("Enter");
+    expect(useUiStore.getState().quickPreview?.origin).toBe("tool");
+    expect(useUiStore.getState().quickPreview?.items.map((it) => it.display)).toEqual(["/p1/assets/a.png", "package.json", "/p1/gone.md"]);
+    expect(headerClicks).toBe(0);
+    await key(" ");
+    expect(headerClicks).toBe(0);
+    // 看过的路径：记录后重渲染出底色
+    const span = container.querySelector('[data-testid="tool-card-path"]');
+    expect(span.getAttribute("data-viewed")).toBeNull();
+    await act(async () => {
+      usePreviewHistoryStore.getState().record(SID, { target: { kind: "project", project: "/p1", path: "package.json" }, display: "package.json", preview: "text" });
+    });
+    await settle();
+    const marked = container.querySelector('[data-testid="tool-card-path"]');
+    expect(marked.getAttribute("data-viewed")).toBe("1");
+    expect(marked.className).toContain("bg-primary/10");
   });
 });

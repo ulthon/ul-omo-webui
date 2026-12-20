@@ -2,8 +2,8 @@
 // 的路径 + read/write/edit/multi_edit/ls 工具卡片上的路径（lib/quick-preview-scope collectSessionLinks），
 // 按消息出现顺序；只列已加载的，不自动翻历史（更早的没加载时给提示小图标，同预览层口径）。
 // 点击与聊天链接一致：先 stat（lib/path-open）——文件开预览（整张表当切换组）、目录定位到文件面板、不存在
-// 就地提示。开合状态记在 localStorage；“去重”“只看正文”两个偏好放在 stores/preview-history，与预览框的
-// “只看正文”勾选项共用（两处总是一致）。
+// 就地提示。开合状态记在 localStorage；“去重”“只看正文”两个偏好放在 stores/preview-history，只管这张列表
+// （预览框里的“只看正文”是另一个独立记忆，只管预览框里的切换；从列表打开时预览框本次的勾选态跟着列表）。
 // 「上次看到」（2026-12-19）：头下一行固定显示预览框里最后看过的那条（按会话记，不管还在不在列表里），
 // 点一下直接开预览框停在那一条——关掉预览去输入、回来一键接着看，不用翻消息。
 // 三种面板布局档（窄栈 / 分栏 / 三列）都渲染在最顶部，各档可见。
@@ -120,7 +120,7 @@ export function SessionPathList() {
     const single: QuickPreviewItem = { target: entry.target, display: entry.display, preview: entry.preview ?? "text", ...(entry.entryId === undefined ? {} : { entryId: entry.entryId }), ...(entry.source === undefined ? {} : { source: entry.source }) };
     void openTarget(entry.target, entry.preview, {
       // 目录形态的条目不在切换组里；stat 说是目录走 onDirectory，不会到这里
-      onFile: () => openQuickPreview(index >= 0 ? group : [single], Math.max(index, 0), context),
+      onFile: () => openQuickPreview(index >= 0 ? group : [single], Math.max(index, 0), context, "panel", textOnly),
       onDirectory: (target) => requestFileReveal(target),
       onMissing: () => showToast(t("filePath.preview.notFound", { path: entry.display }), "error"),
       onUnresolvable: () => showToast(t("filePath.link.noProject"), "error"),

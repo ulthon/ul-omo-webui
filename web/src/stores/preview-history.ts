@@ -1,6 +1,7 @@
 // 预览历史（2026-12-19）：按会话记“最后看过的那条”与“看过的路径集合”，浏览器本地持久化
-// （ul-omo-webui:preview-history:<sessionId>），刷新不丢、换会话互不影响；另持有右栏列表与预览框共用的
-// “去重 / 只看正文”两个偏好。
+// （ul-omo-webui:preview-history:<sessionId>），刷新不丢、换会话互不影响；另持有三个本地偏好：右栏列表的
+// “去重 / 只看正文”（管右栏列表范围，从右栏点开预览框时带的范围）、预览框自己的“只看正文”（管预览框里的
+// 左右切换，与右栏开关独立）。
 // 写入点唯一：快速预览框打开与左右切换时（PreviewModal effect），预览请求带 context（sessionId）才算——
 // 笔记附件等非会话来源不记；文件面板里的预览不算（那是另一套选中状态，混进来“上次看到”含义就乱了）。
 // 读取方：右栏路径列表顶部“上次看到”一行（一点回到那一条）、聊天链接与工具卡片路径的“看过”底色。
@@ -21,15 +22,19 @@ interface PreviewHistoryState {
   bySession: Record<string, SessionPreviewHistory>;
   /** 记一次“看过”：更新最后一条，并把该路径提到看过集合最前 */
   record: (sessionId: string, item: QuickPreviewItem) => void;
-  /** 右栏列表与预览框共用的两个偏好：去重、只看正文（本地记忆，两处总是一致） */
+  /** 右栏列表的“去重 / 只看正文”两个偏好（本地记忆） */
   dedupe: boolean;
   textOnly: boolean;
   setDedupe: (value: boolean) => void;
   setTextOnly: (value: boolean) => void;
+  /** 预览框自己的“只看正文”（2026-12-19，与右栏开关独立：预览框里的只管预览框里的左右切换） */
+  previewTextOnly: boolean;
+  setPreviewTextOnly: (value: boolean) => void;
 }
 
 const DEDUPE_KEY = "ul-omo-webui:session-paths-dedupe";
 const TEXT_ONLY_KEY = "ul-omo-webui:session-paths-text-only";
+const PREVIEW_TEXT_ONLY_KEY = "ul-omo-webui:quick-preview-text-only";
 
 function readFlag(key: string, fallback: boolean): boolean {
   try {
@@ -107,6 +112,11 @@ export const usePreviewHistoryStore = create<PreviewHistoryState>((set) => ({
   setTextOnly: (value) => {
     writeFlag(TEXT_ONLY_KEY, value);
     set({ textOnly: value });
+  },
+  previewTextOnly: readFlag(PREVIEW_TEXT_ONLY_KEY, false),
+  setPreviewTextOnly: (value) => {
+    writeFlag(PREVIEW_TEXT_ONLY_KEY, value);
+    set({ previewTextOnly: value });
   },
   record: (sessionId, item) =>
     set((s) => {

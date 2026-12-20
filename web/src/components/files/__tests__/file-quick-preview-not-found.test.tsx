@@ -134,8 +134,8 @@ describe("预览框内的「路径不存在」", () => {
     }
   });
 
-  test("只看正文勾选项：组里有工具条目才显示；停在工具条目上禁用；勾上后左右切换跳过工具条目、计数只算正文", async () => {
-    usePreviewHistoryStore.setState({ textOnly: false });
+  test("只看正文勾选项：固定显示；勾上后左右切换跳过工具条目、计数只算正文；停在工具条目上时左右键跳到最近正文；与右栏开关互不影响", async () => {
+    usePreviewHistoryStore.setState({ previewTextOnly: false, textOnly: false });
     const A = { ...OK, display: "/p1/docs/a.txt", target: { kind: "project", project: "/p1", path: "docs/a.txt" }, source: "text" };
     const B = { ...OK, display: "/p1/docs/b.txt", target: { kind: "project", project: "/p1", path: "docs/b.txt" }, source: "read" };
     const C = { ...OK, display: "/p1/docs/c.txt", target: { kind: "project", project: "/p1", path: "docs/c.txt" }, source: "text" };
@@ -154,40 +154,47 @@ describe("预览框内的「路径不存在」", () => {
       });
       await settle();
       expect(counter()).toBe("2 / 3");
-      // 停在工具条目上：勾选项禁用
-      expect(box().disabled).toBe(true);
-      expect(box().checked).toBe(false);
-      await act(async () => {
-        useUiStore.getState().shiftQuickPreview(1);
-      });
-      await settle();
-      expect(counter()).toBe("3 / 3");
+      // 停在工具条目上：勾选项照常可勾
       expect(box().disabled).toBe(false);
-      // 勾上：计数只算正文（C 是第 2 条正文），左键跳过 B 直接到 A，到头后 prev 禁用
+      // 勾上：计数显示 – / 正文数；右键跳到后面的正文 C，左键跳回 A（跳过 B）
       await act(async () => {
         box().click();
       });
       await settle();
       expect(box().checked).toBe(true);
-      expect(counter()).toBe("2 / 2");
-      await act(async () => {
-        document.body.querySelector('[data-testid="file-quick-preview-prev"]')?.click();
-      });
-      await settle();
-      expect(counter()).toBe("1 / 2");
-      expect(useUiStore.getState().quickPreview.index).toBe(0);
-      expect(document.body.querySelector('[data-testid="file-quick-preview-prev"]')?.disabled).toBe(true);
-      // 右键：跳过 B 到 C
+      expect(counter()).toBe("– / 2");
+      expect(usePreviewHistoryStore.getState().previewTextOnly).toBe(true);
+      expect(usePreviewHistoryStore.getState().textOnly).toBe(false);
       await act(async () => {
         document.body.querySelector('[data-testid="file-quick-preview-next"]')?.click();
       });
       await settle();
       expect(useUiStore.getState().quickPreview.index).toBe(2);
       expect(counter()).toBe("2 / 2");
-      // 与右栏开关共用记忆
-      expect(usePreviewHistoryStore.getState().textOnly).toBe(true);
+      await act(async () => {
+        document.body.querySelector('[data-testid="file-quick-preview-prev"]')?.click();
+      });
+      await settle();
+      expect(useUiStore.getState().quickPreview.index).toBe(0);
+      expect(counter()).toBe("1 / 2");
+      expect(document.body.querySelector('[data-testid="file-quick-preview-prev"]')?.disabled).toBe(true);
+      await act(async () => {
+        document.body.querySelector('[data-testid="file-quick-preview-next"]')?.click();
+      });
+      await settle();
+      expect(useUiStore.getState().quickPreview.index).toBe(2);
+      expect(counter()).toBe("2 / 2");
+      expect(document.body.querySelector('[data-testid="file-quick-preview-next"]')?.disabled).toBe(true);
+      // 取消勾选：回到全序列计数，右栏开关不受影响
+      await act(async () => {
+        box().click();
+      });
+      await settle();
+      expect(box().checked).toBe(false);
+      expect(counter()).toBe("3 / 3");
+      expect(usePreviewHistoryStore.getState().textOnly).toBe(false);
     } finally {
-      usePreviewHistoryStore.setState({ textOnly: false });
+      usePreviewHistoryStore.setState({ previewTextOnly: false });
       await act(async () => root.unmount());
       container.remove();
     }
