@@ -26,6 +26,10 @@ import { CustomMessageBubble, EntryBubble, LoopGuardGroupBubble, RestoreDigestLi
 import { QuestionCard } from "./question-card";
 import { TipCard } from "./tip-card";
 import { NavRail } from "./nav-rail";
+import { useNavRailJump } from "./use-nav-rail-jump";
+import { flashPathInEntry } from "./path-flash";
+import { useUiStore } from "@/stores/ui";
+import { useActiveProject } from "@/stores/sessions";
 import { isShortOfViewport, shouldAutoLoadEarlier } from "./reach-top";
 
 /** 记忆标记块（docs08-r4 任务 13）：图标 + 一句话摘要 + 点击展开原文；折叠时不渲染原文
@@ -632,6 +636,25 @@ export function MessageList({
     [mergedItems, virtualizer, disengageFollow],
   );
   useImperativeHandle(ref, () => ({ scrollToQuestion }), [scrollToQuestion]);
+
+  // 右栏路径列表“定位到消息”（2026-12-20）：ui store messageJump 自增 → 滚到该条目并闪一下（与导航栏刻度
+  // 同一套）；条目不在已加载范围时只提示，不自动往回拉（界面只展示最近数据的口径）
+  const jumpToEntryKey = useNavRailJump(scrollRef, virtualizer, () => disengageFollow("nav"));
+  const activeProject = useActiveProject();
+  const messageJumpSeq = useUiStore((s) => s.messageJump?.seq ?? 0);
+  useEffect(() => {
+    if (messageJumpSeq === 0) return;
+    const req = useUiStore.getState().messageJump;
+    if (req === null || req.seq !== messageJumpSeq) return;
+    const idx = mergedItems.findIndex((it) => it.key === req.entryId);
+    if (idx < 0) {
+      useUiStore.getState().showToast(t("chat.messageList.locateUnloaded"), "info");
+      return;
+    }
+    jumpToEntryKey(req.entryId, idx);
+    // 请求带了路径（右栏列表定位）→ 把该条目里对应的路径链接点亮，多个路径时区分得出
+    if (req.path !== undefined) flashPathInEntry(scrollRef.current, req.entryId, req.path.target, req.path.display, activeProject);
+  }, [messageJumpSeq]);
 
   // 滚动对齐锚点（#26）：跟随/恢复/回底统一走 scrollToIndex(锚点, align:end)，不再
   // scrollTo(scrollHeight)——虚拟列表测量异步完成时 scrollHeight 是旧值，#26 停在旧

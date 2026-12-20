@@ -19,7 +19,7 @@ export const filePath = {
     copyFailed: "Copy failed",
     close: "Close",
     notFound: "Path does not exist or is not accessible: {path}",
-    isDirectory: "This is a directory; opened in the file panel",
+    isDirectory: "This is a directory, not a file",
     binary: "Binary file; the browser cannot preview it",
     truncated: "Large file (full size {size}); only the first 2 MB is shown",
     browserCannotPlay: "The browser cannot play this format; download and open it in a local player",

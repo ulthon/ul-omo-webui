@@ -45,7 +45,7 @@ export function ToolPathLink({ path, name }: { path: string; name?: string }) {
         if (index < 0) index = group.findIndex((it) => targetKeyOf(it.target) === targetKeyOf(fileTarget));
         openQuickPreview(index >= 0 ? group : [single], Math.max(index, 0), context, "tool");
       },
-      onDirectory: (dirTarget) => requestFileReveal(dirTarget),
+      onDirectory: (dirTarget) => requestFileReveal(dirTarget, true),
       onMissing: () => showToast(t("filePath.preview.notFound", { path }), "error"),
       onUnresolvable: () => showToast(t("filePath.link.noProject"), "error"),
     });

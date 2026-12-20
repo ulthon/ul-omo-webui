@@ -19,7 +19,7 @@ export const filePath = {
     copyFailed: "复制失败",
     close: "关闭",
     notFound: "路径不存在或不可访问：{path}",
-    isDirectory: "这是一个目录，已在文件面板中打开",
+    isDirectory: "这是一个目录，不是文件",
     binary: "二进制文件，浏览器无法预览",
     truncated: "文件较大（完整 {size}），仅显示前 2 MB",
     browserCannotPlay: "浏览器不支持播放此格式，可下载后用本地播放器打开",

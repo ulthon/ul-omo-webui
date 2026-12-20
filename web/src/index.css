@@ -206,6 +206,15 @@
 [data-nav-highlight] > :first-child > :last-child {
   animation: nav-highlight-flash 2.5s ease-out;
 }
+/* 右栏「定位到消息」后被定位的路径链接点亮（components/chat/path-flash.ts 挂 data 属性，4s 后摘）：
+   主色底 + 主色字 + 细环，两主题都压得过链接原本的 hover 底色 */
+[data-entry-key] [data-path-flash],
+[data-entry-key] [data-path-flash]:hover {
+  color: var(--primary);
+  background-color: color-mix(in oklab, var(--primary) 16%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--primary) 35%, transparent);
+  border-radius: 4px;
+}
 @keyframes nav-highlight-flash {
   0% {
     box-shadow: inset 0 0 0 2px var(--primary-foreground);

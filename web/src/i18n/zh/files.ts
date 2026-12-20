@@ -56,6 +56,7 @@ export const files = {
     dedupeHint: "同一路径只列第一次出现",
     olderUnloaded: "更早的消息还没加载，那里的文件不在列表里",
     lastViewed: "上次看到",
+    locate: "定位到消息",
     textOnly: "只看正文",
     textOnlyHint: "隐藏工具卡片上的路径，只留模型正文里提到的",
   },

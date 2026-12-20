@@ -13,9 +13,9 @@
 // （2026-12-18：不存在 / 无权限不再关弹框 toast，左右切换到被删的文件不中断）；目录（not_a_file）
 // 是点击先 stat 后的竞态兕底：提示并转面板定位。
 // shell 挂载一次，ui store quickPreview 驱动，seq 变化重挂载。
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Download, ExternalLink, Copy, X, LoaderCircle, FileWarning, ChevronLeft, ChevronRight, History } from "lucide-react";
+import { Download, ExternalLink, Copy, X, LoaderCircle, FileWarning, ChevronLeft, ChevronRight, History, Folder } from "lucide-react";
 import { api, ApiError, type FsAbsFileResponse, type FsFileResponse } from "@/lib/api";
 import { quickPreviewItemKey, type FileTarget, type QuickPreviewItem, type QuickPreviewRequest } from "@/lib/file-target";
 import { copyText } from "@/lib/clipboard";
@@ -192,20 +192,24 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [close, shift, multi]);
 
+  // 目录项（切到目录时框内只显示占位，不关框、不 toast，左右切换不中断；2026-12-20）：头部「在面板中打开」
+  // 带目录标记，面板只进到该目录不读内容。标记随条目切换清零（PreviewBody 按条目 key 重挂）
+  const directoryRef = useRef(false);
+  const itemKey = quickPreviewItemKey(req.items, req.index);
+  useEffect(() => {
+    directoryRef.current = false;
+  }, [itemKey]);
+  const markDirectory = useCallback(() => {
+    directoryRef.current = true;
+  }, []);
   const revealInPanel = () => {
     close();
-    requestFileReveal(item.target);
+    requestFileReveal(item.target, directoryRef.current ? true : undefined);
   };
   const copyPath = async () => {
     const ok = await copyText(display);
     showToast(ok ? t("filePath.preview.pathCopied") : t("filePath.preview.copyFailed"), ok ? "info" : "error");
   };
-  // 目录目标（竞态兕底）：关预览、提示、转面板定位
-  const revealDirectory = useCallback(() => {
-    close();
-    showToast(t("filePath.preview.isDirectory"));
-    requestFileReveal(item.target);
-  }, [close, showToast, requestFileReveal, item.target, t]);
   // 手机档头部两行（2026-12-04）：第一行 徽标 + 路径 + 关闭，第二行 切换 + 范围开关 + 操作；靠 order 排序，
   // 换行用 basis-full 的空占位（桌面 sm 起隐藏并 nowrap 回一行：切换、开关、徽标、路径、操作、关闭）。
   // 手机档切换钮 36px、间距 4px，给“只看本消息”开关、未加载提示小图标和三个操作钮留出一行的宽度
@@ -405,7 +409,7 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
           </button>
         </header>
         <div className="flex min-h-0 flex-1 flex-col overflow-auto p-2 sm:p-6" data-testid="file-quick-preview-content">
-          <PreviewBody key={`${req.seq}:${quickPreviewItemKey(req.items, req.index)}`} item={item} inlineSrc={urls.inline} onDirectory={revealDirectory} />
+          <PreviewBody key={`${req.seq}:${itemKey}`} item={item} inlineSrc={urls.inline} onDirectory={markDirectory} />
         </div>
       </div>
     </div>,
@@ -567,6 +571,7 @@ function PdfBody({ src, req }: { src: string; req: QuickPreviewItem }) {
 type TextState =
   | { kind: "loading" }
   | { kind: "error"; message: string }
+  | { kind: "directory" }
   | { kind: "file"; data: TextFile };
 
 const TEXT_HIGHLIGHT_MAX_CHARS = 10_000;
@@ -604,7 +609,9 @@ function TextFileBody({
         if (cancelled) return;
         if (err instanceof ApiError) {
           if (err.code === "not_a_file") {
+            // 目录：框内显示占位、不关框，只记下标记供「在面板中打开」使用
             onDirectory();
+            setState({ kind: "directory" });
             return;
           }
           if (err.code === "not_found" || err.code === "path_escape") {
@@ -642,6 +649,15 @@ function TextFileBody({
 
   if (state.kind === "loading") return <Loading />;
   if (state.kind === "error") return <Failed message={state.message} />;
+  if (state.kind === "directory") {
+    return (
+      <div className="flex flex-col items-center gap-2 p-6 text-center text-sm" data-testid="file-quick-preview-directory">
+        <Folder className="size-8 text-muted-foreground" aria-hidden />
+        <p>{t("filePath.preview.isDirectory")}</p>
+        <p className="text-xs text-muted-foreground">{t("filePath.preview.openInPanel")}</p>
+      </div>
+    );
+  }
   const { data } = state;
   if (data.binary) {
     return <Failed message={`${t("filePath.preview.binary")} · ${formatBytes(data.size)}`} />;

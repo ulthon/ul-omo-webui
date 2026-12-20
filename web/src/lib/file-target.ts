@@ -8,10 +8,12 @@ import type { PathKind } from "@/components/chat/path-detect";
 
 export type FileTarget = { kind: "project"; project: string; path: string } | { kind: "absolute"; path: string };
 
-/** 面板定位请求：seq 每次自增（同一路径连点两次也要重新定位），消费方按 seq 做 effect 依赖 */
+/** 面板定位请求：seq 每次自增（同一路径连点两次也要重新定位），消费方按 seq 做 effect 依赖；
+ *  isDirectory（2026-12-20）：点击时 stat 说是目录，面板只进到该目录不读内容 */
 export interface FileRevealRequest {
   target: FileTarget;
   seq: number;
+  isDirectory?: boolean;
 }
 
 /** 快速预览条目（2026-12-03 成组切换）：display 为聊天里显示的原文（面包屑/复制用），preview 决定渲染器档位；

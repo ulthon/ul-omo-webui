@@ -564,10 +564,10 @@ describe("聊天路径定位（2026-12-01 聊天路径预览）：ui store fileR
 // 面板预览的目录内切换（2026-12-19）：面包屑当前目录下的文件按列表顺序，上一个 / 下一个 + 计数，到头停；
 // 窄栈布局按钮在返回钮一行，预览区自身聚焦时左右键切换；项目外模式同理。环境与辅助同上。
 describe("面板预览目录内切换", () => {
-  async function revealLocal(target: { kind: "project"; project: string; path: string } | { kind: "absolute"; path: string }): Promise<void> {
+  async function revealLocal(target: { kind: "project"; project: string; path: string } | { kind: "absolute"; path: string }, isDirectory?: boolean): Promise<void> {
     const { useUiStore } = await import("@/stores/ui");
     await act(async () => {
-      useUiStore.getState().requestFileReveal(target);
+      useUiStore.getState().requestFileReveal(target, isDirectory);
     });
     await act(async () => {
       await Promise.resolve();
@@ -656,5 +656,17 @@ describe("面板预览目录内切换", () => {
     expect(q("[data-testid='preview-nav-counter']")?.textContent).toBe("2 / 2");
     expect((q("[data-testid='preview-next']") as HTMLButtonElement).disabled).toBe(true);
     expect(q("[data-testid='preview-outside-badge']")).not.toBeNull();
+  });
+
+  test("目录定位（2026-12-20）：标记为目录的定位只进到该目录、清选中，不当文件读（此前预览区报“不是常规文件”）", async () => {
+    apiState.entriesByPath = {};
+    await renderPanelDirectly();
+    await clickButton("rail-files-row-name-README.md");
+    await waitFor(() => q("[data-testid='preview-path']") !== null, "preview path");
+    await revealLocal({ kind: "project", project: "/repo/alpha", path: "src" }, true);
+    await waitFor(() => q("[data-testid='rail-files-breadcrumb-current']")?.textContent?.includes("src") ?? (q("[data-testid='rail-files-narrow-stack']")?.getAttribute("data-level") === "list"), "entered src");
+    expect(q("[data-testid='preview-path']")).toBeNull();
+    expect(q("[data-testid='preview-error']")).toBeNull();
+    expect(apiState.calls.filter((c) => c.method === "fsFile" && String(c.args[1]) === "src")).toEqual([]);
   });
 });

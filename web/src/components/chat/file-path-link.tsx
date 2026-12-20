@@ -112,7 +112,7 @@ export function FilePathLink({ raw, label }: { raw: string; label?: ReactNode })
         }
         openQuickPreviewGroups(message, session, context);
       },
-      onDirectory: (dirTarget) => requestFileReveal(dirTarget),
+      onDirectory: (dirTarget) => requestFileReveal(dirTarget, true),
       onMissing: () => showToast(t("filePath.preview.notFound", { path: raw }), "error"),
       onUnresolvable: () => showToast(t("filePath.link.noProject"), "error"),
     });

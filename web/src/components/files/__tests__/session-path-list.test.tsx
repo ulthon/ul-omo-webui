@@ -114,7 +114,7 @@ describe("会话路径列表", () => {
     await mount();
     expect(document.body.querySelector('[data-testid="session-path-list"]')?.getAttribute("data-open")).toBe("1");
     expect(itemPaths()).toEqual(["/p1/assets/a.png", "/p1/docs/", "package.json", "/p1/gone.md"]);
-    expect(document.body.querySelector('[data-testid="session-path-list-count"]')?.textContent).toContain("4");
+    expect(document.body.querySelector('[data-testid="session-path-list-count"]')?.textContent).toContain("3");
     expect(fetchCalls).toEqual([]);
   });
 
@@ -132,7 +132,7 @@ describe("会话路径列表", () => {
     await click('[data-testid="session-path-list-text-only"]');
     expect(document.body.querySelector('[data-testid="session-path-list-text-only"]')?.getAttribute("aria-checked")).toBe("true");
     expect(itemPaths()).toEqual(["/p1/assets/a.png", "/p1/docs/", "/p1/gone.md"]);
-    expect(document.body.querySelector('[data-testid="session-path-list-count"]')?.textContent).toContain("3");
+    expect(document.body.querySelector('[data-testid="session-path-list-count"]')?.textContent).toContain("2");
     expect(localStorage.getItem("ul-omo-webui:session-paths-text-only")).toBe("1");
     // 过滤后点文件：切换组也只是过滤后的这些
     await click('[data-file-path="/p1/assets/a.png"]');
@@ -216,6 +216,22 @@ describe("会话路径列表的「上次看到」", () => {
     selectedIdMock = null;
     await mount();
     expect(document.body.querySelector('[data-testid="session-path-list"]')).toBeNull();
+  });
+
+  test("定位到消息：每条（与上次看到）右侧有定位钮，点一下发 messageJump（去重时定位到第一次出现）；头部计数只算文件", async () => {
+    await mount();
+    const locate = document.body.querySelectorAll('[data-testid="session-path-locate"]');
+    expect(locate.length).toBe(4);
+    // 第三行是 package.json（所属消息 e2）
+    const pkgLocate = Array.from(document.body.querySelectorAll('[data-testid="session-path-item"]')).find((b) => b.getAttribute("data-file-path") === "package.json")?.parentElement?.querySelector('[data-testid="session-path-locate"]');
+    expect(pkgLocate).not.toBeNull();
+    await act(async () => {
+      pkgLocate.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    });
+    expect(useUiStore.getState().messageJump).toEqual({ entryId: "e2", seq: 1, path: { target: { kind: "project", project: "/p1", path: "package.json" }, display: "package.json" } });
+    expect(useUiStore.getState().quickPreview).toBeNull();
+    // 计数只算文件：目录 /p1/docs/ 不计入
+    expect(document.body.querySelector('[data-testid="session-path-list-count"]')?.textContent).toBe(t("files.sessionPaths.count", { n: 3 }));
   });
 
   test("更早的消息没加载：头部有提示小图标；已加载消息里没有路径：空态文案", async () => {

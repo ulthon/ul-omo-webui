@@ -1,5 +1,5 @@
 // 快速预览层单测（2026-12-01 聊天路径预览；2026-12-02 升级）：ui store openQuickPreview → 模态渲染档位
-// （音频 inline 地址 / 项目外徽标 / 文本拉取与截断提示 / 目录转面板定位 / Esc 与按钮关闭）；
+// （音频 inline 地址 / 项目外徽标 / 文本拉取与截断提示 / 目录占位与手动转面板定位 / Esc 与按钮关闭）；
 // 源码与预览页签（html 沙箱 iframe、markdown 渲染、svg 图片 + 源码）；加载失败的探测、诊断日志与文案细分；
 // 埋点 data-track 齐全。api 层走 fetch 桩（同 files-page.test.tsx 口径）。
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -257,15 +257,20 @@ describe("FileQuickPreview", () => {
     }
   });
 
-  test("文本拉取：目录（not_a_file）→ 提示并转面板定位后关闭；不存在 → 框内提示、不关闭不弹 toast（2026-12-18）；服务端 500 → 带错误码文案", async () => {
+  test("文本拉取：目录（not_a_file）→ 框内目录占位、不关闭不弹提示不自动定位，点「在面板中打开」才带目录标记定位并关闭（2026-12-20）；不存在 → 框内提示、不关闭不弹 toast（2026-12-18）；服务端 500 → 带错误码文案", async () => {
     const root = await mount();
     try {
       routes.push({ match: (u) => u.includes("/api/fs/file?") && u.includes("docs"), res: { status: 400, body: { error: { code: "not_a_file", message: "dir" } } } });
       await open({ kind: "project", project: "/p", path: "docs" }, "docs", "text");
+      await waitFor(() => q("[data-testid='file-quick-preview-directory']") !== null, "directory placeholder");
+      expect(useUiStore.getState().quickPreview).not.toBeNull();
+      expect(useUiStore.getState().fileReveal).toBeNull();
+      expect(useUiStore.getState().notifications.some((n) => n.text.includes("目录"))).toBe(false);
+      (q("[data-testid='file-quick-preview-reveal']") as HTMLElement).click();
       await waitFor(() => useUiStore.getState().fileReveal !== null, "reveal issued");
       expect(useUiStore.getState().fileReveal?.target).toEqual({ kind: "project", project: "/p", path: "docs" });
+      expect(useUiStore.getState().fileReveal?.isDirectory).toBe(true);
       expect(useUiStore.getState().quickPreview).toBeNull();
-      expect(useUiStore.getState().notifications.some((n) => n.text.includes("目录"))).toBe(true);
 
       const notificationsBefore = useUiStore.getState().notifications.length;
       routes.length = 0;

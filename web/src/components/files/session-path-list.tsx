@@ -8,7 +8,7 @@
 // 点一下直接开预览框停在那一条——关掉预览去输入、回来一键接着看，不用翻消息。
 // 三种面板布局档（窄栈 / 分栏 / 三列）都渲染在最顶部，各档可见。
 import { useMemo, useState } from "react";
-import { ChevronDown, File, FileAudio, FileImage, FileText, FileVideo, Folder, History, Layers } from "lucide-react";
+import { ChevronDown, Crosshair, File, FileAudio, FileImage, FileText, FileVideo, Folder, History, Layers } from "lucide-react";
 import { buildSessionPreviewGroup, collectStoredLinks, collectStreamingLinks, dedupeLinks, sessionStateHasOlder, type SessionPathLink } from "@/lib/quick-preview-scope";
 import { openTarget } from "@/lib/path-open";
 import { targetKeyOf, type FileTarget, type QuickPreviewItem } from "@/lib/file-target";
@@ -82,6 +82,7 @@ export function SessionPathList() {
   const project = useActiveProject();
   const requestFileReveal = useUiStore((s) => s.requestFileReveal);
   const openQuickPreview = useUiStore((s) => s.openQuickPreview);
+  const requestMessageJump = useUiStore((s) => s.requestMessageJump);
   const showToast = useUiStore((s) => s.showToast);
   const [open, setOpen] = useState(() => readFlag(OPEN_KEY, true));
   const dedupe = usePreviewHistoryStore((s) => s.dedupe);
@@ -121,14 +122,29 @@ export function SessionPathList() {
     void openTarget(entry.target, entry.preview, {
       // 目录形态的条目不在切换组里；stat 说是目录走 onDirectory，不会到这里
       onFile: () => openQuickPreview(index >= 0 ? group : [single], Math.max(index, 0), context, "panel"),
-      onDirectory: (target) => requestFileReveal(target),
+      onDirectory: (target) => requestFileReveal(target, true),
       onMissing: () => showToast(t("filePath.preview.notFound", { path: entry.display }), "error"),
       onUnresolvable: () => showToast(t("filePath.link.noProject"), "error"),
     });
   };
 
-  const count = links?.length ?? 0;
+  // 头部计数只算能预览的文件（2026-12-20）：目录照样列出，但不计入，和从列表打开的预览框数量一致
+  const count = links?.filter((l) => l.shape !== "directory").length ?? 0;
   const lastItem: Openable | null = last === undefined || last === null ? null : last;
+  const locateButton = (entry: Openable, testId: string) =>
+    entry.entryId === undefined ? null : (
+      <button
+        type="button"
+        onClick={() => requestMessageJump(entry.entryId as string, { target: entry.target, display: entry.display })}
+        aria-label={t("files.sessionPaths.locate")}
+        title={t("files.sessionPaths.locate")}
+        data-testid={testId}
+        data-track="file-preview.locate"
+        className="flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
+      >
+        <Crosshair className="size-3.5" aria-hidden />
+      </button>
+    );
   return (
     <section data-testid="session-path-list" data-open={open ? "1" : "0"} className="shrink-0 border-b">
       <div className="flex items-center gap-1 pr-2">
@@ -188,18 +204,21 @@ export function SessionPathList() {
       </div>
       {/* 上次看到：折叠时也在，一点直接开预览框停在那一条 */}
       {lastItem !== null && (
-        <button
-          type="button"
-          onClick={() => openEntry(lastItem)}
-          title={lastItem.display}
-          data-testid="session-path-last"
-          data-file-path={lastItem.display}
-          className="flex min-h-9 w-full items-center gap-2 px-2 py-1 text-left text-xs transition-colors hover:bg-muted/50"
-        >
-          <History className="size-3.5 shrink-0 text-primary" aria-hidden />
-          <span className="shrink-0 rounded bg-primary/10 px-1 py-px text-[10px] font-medium leading-4 text-primary">{t("files.sessionPaths.lastViewed")}</span>
-          <span className="min-w-0 flex-1 truncate text-foreground/90">{baseNameOf(lastItem.display)}</span>
-        </button>
+        <div className="group flex items-center">
+          <button
+            type="button"
+            onClick={() => openEntry(lastItem)}
+            title={lastItem.display}
+            data-testid="session-path-last"
+            data-file-path={lastItem.display}
+            className="flex min-h-9 min-w-0 flex-1 items-center gap-2 px-2 py-1 text-left text-xs transition-colors hover:bg-muted/50"
+          >
+            <History className="size-3.5 shrink-0 text-primary" aria-hidden />
+            <span className="shrink-0 rounded bg-primary/10 px-1 py-px text-[10px] font-medium leading-4 text-primary">{t("files.sessionPaths.lastViewed")}</span>
+            <span className="min-w-0 flex-1 truncate text-foreground/90">{baseNameOf(lastItem.display)}</span>
+          </button>
+          {locateButton(lastItem, "session-path-last-locate")}
+        </div>
       )}
       {open && (
         <ul className="max-h-56 overflow-y-auto px-1 pb-1" data-testid="session-path-list-items">
@@ -212,7 +231,7 @@ export function SessionPathList() {
               const slash = Math.max(link.display.lastIndexOf("/"), link.display.lastIndexOf("\\"));
               const dirPath = slash > 0 ? link.display.slice(0, slash) : "";
               return (
-                <li key={linkKey(link, i)}>
+                <li key={linkKey(link, i)} className="group flex items-center">
                   <button
                     type="button"
                     onClick={() => openEntry(link)}
@@ -220,7 +239,7 @@ export function SessionPathList() {
                     data-testid="session-path-item"
                     data-file-path={link.display}
                     data-source={link.source}
-                    className="flex w-full min-h-9 items-center gap-2 rounded px-1.5 py-1 text-left text-xs transition-colors hover:bg-muted/50"
+                    className="flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded px-1.5 py-1 text-left text-xs transition-colors hover:bg-muted/50"
                   >
                     <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                     <span className="min-w-0 flex-1">
@@ -231,6 +250,7 @@ export function SessionPathList() {
                       <span className="shrink-0 rounded border bg-muted/40 px-1 py-px font-mono text-[10px] leading-4 text-muted-foreground">{link.source}</span>
                     )}
                   </button>
+                  {locateButton(link, "session-path-locate")}
                 </li>
               );
             })

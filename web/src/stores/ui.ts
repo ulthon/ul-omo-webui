@@ -269,7 +269,11 @@ interface UiState {
   /** 文件面板定位请求（2026-12-01 聊天路径预览）：聊天链接点击 → 右栏切 files 页签并展开，
    *  侧面板/全屏页消费后走同一条打开路径；seq 每次自增，同路径连点也重新定位。 */
   fileReveal: FileRevealRequest | null;
-  requestFileReveal(target: FileTarget): void;
+  requestFileReveal(target: FileTarget, isDirectory?: boolean): void;
+  /** 右栏路径列表“定位到消息”（2026-12-20）：消息列表滚到该条目并闪一下；path 带上时把该条目里
+ *  对应的路径链接点亮（一条消息多个路径时区分）；未加载的只提示 */
+  messageJump: { entryId: string; seq: number; path?: { target: FileTarget; display: string } } | null;
+  requestMessageJump(entryId: string, path?: { target: FileTarget; display: string }): void;
   /** 分支页签定位请求（分支体验第三批 T5，2026-12-18）：分叉点「查看全部分支」→ 右栏
    *  切 branches 页签并展开；seq 每次自增（连点也重新切回页签）。 */
   branchReveal: { seq: number } | null;
@@ -395,6 +399,7 @@ export const useUiStore = create<UiState>()((set, get) => ({
   settingsGroup: "project",
   filesPageOpen: false,
   fileReveal: null,
+  messageJump: null,
   branchReveal: null,
   quickPreview: null,
   externalLinks: { gitUrl: null, filesUrl: null },
@@ -442,7 +447,8 @@ export const useUiStore = create<UiState>()((set, get) => ({
   setSettingsPageOpen: (open) => set({ settingsPageOpen: open }),
   setSettingsGroup: (group) => set({ settingsGroup: group }),
   setFilesPageOpen: (open) => set({ filesPageOpen: open }),
-  requestFileReveal: (target) => set((s) => ({ fileReveal: { target, seq: (s.fileReveal?.seq ?? 0) + 1 } })),
+  requestFileReveal: (target, isDirectory) => set((s) => ({ fileReveal: { target, seq: (s.fileReveal?.seq ?? 0) + 1, ...(isDirectory ? { isDirectory: true } : {}) } })),
+  requestMessageJump: (entryId, path) => set((s) => ({ messageJump: { entryId, seq: (s.messageJump?.seq ?? 0) + 1, ...(path === undefined ? {} : { path }) } })),
   requestBranchReveal: () => set((s) => ({ branchReveal: { seq: (s.branchReveal?.seq ?? 0) + 1 } })),
   openQuickPreview: (item, index = 0, context, origin = "message") =>
     set((s) => ({

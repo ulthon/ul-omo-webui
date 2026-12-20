@@ -571,6 +571,15 @@ export function RailFilesPanel() {
     outside.exit();
     if (req.target.project !== project) return;
     if (editingPath && !guardDirty()) return;
+    // 目录定位（2026-12-20）：只进到该目录、清选中，不读内容——此前被当文件走快速打开，预览区报“不是常规文件”
+    if (req.isDirectory === true) {
+      setEditingPath(null);
+      skipDirRevealRef.current = true;
+      setDir(req.target.path.replace(/\/+$/, ""));
+      setSelected(null);
+      setOpenSeq(0);
+      return;
+    }
     if (req.target.path === "") {
       setEditingPath(null);
       skipDirRevealRef.current = true;
