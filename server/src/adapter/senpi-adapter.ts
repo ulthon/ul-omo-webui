@@ -323,6 +323,8 @@ const START_TIMEOUT_MS = 60000
 const OPEN_TIMEOUT_MS = 60000
 /** messages() 引擎原生分页单页字节上限：对齐引擎默认页 8MiB（get-entries-page.js DEFAULT_ENTRY_PAGE_BYTES） */
 const MESSAGE_PAGE_MAX_BYTES = 8 * 1024 * 1024
+/** 轻量取叶（leafSince）的单页上限：只要 leafId，1 条也用不了这么多 */
+const LEAF_PROBE_MAX_BYTES = 64 * 1024
 /** messages() 分页循环总预算 24MB（=3 页封顶）：引擎 nextSince 异常（无限续页）时按已收字节截停，防死循环 */
 const MESSAGE_PAGE_WALK_BUDGET_BYTES = 24 * 1024 * 1024
 /** 重开撞 session_path_in_use 的有界退避档位（任务 10，t9 诊断）：引擎 registry 的
@@ -937,6 +939,21 @@ export class SenpiAdapter implements EngineAdapter {
   async getTree(): Promise<{ tree: EngineTreeNode[]; leafId: string | null }> {
     this.requireActive()
     return this.rpcOp("get_tree", () => this.rpc().getTree())
+  }
+
+  /**
+   * 引擎当前叶（轻量）：自 since 之后分页读 1 条，只取回包 leafId（读取开始时的引擎叶，无新增
+   * 条目时 entries 为空仍回 leafId）。给路由层的叶子对账用——运行中调 get_tree 会把整棵树连
+   * 原文拉回，大会话（25MB/39MB 实录）回包超引擎 worker 单帧 16MB 上限直接隔离 worker、拗断
+   * 在途回合（2026-12-20 事故），这里只拿叶不拿树。只传 limit，不与 tail 同传（引擎拒同传）。
+   * since 为引擎不认识的 id（如压缩重写后）由引擎报错，调用方按文件末条兑底。
+   */
+  async leafSince(since: string | undefined): Promise<string | null> {
+    this.requireActive()
+    const page = await this.rpcOp("get_entries", () =>
+      this.rpc().getEntries(since, { limit: 1, maxBytes: LEAF_PROBE_MAX_BYTES }),
+    )
+    return typeof page.leafId === "string" && page.leafId ? page.leafId : null
   }
 
   async editAssistantMessage(input: EngineAssistantEditInput): Promise<EngineAssistantEditResult> {

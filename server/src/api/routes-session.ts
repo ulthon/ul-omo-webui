@@ -30,6 +30,7 @@ import type { ApiDeps } from "./deps";
 import { agentDir } from "../config";
 import { convertImagesToAttachments, modelSupportsImages, referenceizeEntries } from "./image-routing";
 import type { EngineGateway, ServerSessionRunState } from "./engine-runtime";
+import { TREE_WHILE_RUNNING_MAX_BYTES } from "./engine-runtime";
 import { sessionBackgroundRunning } from "./background-tasks";
 import { ledgerHasRunning as backgroundTaskLedgerHasRunning } from "./background-task-ledger";
 import { readSessionPreview, readSessionLastActive } from "./session-preview";
@@ -49,7 +50,7 @@ import {
   type CompactionSummaryRow,
 } from "../adapter/session-file";
 import { entryPreviewOf, entryRoleOf, TREE_PREVIEW_CHARS } from "../adapter/session-line";
-import { readTreeEntries } from "../adapter/session-index";
+import { getIndexedSession, readTreeEntries } from "../adapter/session-index";
 import type { PathWindow, SiblingGroup } from "../adapter/session-index";
 import { debugPerfOn } from "../conf/diagnostics-flags";
 import { log } from "../obs/logger";
@@ -628,17 +629,22 @@ export function createSessionRoutes(deps: ApiDeps & { titleGen?: TitleGenService
         if (stat && stat.size > 0) {
           try {
             if (pathMode) {
-              // 叶解析链：显式 leaf → 引擎运行中取引擎叶（peekSessionRunning 纯探测不拉起；
-              // treeGet 失败/缺席回文件叶）→ 文件叶（索引末条）。引擎叶尚未落盘不在索引时
-              // 回退文件叶重读一次（不算游标失效）
+              // 叶解析链：显式 leaf → 引擎运行中取引擎叶（peekSessionRunning 纯探测不拉起）→
+              // 文件叶（索引末条）。引擎叶尚未落盘不在索引时回退文件叶重读一次（不算游标失效）。
+              // 引擎叶走轻量分页读（engineLeaf：自磁盘末条读 1 条取 leafId），不再运行中调 get_tree
+              //（2026-12-20 大会话事故：整树回包超引擎 worker 单帧 16MB 上限，worker 被隔离、在途回合
+              //  被拗断）；适配层无此面或读失败一律退回文件叶
               let resolvedLeaf = leafParam ?? null;
-              if (!resolvedLeaf && deps.engines.peekSessionRunning && deps.engines.treeGet) {
+              if (!resolvedLeaf && deps.engines.peekSessionRunning && deps.engines.engineLeaf) {
                 try {
                   if (await deps.engines.peekSessionRunning(id).catch(() => false)) {
-                    const engineTree = await deps.engines.treeGet(id);
-                    if (typeof engineTree.leafId === "string" && engineTree.leafId) resolvedLeaf = engineTree.leafId;
+                    const idx = await getIndexedSession(sessionPath);
+                    const diskTailId = idx.entries.at(-1)?.id;
+                    const leaf = await deps.engines.engineLeaf(id, diskTailId);
+                    if (typeof leaf === "string" && leaf) resolvedLeaf = leaf;
                   }
-                } catch {
+                } catch (err) {
+                  log.warn("messages", "leaf.probe_failed", { session: id.slice(0, 8), reason: String(err).slice(0, 120) });
                   resolvedLeaf = null;
                 }
               }
@@ -1133,12 +1139,28 @@ export function createSessionRoutes(deps: ApiDeps & { titleGen?: TitleGenService
       const running = deps.engines.peekSessionRunning
         ? await deps.engines.peekSessionRunning(id).catch(() => false)
         : false;
-      if (running && deps.engines.treeGet) {
+      let probedLeaf: string | null = null;
+      if (running && deps.engines.engineLeaf) {
+        // 引擎叶走轻量分页读（engineLeaf：自磁盘末条读 1 条取 leafId），不拉整树（2026-12-20 大会话事故）
+        try {
+          const leaf = await deps.engines.engineLeaf(id, rawLeafId ?? undefined);
+          if (typeof leaf === "string" && leaf) {
+            rawLeafId = leaf;
+            probedLeaf = leaf;
+          }
+        } catch (err) {
+          log.warn("tree", "leaf.probe_failed", { session: id.slice(0, 8), reason: String(err).slice(0, 120) });
+        }
+      }
+      // 压缩剪除对账（GAP-6）要整棵树：只对文件不超过上限的会话做（运行中大会话的整树回包会撞
+      // 引擎 worker 单帧 16MB 上限，2026-12-20 事故）；超限跳过并留痕。引擎叶在上面已由分页读拿到。
+      const treeMaxBytes = deps.engines.treeWhileRunningMaxBytes ?? TREE_WHILE_RUNNING_MAX_BYTES;
+      if (running && deps.engines.treeGet && stat.size <= treeMaxBytes) {
         try {
           const engineTree = await deps.engines.treeGet(id);
-          if (typeof engineTree.leafId === "string" && engineTree.leafId) rawLeafId = engineTree.leafId;
-          // 压缩剪除对账（GAP-6）：磁盘有而引擎树无 = 不可达节点；收窄到可见
-          // （message）条目——被滤掉的内部条目本就不渲染，不可达态无从展示
+          // 分页读没拿到叶（适配层无此面）时才用整树回包的叶；拿到了以分页读为准
+          if (!probedLeaf && typeof engineTree.leafId === "string" && engineTree.leafId) rawLeafId = engineTree.leafId;
+          // 磁盘有而引擎树无 = 不可达节点；收窄到可见（message）条目——被滤掉的内部条目本就不渲染，不可达态无从展示
           const engineIds = collectTreeNodeIds(engineTree.tree);
           const unreachable = treeEntries
             .filter((e) => e.type === "message" && !engineIds.has(e.id))
@@ -1148,6 +1170,8 @@ export function createSessionRoutes(deps: ApiDeps & { titleGen?: TitleGenService
           // 引擎叶对账失败不炸树读取：activeLeafId 退回文件末条口径
           console.error(`[tree] 引擎叶对账失败，activeLeafId 退回文件末条：`, err);
         }
+      } else if (running && deps.engines.treeGet) {
+        log.info("tree", "unreachable_skipped", { session: id.slice(0, 8), size: stat.size, maxBytes: treeMaxBytes });
       }
       const { nodes, activeLeafId } = projectMessageTree(treeEntries, rawLeafId);
       return c.json({

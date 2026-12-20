@@ -132,9 +132,23 @@ class FakeGateway implements EngineGateway {
     return this.runningValue;
   }
   async treeGet(_id: string): Promise<{ tree: EngineTreeNode[]; leafId: string | null }> {
+    this.treeGetCalls += 1;
     if (this.treeGetError) throw this.treeGetError;
     return this.treeGetResult;
   }
+  /** 整树读取次数（2026-12-20 大会话事故后：运行中叶子对账不得走 treeGet） */
+  treeGetCalls = 0;
+  /** 轻量取叶（适配层 leafSince 的 fake）：返回值 / 抛错 / 收到的 since 游标 */
+  engineLeafValue: string | null = null;
+  engineLeafError: unknown = null;
+  engineLeafCalls: Array<{ id: string; since: string | undefined }> = [];
+  async engineLeaf(id: string, since?: string): Promise<string | null> {
+    this.engineLeafCalls.push({ id, since });
+    if (this.engineLeafError) throw this.engineLeafError;
+    return this.engineLeafValue;
+  }
+  /** 运行中允许整树读取的文件上限（路由层不可达核对设闸；测试注入小值触发“大会话”分支） */
+  treeWhileRunningMaxBytes?: number;
   async treeNavigate(id: string, input: EngineNavigateTreeInput): Promise<EngineNavigateTreeResult> {
     this.capturedNavigate.push({ id, input });
     if (this.navigateError) throw this.navigateError;
@@ -295,6 +309,35 @@ describe("GET /api/sessions/:id/tree（session-branching todo 3）", () => {
     expect(body.source).toBe("disk");
     // 磁盘有而引擎树无 = 不可达（文件序）；收窄到可见 message 条目——mc1 被滤不下发，无从展示不可达态
     expect(body.unreachableIds).toEqual(["e5"]);
+  });
+
+  test("运行中大会话（文件超上限）：叶子来自分页读、跳过整树与不可达核对；小文件照旧核对（2026-12-20 事故）", async () => {
+    const entries = [...FIXTURE_ENTRIES];
+    const path = writeSessionFile(entries);
+    const big = diskGateway(path);
+    big.runningValue = true;
+    big.treeWhileRunningMaxBytes = 10; // 注入小阈值：fixture 文件必然超过
+    big.engineLeafValue = "e4";
+    big.treeGetResult = { tree: [], leafId: "e4" };
+    big.treeGetError = new Error("整树读取不该发生");
+    const body = (await (await buildApp(big).request("/api/sessions/s1/tree")).json()) as { activeLeafId: string | null; unreachableIds?: string[] };
+    expect(body.activeLeafId).toBe("e4");
+    expect(body.unreachableIds).toBeUndefined();
+    expect(big.treeGetCalls).toBe(0);
+    expect(big.engineLeafCalls).toEqual([{ id: "s1", since: "e5" }]);
+
+    const small = diskGateway(path);
+    small.runningValue = true;
+    small.treeWhileRunningMaxBytes = 10 * 1024 * 1024;
+    small.engineLeafValue = "e4";
+    small.treeGetResult = {
+      tree: [engineNode(entries[0]!, [engineNode(entries[1]!, [engineNode(entries[2]!, [engineNode(entries[3]!)])])])],
+      leafId: "e4",
+    };
+    const body2 = (await (await buildApp(small).request("/api/sessions/s1/tree")).json()) as { activeLeafId: string | null; unreachableIds?: string[] };
+    expect(body2.activeLeafId).toBe("e4");
+    expect(body2.unreachableIds).toEqual(["e5"]);
+    expect(small.treeGetCalls).toBe(1);
   });
 
   test("口径投影：非 message 链压缩重链（子挂最近可见祖先），childCount 可见重计", async () => {
@@ -764,21 +807,44 @@ describe("GET /api/sessions/:id/messages?path=1（路径模式窗口）", () => 
     expect(body.cursor).toBe("e5");
   });
 
-  test("引擎运行中：缺省叶取引擎叶（treeGet）；引擎叶不在索引时回退文件叶", async () => {
+  test("引擎运行中：缺省叶取引擎叶（轻量分页读 engineLeaf，不走 treeGet）；引擎叶不在索引时回退文件叶", async () => {
     const path = writeSessionFile(FIXTURE_ENTRIES);
     const running = diskGateway(path);
     running.runningValue = true;
+    running.engineLeafValue = "e4";
     running.treeGetResult = { tree: [], leafId: "e4" };
     const body = (await (await buildApp(running).request("/api/sessions/s1/messages?path=1")).json()) as Page;
     expect(body.leafId).toBe("e4");
     expect(body.entries.map((e) => e.id)).toEqual(["e1", "e2", "e3", "e4"]);
+    // 2026-12-20 大会话事故后：运行中不再整读引擎树；游标 = 磁盘末条
+    expect(running.treeGetCalls).toBe(0);
+    expect(running.engineLeafCalls).toEqual([{ id: "s1", since: "e5" }]);
 
     const drifted = diskGateway(path);
     drifted.runningValue = true;
-    drifted.treeGetResult = { tree: [], leafId: "not-on-disk-yet" };
+    drifted.engineLeafValue = "not-on-disk-yet";
     const fallback = (await (await buildApp(drifted).request("/api/sessions/s1/messages?path=1")).json()) as Page;
     expect(fallback.leafId).toBe("e5");
     expect(fallback.entries.map((e) => e.id)).toEqual(["e1", "e2", "e3", "e5"]);
+    expect(drifted.treeGetCalls).toBe(0);
+  });
+
+  test("引擎运行中、网关无 engineLeaf 面或分页读失败：不调 treeGet，叶退回文件末条", async () => {
+    const path = writeSessionFile(FIXTURE_ENTRIES);
+    const failing = diskGateway(path);
+    failing.runningValue = true;
+    failing.engineLeafError = new Error("Entry not found: e5");
+    failing.treeGetResult = { tree: [], leafId: "e4" };
+    const body = (await (await buildApp(failing).request("/api/sessions/s1/messages?path=1")).json()) as Page;
+    expect(body.leafId).toBe("e5");
+    expect(failing.treeGetCalls).toBe(0);
+    const noFace = diskGateway(path);
+    noFace.runningValue = true;
+    (noFace as { engineLeaf?: unknown }).engineLeaf = undefined;
+    noFace.treeGetResult = { tree: [], leafId: "e4" };
+    const body2 = (await (await buildApp(noFace).request("/api/sessions/s1/messages?path=1")).json()) as Page;
+    expect(body2.leafId).toBe("e5");
+    expect(noFace.treeGetCalls).toBe(0);
   });
 
   test("显式 leaf 不在索引 → 409 cursor_invalid；锚不在叶的链上 → 409", async () => {

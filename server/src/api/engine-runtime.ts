@@ -211,6 +211,18 @@ export interface EngineGateway {
    */
   treeGet?(sessionId: string): Promise<{ tree: EngineTreeNode[]; leafId: string | null }>;
   /**
+   * 轻量取引擎当前叶（适配层 leafSince：自 sinceId 分页读 1 条取 leafId，不拉整树）。路由层
+   * 叶子对账专用，替代运行中调 get_tree：整树回包超引擎 worker 单帧 16MB 上限会被隔离
+   * worker、拗断在途回合（2026-12-20 大会话事故）。可选面：缺席时路由层退回文件末条。
+   */
+  engineLeaf?(sessionId: string, sinceId?: string): Promise<string | null>;
+  /**
+   * 运行中允许整树读取（get_tree）的文件大小上限（字节，缺省 TREE_WHILE_RUNNING_MAX_BYTES）：
+   * 有在途回合且文件超过它时 treeGet 直接拒 413 tree_too_large_while_running，不出网。
+   * 路由层的不可达核对也按它设闸；测试可注入小值触发。
+   */
+  readonly treeWhileRunningMaxBytes?: number;
+  /**
    * 树导航（navigate_tree RPC，适配层 navigateTree）：单驱动纪律——目标会话回合
    * 进行中抛 ApiError(409, "already_processing")（forkSession 同款先例）；
    * expectedLeafId 乐观锁原样透传，引擎拒 stale_leaf 时适配层映射后原样上抛。
@@ -298,6 +310,8 @@ export interface EngineRuntimeOptions {
   ): void;
   /** 收尾监视轮询间隔毫秒（默认 2000，仅回合进行中运行）。 */
   settlePollMs?: number;
+  /** 运行中允许整树读取（get_tree）的文件大小上限字节（缺省 TREE_WHILE_RUNNING_MAX_BYTES=8MB）；测试可注入小值 */
+  treeWhileRunningMaxBytes?: number;
   /** 引擎空闲观察到真实收尾事件缺席时，合成前的宽限毫秒（默认 5000）。 */
   settleGraceMs?: number;
   /** 开门车道等就绪的上限毫秒（默认 15000）；仅测试 fake 缩短。 */
@@ -840,6 +854,10 @@ interface HeldNavigate {
  *  「消息已接受」语义，导航挂的是 HTTP 请求）。前端请求超时须略大于此值。 */
 export const HELD_NAVIGATE_TIMEOUT_MS = 120_000;
 
+/** 运行中允许整树读取（get_tree）的文件大小上限：引擎 get_tree 无分页无字段裁剪，回包超 worker
+ *  单帧 16MB 会被隔离 worker、拗断在途回合（25MB/39MB 会话实录）；8MB 文件的树序列化后远小于 16MB */
+export const TREE_WHILE_RUNNING_MAX_BYTES = 8 * 1024 * 1024;
+
 /** waitTurnEnd 探询间隔：回合行清位由 agent_settled 事件驱动，这里只做有界兜底探询，
  *  仅在一次控制面操作（计划暂停）内运行。 */
 const TURN_END_POLL_MS = 100;
@@ -853,7 +871,7 @@ const PERSIST_RECEIPT_POLL_MS = 50;
  * 回合表。引擎即会话（T1 键迁移），驾驶操作经 ensureForSession 解析目标会话专属引擎
  * 直驱；项目级互斥链/切换链/单槽（chain-runExclusive/switchTo/streamingId-streamingPath/
  * commandsList 垫路由）已退役。 */
-class ProjectRuntime {
+export class ProjectRuntime {
   /** 会话引擎绑定态表：sessionPath → 绑定态（每会话一台引擎，T1 键迁移） */
   private readonly engines = new Map<string, SessionEngine>();
   /** 每会话在途回合表：sessionPath → 回合行（跨会话并行，可 N 行 running） */
@@ -2673,10 +2691,41 @@ class ProjectRuntime {
   }
 
   /** 会话树读取（session-branching todo 3）：引擎 get_tree RPC（适配层 getTree）。
-   *  文件缺席回退树源/在途叶对账两用；ensureForSession 懒起与 forkSession 同链。 */
+   *  文件缺席回退树源/在途叶对账两用；ensureForSession 懒起与 forkSession 同链。
+   *  运行中大会话总闸（2026-12-20）：先用不拉起引擎的 resolveSession 取文件路径，有在途回合且文件
+   *  超过上限直接拒 413，不进车道不出网；stat 失败（新会话未落盘）放行。调用方按"退回文件末条"兑底。 */
   async treeGet(sessionId: string): Promise<{ tree: EngineTreeNode[]; leafId: string | null }> {
+    const row = await this.resolveSession(sessionId);
+    if (this.runningTurns.has(row.path)) {
+      try {
+        const size = statSync(row.path).size;
+        if (size > this.treeWhileRunningMaxBytes) {
+          log.info("gw", "tree.blocked", { session: sessionId.slice(0, 8), size });
+          throw new ApiError(
+            413,
+            "tree_too_large_while_running",
+            `会话运行中且文件 ${size} 字节超过整树读取上限，本次不读引擎树`,
+          );
+        }
+      } catch (err) {
+        if (err instanceof ApiError) throw err;
+        // stat 失败（文件未落盘等）：放行
+      }
+    }
     const bound = await this.ensureForSession(sessionId);
     return bound.adapter.getTree();
+  }
+
+  /** 运行中允许整树读取的文件上限（路由层不可达核对同口径设闸） */
+  get treeWhileRunningMaxBytes(): number {
+    return this.opts.treeWhileRunningMaxBytes ?? TREE_WHILE_RUNNING_MAX_BYTES;
+  }
+
+  /** 轻量取引擎当前叶（适配层 leafSince）：叶子对账用它，不拉整树；适配层无此面回 null */
+  async engineLeaf(sessionId: string, sinceId?: string): Promise<string | null> {
+    const bound = await this.ensureForSession(sessionId);
+    if (!bound.adapter.leafSince) return null;
+    return bound.adapter.leafSince(sinceId);
   }
 
   /** 树导航（navigate_tree）：单驱动纪律守卫（forkSession 409 already_processing
@@ -3073,6 +3122,15 @@ export class EngineRuntimeRegistry implements EngineGateway {
   async treeGet(sessionId: string): Promise<{ tree: EngineTreeNode[]; leafId: string | null }> {
     const rt = await this.resolveRuntime(sessionId);
     return rt.treeGet(sessionId);
+  }
+
+  async engineLeaf(sessionId: string, sinceId?: string): Promise<string | null> {
+    const rt = await this.resolveRuntime(sessionId);
+    return rt.engineLeaf(sessionId, sinceId);
+  }
+
+  get treeWhileRunningMaxBytes(): number {
+    return TREE_WHILE_RUNNING_MAX_BYTES;
   }
 
   async treeNavigate(sessionId: string, input: EngineNavigateTreeInput): Promise<EngineNavigateTreeResult> {

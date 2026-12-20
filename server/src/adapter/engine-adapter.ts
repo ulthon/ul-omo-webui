@@ -439,6 +439,9 @@ export interface EngineAdapter {
   /** 活跃会话全量树读取（RPC get_tree）：{tree, leafId}，节点形态见 EngineTreeNode */
   getTree(): Promise<{ tree: EngineTreeNode[]; leafId: string | null }>
 
+  /** 轻量取引擎当前叶（自 since 分页读 1 条取 leafId，不拉整树）；可选面，缺席时路由层退回文件末条 */
+  leafSince?(since: string | undefined): Promise<string | null>
+
   /**
    * 编辑 assistant 回复（RPC edit_assistant_message）：改写副本成新叶（原条目与其后
    * 分支保留），不自动续跑；streaming/压缩互斥同样映射 409 already_processing。
