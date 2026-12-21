@@ -1,6 +1,6 @@
 {
   "name": "@ulthon/ul-omo-webui",
-  "version": "0.15.1",
+  "version": "0.15.2",
   "description": "The web UI for OmO Native: self-hosted, sessions run on the server, desktop and mobile ready. · 基于 OmO Native 的 Web 端",
   "keywords": [
     "omo",
