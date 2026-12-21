@@ -2,7 +2,7 @@
 // （音频 inline 地址 / 项目外徽标 / 文本拉取与截断提示 / 目录占位与手动转面板定位 / Esc 与按钮关闭）；
 // 源码与预览页签（html 沙箱 iframe、markdown 渲染、svg 图片 + 源码）；加载失败的探测、诊断日志与文案细分；
 // 埋点 data-track 齐全。api 层走 fetch 桩（同 files-page.test.tsx 口径）。
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 
 if (!(globalThis as { window?: unknown }).window) {
@@ -14,6 +14,7 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { createElement } = await import("react");
 const { FileQuickPreview } = await import("@/components/files/file-quick-preview");
+const { resetInlineBusts } = await import("@/lib/preview-inline-bust");
 const { useUiStore } = await import("@/stores/ui");
 const { diag } = await import("@/lib/diag");
 
@@ -49,6 +50,7 @@ const newDiag = () => diag.entries().slice(diagMark);
 afterEach(() => {
   globalThis.fetch = ORIGINAL_FETCH;
   document.body.innerHTML = "";
+  resetInlineBusts();
 });
 
 async function mount(): Promise<ReturnType<typeof createRoot>> {
@@ -88,7 +90,7 @@ describe("FileQuickPreview", () => {
       expect(q("[data-testid='file-quick-preview-path']")?.getAttribute("data-display")).toBe("/tmp/outside/clip.mp3");
       expect(q("[data-testid='file-quick-preview-audio']")?.getAttribute("src")).toBe(`/api/fs/abs/raw?path=${encodeURIComponent("/tmp/outside/clip.mp3")}&inline=1`);
       expect((q("[data-testid='file-quick-preview-download']") as HTMLAnchorElement | null)?.getAttribute("href")).toBe(`/api/fs/abs/raw?path=${encodeURIComponent("/tmp/outside/clip.mp3")}`);
-      for (const track of ["download", "open-in-panel", "copy-path", "close"]) {
+      for (const track of ["download", "open-in-panel", "copy-path", "reload", "close"]) {
         expect(document.querySelector(`[data-track='file-preview.${track}']`), track).not.toBeNull();
       }
       expect(fetched.length).toBe(0);
@@ -106,6 +108,58 @@ describe("FileQuickPreview", () => {
       expect(q("[data-testid='file-quick-preview-outside']")).toBeNull();
       expect(q("[data-testid='file-quick-preview-video']")?.getAttribute("src")).toBe(`/api/fs/download?project=${encodeURIComponent("/p")}&path=${encodeURIComponent("v/demo.webm")}&inline=1`);
     } finally {
+      await act(async () => {
+        root.unmount();
+      });
+    }
+  });
+
+  test("防页内缓存（2026-12-21）：内联地址平时不带参数（同地址吃页内缓存）；点刷新才给该文件换新参数，之后再打开沿用；文本重拉", async () => {
+    // 时间戳严格递增：同毫秒内连点也能断言地址变了
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => ++now);
+    const root = await mount();
+    try {
+      // 用视频档位取地址：happy-dom 不会真去加载媒体元素，img 则会在 act 内出错换成失败文案
+      const clip = { kind: "project", project: "/p", path: "shots/a.mp4" } as const;
+      const plain = `/api/fs/download?project=${encodeURIComponent("/p")}&path=${encodeURIComponent("shots/a.mp4")}&inline=1`;
+      await open(clip, "shots/a.mp4", "video");
+      const src1 = q("[data-testid='file-quick-preview-video']")?.getAttribute("src");
+      expect(src1).toBe(plain);
+      // 关掉再打开：同地址（浏览器直接用页内缓存）
+      await act(async () => {
+        useUiStore.getState().closeQuickPreview();
+      });
+      await open(clip, "shots/a.mp4", "video");
+      expect(q("[data-testid='file-quick-preview-video']")?.getAttribute("src")).toBe(plain);
+      // 点刷新：该文件换新参数
+      await act(async () => {
+        q("[data-testid='file-quick-preview-reload']")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      const src2 = q("[data-testid='file-quick-preview-video']")?.getAttribute("src") ?? "";
+      expect(src2).toMatch(/^\/api\/fs\/download\?.*&inline=1&_=[0-9]+$/);
+      // 再关掉再打开：沿用刷新后的地址（新地址也只下载一次）
+      await act(async () => {
+        useUiStore.getState().closeQuickPreview();
+      });
+      await open(clip, "shots/a.mp4", "video");
+      expect(q("[data-testid='file-quick-preview-video']")?.getAttribute("src")).toBe(src2);
+      // 文本：刷新重拉一次，内容照常渲染
+      routes.push({
+        match: (u) => u.includes("/api/fs/file?"),
+        res: { status: 200, body: { project: "/p", path: "notes/a.txt", size: 9, mtimeNs: "1", truncated: false, binary: false, content: "v2 content" } },
+      });
+      await open({ kind: "project", project: "/p", path: "notes/a.txt" }, "notes/a.txt", "text");
+      await waitFor(() => q("[data-testid='file-quick-preview-text']") !== null, "text");
+      const textCalls = () => fetched.filter((u) => u.includes("/api/fs/file?")).length;
+      expect(textCalls()).toBe(1);
+      await act(async () => {
+        q("[data-testid='file-quick-preview-reload']")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      await waitFor(() => textCalls() === 2, "refetch after reload");
+      expect(q("[data-testid='file-quick-preview-text']")?.textContent).toContain("v2 content");
+    } finally {
+      nowSpy.mockRestore();
       await act(async () => {
         root.unmount();
       });

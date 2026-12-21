@@ -3,8 +3,11 @@
 // 文本型可渲染文件（html / markdown / svg）给「预览 / 源码」页签：html 用沙箱 iframe（allow-scripts、
 // 不给 same-origin，脚本隔离运行拿不到登录态；服务端对 html/svg 仍 attachment+sandbox 不变）、markdown 用
 // 聊天同款渲染、svg 用图片渲染。
-// 顶部一行：路径（项目外徽标）+ 下载 / 在面板中打开 / 复制路径 / 关闭。Esc / 点遮罩关闭。
+// 顶部一行：路径（项目外徽标）+ 下载 / 在面板中打开 / 复制路径 / 刷新 / 关闭。Esc / 点遮罩关闭。
 // 数据源按目标：project → /api/fs/file + /api/fs/download?inline=1；absolute → /api/fs/abs/*。
+// 防页内缓存（2026-12-21）：同页内同地址的图片 / 媒体被浏览器页内内存缓存按地址复用（服务端缓存头管不着），
+// 文件被替换后同地址再打开还是旧图。内联地址平时不带参数（同地址吃缓存），只有点头部「刷新」才给该文件换新参数
+// （lib/preview-inline-bust，与面板预览 / 悬停小窗共用一张表）并重挂内容区；之后再打开又用新参数吃缓存。
 // 监控（2026-12-02 用户反馈“有时加载失败不知道为什么”）：媒体加载出错后补一次 1 字节 Range 探测拿状态码，
 // 把原因分成 not_found / forbidden / server_error / decode / network 记诊断 warn（filePath/preview_failed，
 // 含类型、扩展名、项目内外、状态码、content-type、大小，不含路径全文），并按原因给文案；成功记 info。
@@ -15,9 +18,10 @@
 // shell 挂载一次，ui store quickPreview 驱动，seq 变化重挂载。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Download, ExternalLink, Copy, X, LoaderCircle, FileWarning, ChevronLeft, ChevronRight, History, Folder } from "lucide-react";
+import { Download, ExternalLink, Copy, X, LoaderCircle, FileWarning, ChevronLeft, ChevronRight, History, Folder, RefreshCw } from "lucide-react";
 import { api, ApiError, type FsAbsFileResponse, type FsFileResponse } from "@/lib/api";
 import { quickPreviewItemKey, type FileTarget, type QuickPreviewItem, type QuickPreviewRequest } from "@/lib/file-target";
+import { bustInline, inlineBustOf } from "@/lib/preview-inline-bust";
 import { copyText } from "@/lib/clipboard";
 import { useT } from "@/i18n/i18n";
 import { useUiStore } from "@/stores/ui";
@@ -34,15 +38,16 @@ import { ZoomableImage } from "./zoomable-image";
 type TextFile = FsFileResponse | FsAbsFileResponse;
 type FailReason = "not_found" | "forbidden" | "server_error" | "decode" | "network";
 
-/** 目标 → 下载 / 内联字节流地址（项目内走 download 端点，项目外走 abs/raw） */
-function mediaUrls(target: FileTarget): { download: string; inline: string } {
+/** 目标 → 下载 / 内联字节流地址（项目内走 download 端点，项目外走 abs/raw）。
+ *  bust：内联地址追加无害参数 _=<值>（见 api.fsDownloadUrl；平时 undefined 不带）；下载链接不带 */
+function mediaUrls(target: FileTarget, bust?: string): { download: string; inline: string } {
   if (target.kind === "project") {
     return {
       download: api.fsDownloadUrl(target.project, target.path),
-      inline: api.fsDownloadUrl(target.project, target.path, { inline: true }),
+      inline: api.fsDownloadUrl(target.project, target.path, { inline: true, bust }),
     };
   }
-  return { download: api.fsAbsRawUrl(target.path), inline: api.fsAbsRawUrl(target.path, { inline: true }) };
+  return { download: api.fsAbsRawUrl(target.path), inline: api.fsAbsRawUrl(target.path, { inline: true, bust }) };
 }
 
 function extOf(path: string): string {
@@ -173,7 +178,7 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
   const requestFileReveal = useUiStore((s) => s.requestFileReveal);
   const showToast = useUiStore((s) => s.showToast);
   const item = req.items[req.index] ?? req.items[0];
-  const urls = mediaUrls(item.target);
+  const downloadUrl = mediaUrls(item.target).download;
   const display = item.display;
   const multi = req.items.length > 1;
   // 标题分行（2026-12-07）：文件名单独一行当标题，所在目录降到第二行（从左截断，保留最近几级）；
@@ -196,9 +201,12 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
   // 带目录标记，面板只进到该目录不读内容。标记随条目切换清零（PreviewBody 按条目 key 重挂）
   const directoryRef = useRef(false);
   const itemKey = quickPreviewItemKey(req.items, req.index);
+  // 刷新（2026-12-21）：点一下给该文件换新地址参数（bustInline）并让内容区 key 带上计数重挂（文本重拉、缩放复位）
+  const [reloadSeq, setReloadSeq] = useState(0);
+  const bodyKey = `${req.seq}:${reloadSeq}:${itemKey}`;
   useEffect(() => {
     directoryRef.current = false;
-  }, [itemKey]);
+  }, [bodyKey]);
   const markDirectory = useCallback(() => {
     directoryRef.current = true;
   }, []);
@@ -367,6 +375,21 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
           </div>
           <button
             type="button"
+            onClick={() => {
+              bustInline(item.target);
+              setReloadSeq((n) => n + 1);
+            }}
+            aria-label={t("filePath.preview.reload")}
+            title={t("filePath.preview.reload")}
+            data-testid="file-quick-preview-reload"
+            data-track="file-preview.reload"
+            className={`${ACTION_BTN} order-3 sm:order-10`}
+          >
+            <RefreshCw className="size-4 sm:size-3.5" />
+            <span className="hidden sm:inline">{t("filePath.preview.reload")}</span>
+          </button>
+          <button
+            type="button"
             onClick={close}
             autoFocus
             aria-label={t("filePath.preview.close")}
@@ -378,7 +401,7 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
           </button>
           <div aria-hidden className="order-3 basis-full sm:hidden" />
           <a
-            href={urls.download}
+            href={downloadUrl}
             data-testid="file-quick-preview-download"
             data-track="file-preview.download"
             className={`${ACTION_BTN} order-9 ml-auto sm:order-7 sm:ml-0`}
@@ -409,7 +432,7 @@ function PreviewModal({ req }: { req: QuickPreviewRequest }) {
           </button>
         </header>
         <div className="flex min-h-0 flex-1 flex-col overflow-auto p-2 sm:p-6" data-testid="file-quick-preview-content">
-          <PreviewBody key={`${req.seq}:${itemKey}`} item={item} inlineSrc={urls.inline} onDirectory={markDirectory} />
+          <PreviewBody key={bodyKey} item={item} onDirectory={markDirectory} />
         </div>
       </div>
     </div>,
@@ -436,17 +459,11 @@ function Failed({ message }: { message: string }) {
 
 type MediaState = "loading" | "ok" | { failed: string };
 
-/** 内容区分发：按档位选渲染器（切换条目时由父级 key 重挂载，缩放等状态自然复位） */
-function PreviewBody({
-  item,
-  inlineSrc,
-  onDirectory,
-}: {
-  item: QuickPreviewItem;
-  inlineSrc: string;
-  onDirectory: () => void;
-}) {
+/** 内容区分发：按档位选渲染器（切换条目 / 刷新时由父级 key 重挂载，缩放等状态自然复位）。
+ *  内联地址的参数取自共享表（inlineBustOf）：平时同地址吃页内缓存，只有刷新过的文件才带新参数 */
+function PreviewBody({ item, onDirectory }: { item: QuickPreviewItem; onDirectory: () => void }) {
   const t = useT();
+  const inlineSrc = mediaUrls(item.target, inlineBustOf(item.target)).inline;
   if (item.preview === "image" && sourceViewModeOf(item.display) === "svg") {
     return <TextFileBody req={item} path={item.display} inlineSrc={inlineSrc} onDirectory={onDirectory} />;
   }

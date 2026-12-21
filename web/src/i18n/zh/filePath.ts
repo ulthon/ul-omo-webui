@@ -17,6 +17,8 @@ export const filePath = {
     copyPath: "复制路径",
     pathCopied: "路径已复制",
     copyFailed: "复制失败",
+    // 重新从服务端取当前文件（弹框与面板预览头部的刷新钮）
+    reload: "刷新",
     close: "关闭",
     notFound: "路径不存在或不可访问：{path}",
     isDirectory: "这是一个目录，不是文件",

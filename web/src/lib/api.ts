@@ -1396,10 +1396,13 @@ export const api = {
     });
   },
   /** 下载 URL 纯拼接（GET /api/fs/download；调用方自行 anchor/location 触发浏览器下载）。
-   *  inline=1（2026-12-01 预览）：可内联类型回 inline 供 <img>/<video>/<audio>/iframe 直接渲染，支持 Range。 */
-  fsDownloadUrl(project: string, path: string, opts?: { inline?: boolean }): string {
+   *  inline=1（2026-12-01 预览）：可内联类型回 inline 供 <img>/<video>/<audio>/iframe 直接渲染，支持 Range。
+   *  bust（2026-12-21）：追加无害参数 _=<值>（服务端忽略）。同页内同地址的图片 / 媒体会被浏览器页内内存缓存按地址复用
+   *  （服务端缓存头管不着，实测 no-store 照样复用），文件被替换后只有换地址才能拿到新内容。 */
+  fsDownloadUrl(project: string, path: string, opts?: { inline?: boolean; bust?: string | number }): string {
     const qs = new URLSearchParams({ project, path });
     if (opts?.inline) qs.set("inline", "1");
+    if (opts?.bust !== undefined) qs.set("_", String(opts.bust));
     return `/api/fs/download?${qs.toString()}`;
   },
 
@@ -1415,10 +1418,11 @@ export const api = {
     if (opts?.maxBytes !== undefined) qs.set("maxBytes", String(opts.maxBytes));
     return request(`/api/fs/abs/file?${qs.toString()}`);
   },
-  /** 绝对路径字节流 URL（GET /api/fs/abs/raw；缺省 attachment 下载，inline=1 预览） */
-  fsAbsRawUrl(path: string, opts?: { inline?: boolean }): string {
+  /** 绝对路径字节流 URL（GET /api/fs/abs/raw；缺省 attachment 下载，inline=1 预览；bust 同 fsDownloadUrl） */
+  fsAbsRawUrl(path: string, opts?: { inline?: boolean; bust?: string | number }): string {
     const qs = new URLSearchParams({ path });
     if (opts?.inline) qs.set("inline", "1");
+    if (opts?.bust !== undefined) qs.set("_", String(opts.bust));
     return `/api/fs/abs/raw?${qs.toString()}`;
   },
   /** 保存文本文件（任务 9）：PUT /api/fs/file。expectations 为打开时 GET 回传的

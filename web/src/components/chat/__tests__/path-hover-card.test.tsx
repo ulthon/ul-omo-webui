@@ -2,7 +2,7 @@
 // 悬停小窗内容（2026-12-19）：按 stat 结果分流——目录一句话、不存在一句话、文本拉前 32KB 显示前 40 行（带
 // maxBytes 参数）、图片直接给 inline 地址、PDF 只列类型。悬停触发与翻转到上方在真浏览器验证，这里直渲染
 // HoverCardBody。环境：@happy-dom 全局注册 + createRoot/act，fetch 桩按 path 分发 stat / file。
-import { describe, expect, test, beforeEach, afterEach } from "vitest";
+import { describe, expect, test, beforeEach, afterEach, vi } from "vitest";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 
 if (!(globalThis as { window?: unknown }).window) {
@@ -13,6 +13,7 @@ if (!(globalThis as { window?: unknown }).window) {
 const { createElement, act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { HoverCardBody } = await import("../path-hover-card");
+const { resetInlineBusts } = await import("@/lib/preview-inline-bust");
 const { t } = await import("@/i18n/i18n");
 
 const calls: string[] = [];
@@ -57,6 +58,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   globalThis.fetch = originalFetch;
+  resetInlineBusts();
   if (root) {
     await act(async () => root.unmount());
     root = null;
@@ -84,8 +86,16 @@ describe("悬停小窗内容", () => {
     expect(calls.filter((u) => u.includes("/api/fs/abs/file"))).toEqual([]);
   });
 
-  test("图片：直接给 inline 地址不发文本请求；PDF：只列类型", async () => {
+  test("图片：直接给 inline 地址（平时不带参数）不发文本请求；小窗刷新钮给该文件换新参数；PDF：只列类型", async () => {
+    const { api } = await import("@/lib/api");
+    const urlSpy = vi.spyOn(api, "fsDownloadUrl");
     await renderBody({ target: { kind: "project", project: "/p1", path: "docs/a.png" }, display: "/p1/docs/a.png", preview: "image" });
+    expect(urlSpy).toHaveBeenLastCalledWith("/p1", "docs/a.png", { inline: true, bust: undefined });
+    await act(async () => {
+      container.querySelector('[data-testid="path-hover-reload"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(urlSpy).toHaveBeenLastCalledWith("/p1", "docs/a.png", { inline: true, bust: expect.stringMatching(/^[0-9]+$/) });
+    urlSpy.mockRestore();
     // happy-dom 加载不了真图：img onError 后显示“无法解码”占位，这里断言不发文本请求与占位存在
     expect(calls.map((u) => decodeURIComponent(u))).toEqual(["/api/fs/abs/stat?path=/p1/docs/a.png"]);
     expect(container.querySelector('[data-testid="path-hover-note"]')?.textContent).toContain(t("filePath.preview.decode"));

@@ -5,9 +5,14 @@
 // 文本型图片（svg）content 可用，转 data URL 真内联。
 // 2026-12-01 聊天路径预览：新增 absolutePath 模式（项目外文件，走 /api/fs/abs/*，无 git 徽标，
 // 只读）；enableImageInline 扩展为“媒体内联”：位图 + 音频/视频原生播放器 + PDF iframe。
+// 防页内缓存（2026-12-21）：同页内同地址的图片 / 媒体被浏览器页内内存缓存按地址复用（服务端缓存头管不着），
+// 文件被替换后重新选中还是旧图。媒体地址平时不带参数（同地址吃缓存），只有点头部「刷新」才给该文件换新参数
+// （lib/preview-inline-bust，与预览弹框 / 悬停小窗共用一张表）并重读文本；之后再选中又用新参数吃缓存。
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Ban, ChevronLeft, ChevronRight, FileText, FileWarning, ImageIcon, LoaderCircle } from "lucide-react";
+import { Ban, ChevronLeft, ChevronRight, FileText, FileWarning, ImageIcon, LoaderCircle, RefreshCw } from "lucide-react";
 import { api, type FsAbsFileResponse, type FsFileResponse } from "@/lib/api";
+import type { FileTarget } from "@/lib/file-target";
+import { bustInline, inlineBustOf } from "@/lib/preview-inline-bust";
 import { useUiStore } from "@/stores/ui";
 // tSnap：异步续体（promise 回调）取词用快照态；渲染期文本走 useT 响应式
 import { t as tSnap, useT } from "@/i18n/i18n";
@@ -112,6 +117,10 @@ export function FilePreview({
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   // git 状态映射（per-project 缓存，换文件零额外请求）
   const [gitStatus, setGitStatus] = useState<GitStatusCacheEntry | null>(null);
+  // 刷新计数（2026-12-21）：点刷新时给该文件换新地址参数（bustInline，见文件头「防页内缓存」）并自增，重读 effect 重跑
+  const [reloadSeq, setReloadSeq] = useState(0);
+  const target: FileTarget =
+    absolutePath !== undefined ? { kind: "absolute", path: absolutePath } : { kind: "project", project: project ?? "", path };
 
   useEffect(() => {
     let cancelled = false;
@@ -129,11 +138,15 @@ export function FilePreview({
     return () => {
       cancelled = true;
     };
-  }, [project, path, absolutePath, pushGlobalError]);
+  }, [project, path, absolutePath, pushGlobalError, reloadSeq]);
 
-  // 字节流地址（inline=1：可内联类型回 inline，Range 206 供播放器拖进度）
-  const mediaUrl = (inline: boolean): string =>
-    absolutePath !== undefined ? api.fsAbsRawUrl(absolutePath, { inline }) : api.fsDownloadUrl(project ?? "", path, { inline });
+  // 字节流地址（inline=1：可内联类型回 inline，Range 206 供播放器拖进度；参数 _ 平时不带，刷新过的文件带共享表里的值）
+  const mediaUrl = (inline: boolean): string => {
+    const bust = inlineBustOf(target);
+    return absolutePath !== undefined
+      ? api.fsAbsRawUrl(absolutePath, { inline, bust })
+      : api.fsDownloadUrl(project ?? "", path, { inline, bust });
+  };
 
   // git 状态：项目级缓存，mount 取一次；失败也缓存（fetchGitStatusMap 内部降级空表）。项目外模式不取。
   useEffect(() => {
@@ -173,6 +186,14 @@ export function FilePreview({
   }, [lightboxSrc]);
 
   const closeLightbox = useCallback(() => setLightboxSrc(null), []);
+
+  // 刷新：给该文件换新地址参数，回 loading、清掉旧高亮，计数自增让重读 effect 重跑
+  const reload = () => {
+    bustInline(target);
+    setState({ kind: "loading" });
+    setHighlighted(null);
+    setReloadSeq((n) => n + 1);
+  };
 
   const t = useT();
   const mime = imageMimeOf(path);
@@ -231,6 +252,17 @@ export function FilePreview({
             </span>
           )}
         </div>
+        <button
+          type="button"
+          onClick={reload}
+          aria-label={t("filePath.preview.reload")}
+          title={t("filePath.preview.reload")}
+          data-testid="preview-reload"
+          data-track="file-preview.reload"
+          className={NAV_BTN}
+        >
+          <RefreshCw className="size-4" />
+        </button>
         {navigation && navigation.inline !== false && <PreviewNav index={navigation.index} total={navigation.total} onShift={navigation.onShift} />}
         {onInsert && state.kind === "file" && (
           <button

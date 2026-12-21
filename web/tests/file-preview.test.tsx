@@ -18,6 +18,7 @@ const { createElement } = await import("react");
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { FilePreview } = await import("@/components/file-tree/file-preview");
+const { resetInlineBusts } = await import("@/lib/preview-inline-bust");
 const { gitBadgeInfo, invalidateGitStatusCache } = await import("@/components/file-tree/preview-git-badge");
 
 const ORIGINAL_FETCH = globalThis.fetch;
@@ -113,6 +114,7 @@ beforeEach(() => {
 afterEach(() => {
   globalThis.fetch = ORIGINAL_FETCH;
   document.body.innerHTML = "";
+  resetInlineBusts();
 });
 
 describe("gitBadgeInfo 纯函数", () => {
@@ -186,6 +188,42 @@ describe("FilePreview 预览增强", () => {
     });
     expect(host.querySelector('[data-testid="preview-lightbox"]')).toBeNull();
     unmount();
+  });
+
+  test("4b. 防页内缓存（2026-12-21）：位图地址平时不带参数；点刷新才给该文件换新参数并重读文本，重挂载后沿用新参数", async () => {
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => ++now);
+    let fileCalls = 0;
+    const base = globalThis.fetch;
+    globalThis.fetch = ((input: RequestInfo | URL) => {
+      if (String(input).includes("/api/fs/file?")) fileCalls += 1;
+      return base(input);
+    }) as typeof fetch;
+    const plain = `/api/fs/download?project=${encodeURIComponent("/data/proj-a")}&path=photo.png&inline=1`;
+    const { host, unmount } = mountFile("photo.png", { enableImageInline: true });
+    try {
+      await settle();
+      const img = host.querySelector('[data-testid="preview-image"]') as HTMLImageElement;
+      expect(img.getAttribute("src")).toBe(plain);
+      expect(fileCalls).toBe(1);
+      act(() => {
+        host.querySelector('[data-testid="preview-reload"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      await settle();
+      const img2 = host.querySelector('[data-testid="preview-image"]') as HTMLImageElement;
+      const refreshed = img2.getAttribute("src") ?? "";
+      expect(refreshed).toMatch(/&inline=1&_=[0-9]+$/);
+      expect(fileCalls).toBe(2);
+      // 换别的文件再选回（调用方 key 重挂载）：沿用刷新后的地址，不吃旧缓存也不重新下载
+      unmount();
+      const again = mountFile("photo.png", { enableImageInline: true });
+      await settle();
+      expect(again.host.querySelector('[data-testid="preview-image"]')!.getAttribute("src")).toBe(refreshed);
+      again.unmount();
+    } finally {
+      nowSpy.mockRestore();
+      unmount();
+    }
   });
 
   test("5. svg data URL 分支点击同样开灯箱", async () => {

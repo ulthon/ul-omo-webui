@@ -3,11 +3,14 @@
 // 内容按 stat 结果分（lib/path-open 的缓存，与点击共用一份）：目录 / 不存在一句话；文件按档位——图片缩略图、
 // 文本开头几十行（只取前 32KB，高亮同预览层）、PDF / 音视频 / 二进制只列类型与大小。小窗内点击 = 触发元素
 // 的打开动作（onOpen），打开后小窗自关。复用方：聊天路径链接 FilePathLink、工具卡片路径 ToolPathLink。
+// 缩略图地址平时不带参数（2026-12-21，同页内同地址的图片被浏览器页内内存缓存按地址复用，服务端缓存头管不着，
+// 同地址再悬停吃缓存）；缩略图旁的刷新钮给该文件换新参数（lib/preview-inline-bust，与预览弹框 / 面板预览共用一张表）。
 import { useEffect, useState, type ReactNode } from "react";
 import { HoverCard } from "radix-ui";
-import { FileAudio, FileText, FileVideo, FileWarning, Folder, LoaderCircle, Package } from "lucide-react";
+import { FileAudio, FileText, FileVideo, FileWarning, Folder, LoaderCircle, Package, RefreshCw } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import type { FileTarget } from "@/lib/file-target";
+import { bustInline, inlineBustOf } from "@/lib/preview-inline-bust";
 import { statTarget, type PathStat } from "@/lib/path-open";
 import type { PathPreview } from "@/components/chat/path-detect";
 import { formatBytes } from "@/components/file-tree/file-tree-logic";
@@ -26,8 +29,9 @@ const HOVER_HIGHLIGHT_MAX_CHARS = 10_000;
 const HOVER_DISABLE_QUERY = "(max-width: 639.98px)";
 
 function inlineUrlOf(target: FileTarget): string {
-  if (target.kind === "project") return api.fsDownloadUrl(target.project, target.path, { inline: true });
-  return api.fsAbsRawUrl(target.path, { inline: true });
+  const bust = inlineBustOf(target);
+  if (target.kind === "project") return api.fsDownloadUrl(target.project, target.path, { inline: true, bust });
+  return api.fsAbsRawUrl(target.path, { inline: true, bust });
 }
 
 export function PathHoverCard({
@@ -77,6 +81,8 @@ export function PathHoverCard({
 export function HoverCardBody({ target, display, preview }: { target: FileTarget; display: string; preview: PathPreview }) {
   const t = useT();
   const [stat, setStat] = useState<PathStat | null | undefined>(undefined);
+  // 缩略图地址：挂载时从共享表取（平时不带参数，同地址吃页内缓存）；刷新钮给该文件换新参数后重取，key 变了缩略图重挂
+  const [imageSrc, setImageSrc] = useState(() => inlineUrlOf(target));
   useEffect(() => {
     let cancelled = false;
     statTarget(target).then((st) => {
@@ -102,6 +108,24 @@ export function HoverCardBody({ target, display, preview }: { target: FileTarget
           <span className="shrink-0 text-muted-foreground">{formatBytes(stat.size)}</span>
         )}
         {hint !== null && <span className="ml-auto shrink-0 text-muted-foreground">{hint}</span>}
+        {stat !== undefined && stat !== null && stat.kind === "file" && preview === "image" && (
+          <button
+            type="button"
+            onClick={(e) => {
+              // 小窗整体点击 = 打开预览，刷新只换图不打开
+              e.stopPropagation();
+              bustInline(target);
+              setImageSrc(inlineUrlOf(target));
+            }}
+            aria-label={t("filePath.preview.reload")}
+            title={t("filePath.preview.reload")}
+            data-testid="path-hover-reload"
+            data-track="file-preview.reload"
+            className="flex size-6 shrink-0 items-center justify-center self-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            <RefreshCw className="size-3.5" />
+          </button>
+        )}
       </div>
       <div className="shrink-0 truncate font-mono text-[11px] text-muted-foreground" title={display}>
         {dirPath === "" ? display : dirPath}
@@ -116,7 +140,7 @@ export function HoverCardBody({ target, display, preview }: { target: FileTarget
         ) : stat.kind === "missing" ? (
           <Note icon={<FileWarning className="size-4 text-destructive" />} text={t("filePath.preview.notFound", { path: display })} />
         ) : preview === "image" ? (
-          <ImagePeek src={inlineUrlOf(target)} alt={display} />
+          <ImagePeek key={imageSrc} src={imageSrc} alt={display} />
         ) : preview !== "text" ? (
           <MetaPeek
             label={t(preview === "pdf" ? "filePath.hover.kindPdf" : preview === "audio" ? "filePath.hover.kindAudio" : "filePath.hover.kindVideo")}

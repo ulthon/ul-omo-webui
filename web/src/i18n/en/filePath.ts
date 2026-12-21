@@ -17,6 +17,8 @@ export const filePath = {
     copyPath: "Copy path",
     pathCopied: "Path copied",
     copyFailed: "Copy failed",
+    // Fetch the current file from the server again (reload button in the modal and panel preview headers)
+    reload: "Reload",
     close: "Close",
     notFound: "Path does not exist or is not accessible: {path}",
     isDirectory: "This is a directory, not a file",
